@@ -150,11 +150,11 @@ pub fn recover_stranded_effects(
     Ok(retired)
 }
 
-/// Non-blocking per-role worker pool used by the standing `orbitd` daemon loop so a long
-/// ACP turn in one role (e.g. Executor) NEVER blocks wakes for Planner or Reviewer.
+/// Non-blocking per-`(task_id, role)` worker pool used by the standing `orbitd` daemon loop
+/// so a long ACP turn in one role or task NEVER blocks wakes for other roles or other tasks.
 #[derive(Default)]
 pub struct DaemonRuntime {
-    active_roles: BTreeMap<String, tokio::task::JoinHandle<Vec<LaneOutcome>>>,
+    active_lanes: BTreeMap<(String, String), tokio::task::JoinHandle<Vec<LaneOutcome>>>,
     /// Per-ticket exponential defer backoff (`ticket_id -> (next_retry_at, consecutive_defers)`).
     deferred_backoff: BTreeMap<String, (tokio::time::Instant, u32)>,
     recovered_startup: bool,
@@ -176,9 +176,9 @@ impl DaemonRuntime {
         Self::default()
     }
 
-    /// Returns the number of role workers currently executing in the background.
+    /// Returns the number of `(task_id, role)` workers currently executing in the background.
     pub fn active_worker_count(&self) -> usize {
-        self.active_roles.len()
+        self.active_lanes.len()
     }
 
     /// Returns the number of tickets currently waiting in exponential defer backoff.
@@ -206,9 +206,9 @@ impl DaemonRuntime {
 
     /// Execute one non-blocking daemon tick:
     /// 1. On startup only, recover any stranded `in_flight` effects left by a crashed daemon.
-    /// 2. Harvest outcomes from any background role workers that completed since the last tick.
-    /// 3. Spawn background workers for idle roles that have pending `wake` tickets (respecting
-    ///    per-ticket defer backoff), returning immediately.
+    /// 2. Harvest outcomes from any background `(task_id, role)` workers that completed since the last tick.
+    /// 3. Spawn background workers for idle `(task_id, role)` lanes that have pending `wake` tickets
+    ///    (respecting per-ticket defer backoff), returning immediately.
     pub async fn run_tick_nonblocking(
         &mut self,
         cfg: &LaneConfig,
@@ -222,14 +222,14 @@ impl DaemonRuntime {
         };
 
         let mut lane_outcomes = Vec::new();
-        let finished_roles: Vec<String> = self
-            .active_roles
+        let finished_lanes: Vec<(String, String)> = self
+            .active_lanes
             .iter()
             .filter(|(_, h)| h.is_finished())
-            .map(|(r, _)| r.clone())
+            .map(|(k, _)| k.clone())
             .collect();
-        for role in finished_roles {
-            if let Some(handle) = self.active_roles.remove(&role)
+        for lane_key in finished_lanes {
+            if let Some(handle) = self.active_lanes.remove(&lane_key)
                 && let Ok(mut items) = handle.await
             {
                 self.record_backoff_from_outcomes(&items);
@@ -255,44 +255,44 @@ impl DaemonRuntime {
         let now = tokio::time::Instant::now();
 
         for role in ROLE_LANES {
-            if self.active_roles.contains_key(role) {
-                continue;
-            }
             let msgs = ro.read_inbox(role).unwrap_or_default();
-            let pending: Vec<InboxMessage> = msgs
-                .into_iter()
-                .filter(|m| {
-                    m.kind == "wake"
-                        && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
-                        && latest_effects
-                            .get(&m.id)
-                            .is_none_or(|rec| rec.status != EffectStatus::InFlight)
-                        && self
-                            .deferred_backoff
-                            .get(&m.id)
-                            .is_none_or(|(until, _)| now >= *until)
-                })
-                .collect();
-            if pending.is_empty() {
-                continue;
+            let mut by_task: BTreeMap<String, Vec<InboxMessage>> = BTreeMap::new();
+            for m in msgs.into_iter().filter(|m| {
+                m.kind == "wake"
+                    && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
+                    && latest_effects
+                        .get(&m.id)
+                        .is_none_or(|rec| rec.status != EffectStatus::InFlight)
+                    && self
+                        .deferred_backoff
+                        .get(&m.id)
+                        .is_none_or(|(until, _)| now >= *until)
+            }) {
+                by_task.entry(m.task_id.clone()).or_default().push(m);
             }
-            let role_name = role.to_string();
-            let lane_cfg = cfg.clone();
-            let lane_root = canonical.clone();
-            let lane_sessions = sessions.clone();
-            let lane_effects = all_effects.clone();
-            let handle = tokio::spawn(async move {
-                process_role_lane(
-                    lane_cfg,
-                    lane_root,
-                    role_name,
-                    pending,
-                    lane_sessions,
-                    lane_effects,
-                )
-                .await
-            });
-            self.active_roles.insert(role.to_string(), handle);
+            for (task_id, task_tickets) in by_task {
+                let lane_key = (task_id, role.to_string());
+                if self.active_lanes.contains_key(&lane_key) {
+                    continue;
+                }
+                let role_name = role.to_string();
+                let lane_cfg = cfg.clone();
+                let lane_root = canonical.clone();
+                let lane_sessions = sessions.clone();
+                let lane_effects = all_effects.clone();
+                let handle = tokio::spawn(async move {
+                    process_role_lane(
+                        lane_cfg,
+                        lane_root,
+                        role_name,
+                        task_tickets,
+                        lane_sessions,
+                        lane_effects,
+                    )
+                    .await
+                });
+                self.active_lanes.insert(lane_key, handle);
+            }
         }
 
         Ok(TickReport {
@@ -303,9 +303,9 @@ impl DaemonRuntime {
         })
     }
 
-    /// Await all currently running background role workers to completion and return their outcomes.
+    /// Await all currently running background `(task_id, role)` workers to completion and return their outcomes.
     pub async fn drain_active_lanes(&mut self) -> Vec<LaneOutcome> {
-        let handles: Vec<_> = std::mem::take(&mut self.active_roles)
+        let handles: Vec<_> = std::mem::take(&mut self.active_lanes)
             .into_values()
             .collect();
         let mut out = Vec::new();
@@ -318,9 +318,9 @@ impl DaemonRuntime {
         out
     }
 
-    /// Cleanly abort/drain background role workers on daemon shutdown.
+    /// Cleanly abort/drain background `(task_id, role)` workers on daemon shutdown.
     pub async fn shutdown(&mut self) {
-        let handles: Vec<_> = std::mem::take(&mut self.active_roles)
+        let handles: Vec<_> = std::mem::take(&mut self.active_lanes)
             .into_values()
             .collect();
         for handle in handles {
@@ -333,8 +333,8 @@ impl DaemonRuntime {
 /// Execute one deterministic `orbitd` cycle:
 /// 1. Recover any stranded `in_flight` effects (`in_flight` -> `unverifiable` + Decision Card).
 /// 2. Enforce explicit `trust.json` gate before dispatching wakes or running hooks.
-/// 3. Spawn isolated concurrent per-role `EffectWorker` lanes (`planner`, `executor`, `reviewer`, `solo`)
-///    so a stalled transport in one role NEVER blocks other roles or `orbit-core`.
+/// 3. Spawn isolated concurrent per-`(task_id, role)` `EffectWorker` lanes
+///    so a stalled transport in one task or role NEVER blocks other tasks, roles, or `orbit-core`.
 pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
     let canonical = validate_canonical_root(&cfg.root)?;
     let recovered_stranded = recover_stranded_effects(&canonical, cfg.timeout_secs)?;
@@ -356,31 +356,30 @@ pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
     let mut handles = Vec::new();
     for role in ROLE_LANES {
         let msgs = ro.read_inbox(role).unwrap_or_default();
-        let pending: Vec<InboxMessage> = msgs
-            .into_iter()
-            .filter(|m| {
-                m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
-            })
-            .collect();
-        if pending.is_empty() {
-            continue;
+        let mut by_task: BTreeMap<String, Vec<InboxMessage>> = BTreeMap::new();
+        for m in msgs.into_iter().filter(|m| {
+            m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
+        }) {
+            by_task.entry(m.task_id.clone()).or_default().push(m);
         }
-        let role_name = role.to_string();
-        let lane_cfg = cfg.clone();
-        let lane_root = canonical.clone();
-        let lane_sessions = sessions.clone();
-        let lane_effects = all_effects.clone();
-        handles.push(tokio::spawn(async move {
-            process_role_lane(
-                lane_cfg,
-                lane_root,
-                role_name,
-                pending,
-                lane_sessions,
-                lane_effects,
-            )
-            .await
-        }));
+        for (_task_id, task_tickets) in by_task {
+            let role_name = role.to_string();
+            let lane_cfg = cfg.clone();
+            let lane_root = canonical.clone();
+            let lane_sessions = sessions.clone();
+            let lane_effects = all_effects.clone();
+            handles.push(tokio::spawn(async move {
+                process_role_lane(
+                    lane_cfg,
+                    lane_root,
+                    role_name,
+                    task_tickets,
+                    lane_sessions,
+                    lane_effects,
+                )
+                .await
+            }));
+        }
     }
 
     let mut lane_outcomes = Vec::new();

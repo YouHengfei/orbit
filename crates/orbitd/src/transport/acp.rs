@@ -20,7 +20,7 @@ use tokio::process::Command;
 use crate::acp_client::{
     build_initialize_request, collect_stderr_summary, extract_auth_methods,
     extract_permission_options, format_auth_hint, format_session_update_log_line, is_auth_error,
-    is_workspace_safe_permission, parse_session_update_live_event, response_matches_id,
+    is_workspace_safe_permission_for_task, parse_session_update_live_event, response_matches_id,
     spawn_stderr_collector, supports_load_session, supports_resume_session,
     terminate_child_bounded,
 };
@@ -1005,13 +1005,15 @@ impl WakeTransport for AcpTransport {
                                     }
                                     AcpPermissionPolicy::WorkspaceAuto => {
                                         let opts = extract_permission_options(params);
-                                        if is_workspace_safe_permission(params, &seat_cwd)
-                                            && let Some(allow) = opts
-                                                .iter()
-                                                .find(|o| o.kind == "allow_once")
-                                                .or_else(|| {
-                                                    opts.iter().find(|o| o.kind == "allow_always")
-                                                })
+                                        if is_workspace_safe_permission_for_task(
+                                            params,
+                                            &seat_cwd,
+                                            &ctx.root,
+                                            &ctx.task_id,
+                                        ) && let Some(allow) =
+                                            opts.iter().find(|o| o.kind == "allow_once").or_else(
+                                                || opts.iter().find(|o| o.kind == "allow_always"),
+                                            )
                                         {
                                             append_acp_run_log(
                                                 &ctx.root,

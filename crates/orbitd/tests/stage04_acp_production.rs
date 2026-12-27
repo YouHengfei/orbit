@@ -1205,7 +1205,7 @@ for raw in sys.stdin:
         resp = {"jsonrpc": "2.0", "id": rid, "result": {"sessionId": req["params"]["sessionId"]}}
     elif m == "session/prompt":
         if "SLOW" in json.dumps(req):
-            time.sleep(1.1)
+            time.sleep(1.5)
         resp = {"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}
     else:
         continue
@@ -1540,4 +1540,173 @@ for raw in sys.stdin:
         log_text.contains("[CONFIG] thought_level=high ok"),
         "{log_text}"
     );
+}
+
+#[tokio::test]
+async fn scenario_11_cross_task_same_role_lanes_do_not_head_of_line_block() {
+    let _guard = TEST_SERIAL.lock().await;
+    let area = TempArea::new("cross_task_lanes");
+    create_always_on_task(&area, "task_slow", 10);
+    create_always_on_task(&area, "task_fast", 10);
+
+    let mock_slow = area.write_script(
+        "mock_acp_cross_task.py",
+        r#"#!/usr/bin/env python3
+import json, sys, time
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "mock-acp", "version": "1.0.0"},
+            "agentCapabilities": {
+                "loadSession": True,
+                "sessionCapabilities": {"resume": {}},
+            },
+        }}
+    elif m == "session/resume":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"sessionId": req["params"]["sessionId"]}}
+    elif m == "session/prompt":
+        if "SLOW" in json.dumps(req):
+            time.sleep(1.5)
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+    );
+
+    for (task_id, sid) in [
+        ("task_slow", "executor/slow"),
+        ("task_fast", "executor/fast"),
+    ] {
+        bind_role(
+            area.root(),
+            BindRoleRequest {
+                task_id: task_id.to_string(),
+                role: "executor".to_string(),
+                session_id: sid.to_string(),
+                harness: Some("antigravity".to_string()),
+                transport: TransportKind::Acp,
+                handle: Some(format!("cmd:{}", mock_slow.display())),
+                acp_session_id: Some(format!("sess_{task_id}")),
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: true,
+                liveness_override: None,
+            },
+            5.0,
+        )
+        .expect("bind executor seat");
+    }
+
+    // Both tasks enqueue wakes for the SAME role ("executor").
+    enqueue_wake(
+        area.root(),
+        "task_slow",
+        "executor",
+        "wk_ct_slow",
+        "SLOW turn on task_slow",
+    );
+    enqueue_wake(
+        area.root(),
+        "task_fast",
+        "executor",
+        "wk_ct_fast",
+        "FAST turn on task_fast",
+    );
+
+    let cfg = LaneConfig::new(area.root()).with_trust_file(&area.trust_file);
+    let mut runtime = DaemonRuntime::new();
+
+    // Tick 1 must spawn TWO independent (task_id, role) workers even though both are `executor`.
+    let tick1 = runtime.run_tick_nonblocking(&cfg).await.expect("tick1");
+    assert!(tick1.recovered_stranded.is_empty());
+    assert_eq!(
+        runtime.active_worker_count(),
+        2,
+        "expected independent (task_id, role) workers for task_slow/executor and task_fast/executor"
+    );
+
+    // Poll up to 900ms: task_fast/executor MUST complete while task_slow/executor (1.5s) is STILL running!
+    let mut fast_delivered = false;
+    let deadline = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let tick = runtime.run_tick_nonblocking(&cfg).await.expect("tick poll");
+        if tick
+            .lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == "wk_ct_fast" && o.status == EffectStatus::Delivered)
+        {
+            fast_delivered = true;
+            break;
+        }
+    }
+    assert!(
+        fast_delivered,
+        "fast task_fast/executor must NOT be head-of-line blocked behind slow task_slow/executor"
+    );
+    assert_eq!(
+        runtime.active_worker_count(),
+        1,
+        "task_slow/executor should still be running when task_fast/executor finishes"
+    );
+
+    // Enqueuing a SECOND fast wake for task_fast while task_slow is STILL running must also run immediately!
+    enqueue_wake(
+        area.root(),
+        "task_fast",
+        "executor",
+        "wk_ct_fast_2",
+        "FAST second turn on task_fast",
+    );
+    let _tick3 = runtime.run_tick_nonblocking(&cfg).await.expect("tick3");
+    assert_eq!(
+        runtime.active_worker_count(),
+        2,
+        "new wake on task_fast/executor must spawn even while task_slow/executor is still active"
+    );
+
+    let mut fast2_delivered = false;
+    let deadline2 = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < deadline2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let tick = runtime
+            .run_tick_nonblocking(&cfg)
+            .await
+            .expect("tick poll 2");
+        if tick
+            .lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == "wk_ct_fast_2" && o.status == EffectStatus::Delivered)
+        {
+            fast2_delivered = true;
+            break;
+        }
+    }
+    assert!(
+        fast2_delivered,
+        "second fast wake on task_fast/executor must finish before task_slow/executor"
+    );
+
+    // Drain remaining task_slow/executor and confirm all 3 tickets delivered.
+    let drained = runtime.drain_active_lanes().await;
+    assert!(
+        drained
+            .iter()
+            .any(|o| o.ticket_id == "wk_ct_slow" && o.status == EffectStatus::Delivered),
+        "slow task_slow/executor must finish cleanly: {drained:?}"
+    );
+    let effects = EffectJournal::read_all(area.root()).expect("read effects");
+    let latest = EffectJournal::latest_by_ticket(&effects);
+    assert_eq!(latest["wk_ct_fast"].status, EffectStatus::Delivered);
+    assert_eq!(latest["wk_ct_fast_2"].status, EffectStatus::Delivered);
+    assert_eq!(latest["wk_ct_slow"].status, EffectStatus::Delivered);
 }

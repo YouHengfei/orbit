@@ -1471,3 +1471,218 @@ fn scenario_07_index_rebuild_search_and_corruption_recovery() {
     assert!(find_sqlite_files(&root.join(".orbit")).is_empty());
     assert!(db_path.is_file());
 }
+
+#[test]
+fn scenario_12_worktree_relative_path_resolves_against_canonical_root() {
+    let area = &TempArea::new("wt_rel_path");
+    let root = area.root();
+    init_git_repo(root);
+    write_file(root, "README.md", "rel worktree baseline\n");
+    commit_all(root, "rel worktree baseline");
+
+    let elsewhere = area.base().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("create elsewhere cwd");
+
+    // Case 1: relative worktree path when no same-named dir exists in process cwd.
+    let added1 = success_json(&orbit(
+        area,
+        Some(root),
+        Some(&elsewhere),
+        &[
+            "worktree",
+            "add",
+            "rel-wt",
+            "--branch",
+            "test/rel1",
+            "--from",
+            "HEAD",
+        ],
+    ));
+    let expected1 = fs::canonicalize(root.join("rel-wt")).expect("canonical rel-wt");
+    assert_eq!(
+        added1["path"].as_str(),
+        Some(expected1.to_string_lossy().as_ref()),
+        "worktree add must report canonical path under root, not relative path: {added1}"
+    );
+
+    // Case 2: a same-named directory ALREADY exists in process cwd (`elsewhere/rel-wt2`).
+    let decoy = elsewhere.join("rel-wt2");
+    fs::create_dir_all(&decoy).expect("create decoy dir in cwd");
+    let added2 = success_json(&orbit(
+        area,
+        Some(root),
+        Some(&elsewhere),
+        &[
+            "worktree",
+            "add",
+            "rel-wt2",
+            "--branch",
+            "test/rel2",
+            "--from",
+            "HEAD",
+        ],
+    ));
+    let expected2 = fs::canonicalize(root.join("rel-wt2")).expect("canonical rel-wt2");
+    let decoy_canon = fs::canonicalize(&decoy).expect("canonical decoy");
+    assert_ne!(expected2, decoy_canon);
+    assert_eq!(
+        added2["path"].as_str(),
+        Some(expected2.to_string_lossy().as_ref()),
+        "worktree add must NOT report unrelated same-named dir from process cwd: {added2}"
+    );
+
+    // Removing by relative path from `elsewhere/` also resolves against canonical root.
+    let removed1 = success_json(&orbit(
+        area,
+        Some(root),
+        Some(&elsewhere),
+        &["worktree", "remove", "rel-wt"],
+    ));
+    assert_eq!(
+        removed1["path"].as_str(),
+        Some(expected1.to_string_lossy().as_ref()),
+        "worktree remove must report canonical path under root: {removed1}"
+    );
+    assert!(!root.join("rel-wt").exists());
+    assert!(
+        decoy.is_dir(),
+        "decoy directory in cwd must remain untouched"
+    );
+}
+
+#[test]
+fn scenario_13_exec_uses_task_workspace_and_fails_closed_when_missing() {
+    let area = &TempArea::new("exec_workspace");
+    let root = area.root();
+    init_git_repo(root);
+    write_file(root, ".gitignore", "/.orbit/\n/ORBIT.md\n");
+    write_file(root, "tracked.txt", "main content\n");
+    commit_all(root, "main baseline");
+
+    let main_rev = String::from_utf8_lossy(
+        &Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", "--short", "HEAD"])
+            .output()
+            .expect("git rev-parse main")
+            .stdout,
+    )
+    .trim()
+    .to_string();
+
+    // Create a linked worktree with its OWN commit and an uncommitted dirty file.
+    let wt_dir = area.base().join("task_wt");
+    let wt_arg = wt_dir.to_string_lossy().into_owned();
+    success_json(&orbit_root(
+        area,
+        &["worktree", "add", &wt_arg, "--branch", "task/exec_ws"],
+    ));
+    let wt_canon = fs::canonicalize(&wt_dir).expect("canonical wt_dir");
+    write_file(&wt_canon, "tracked.txt", "worktree commit content\n");
+    commit_all(&wt_canon, "worktree-only commit");
+    let wt_rev = String::from_utf8_lossy(
+        &Command::new("git")
+            .arg("-C")
+            .arg(&wt_canon)
+            .args(["rev-parse", "--short", "HEAD"])
+            .output()
+            .expect("git rev-parse wt")
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    assert_ne!(main_rev, wt_rev, "worktree HEAD must differ from main HEAD");
+    // Dirty ONLY the worktree (main stays clean).
+    write_file(&wt_canon, "uncommitted.txt", "dirty in wt\n");
+
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "wt_exec_task",
+            "--goal",
+            "Run exec in worktree",
+            "--by",
+            "planner/p1",
+            "--workspace",
+            &wt_canon.to_string_lossy(),
+        ],
+    ));
+
+    let ok = orbit_root(
+        area,
+        &[
+            "exec",
+            "--task",
+            "wt_exec_task",
+            "--run-id",
+            "run_wt",
+            "--",
+            "pwd",
+            "-P",
+        ],
+    );
+    assert_exit(&ok, 0);
+    let ok_json = stdout_json(&ok);
+    assert_eq!(
+        ok_json["git_rev"].as_str(),
+        Some(wt_rev.as_str()),
+        "exec must probe git_rev from task workspace, not main: {ok_json}"
+    );
+    assert_eq!(
+        ok_json["git_dirty"], true,
+        "exec must probe git_dirty from task workspace (dirty), not main (clean): {ok_json}"
+    );
+    // Logs & run.json still live under canonical root/.orbit/tasks/<task_id>/runs/<run_id>/
+    let log_path = root.join(".orbit/tasks/wt_exec_task/runs/run_wt/output.log");
+    let log_text = fs::read_to_string(&log_path).expect("read output.log");
+    assert_eq!(
+        log_text.trim(),
+        wt_canon.to_string_lossy().as_ref(),
+        "exec command must run with current_dir = task workspace"
+    );
+
+    // Negative case: task with missing explicit workspace must fail closed (never silently run in main).
+    let missing_ws = area.base().join("does_not_exist_wt");
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "missing_ws_task",
+            "--goal",
+            "Missing workspace fails closed",
+            "--by",
+            "planner/p1",
+            "--workspace",
+            &missing_ws.to_string_lossy(),
+        ],
+    ));
+    let failed = orbit_root(
+        area,
+        &[
+            "exec",
+            "--task",
+            "missing_ws_task",
+            "--run-id",
+            "run_missing",
+            "--",
+            "echo",
+            "should_not_run",
+        ],
+    );
+    assert!(
+        !failed.status.success(),
+        "exec must fail closed when explicit task workspace is missing; stdout={}, stderr={}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        !root
+            .join(".orbit/tasks/missing_ws_task/runs/run_missing/output.log")
+            .exists(),
+        "must not execute command or write run log when workspace is missing"
+    );
+}

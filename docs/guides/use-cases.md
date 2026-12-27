@@ -56,7 +56,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 **Best when:** You run 2–4 tasks in parallel on the same repository, or multiple Executors share GPUs/ports on one machine.
 
-1. **Isolate parallel edits with linked Git worktrees** (all linked worktrees automatically share one canonical `.orbit/` root):
+1. **Give each parallel task one linked Git worktree + branch** (shared by that task's Planner and Executor—not a separate worktree for the Executor while the Planner stays on `main`; all linked worktrees automatically share one canonical `.orbit/` root):
    ```bash
    orbit worktree add ../myrepo-bugfix --branch fix/retry-timeout
    ```
@@ -82,8 +82,8 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
     ACP wakes execute headlessly over JSON-RPC stdio — they **do not hot-load into an already-open interactive agent terminal**. Watch progress and answer `[PERM]` gates (`a`/`y`/`n`) in `orbit tui` Tab `2` (`Live`); whenever you want a direct interactive chat afterwards, enter/resume that agent's session (`agy --resume <id>`, `pi --session <id>`, etc.). If you prefer live wakes inside an open terminal chat, use **Recipe 2 (`herdr_pane` / `rex_block` / `tmux_pane`)** instead.
 
 ```bash
-# 1. Create an isolated linked worktree for the Executor (shares canonical .orbit/)
-orbit worktree add ../myrepo-exec --branch task/exec
+# 1. Create one linked worktree + branch per task (shared by Planner and Executor; shares canonical .orbit/)
+orbit worktree add ../myrepo-task-a --branch task/my-task
 
 # 2. Configure & verify ACP harnesses (zero LLM spend)
 orbit acp use antigravity pi --format text
@@ -92,9 +92,9 @@ orbit acp doctor --format text
 # 3. Trust the repo & bind both seats over ACP v1
 orbit trust add --root .
 orbit bind --task my_task --role planner --session planner/agy-acp \
-  --harness antigravity --transport acp --latest --replace
+  --harness antigravity --transport acp --latest --cwd ../myrepo-task-a --replace
 orbit bind --task my_task --role executor --session executor/pi-acp \
-  --harness pi --transport acp --new-session --cwd ../myrepo-exec --replace
+  --harness pi --transport acp --new-session --cwd ../myrepo-task-a --replace
 
 # 4. Configure permission policy & 10-hop circuit breaker
 orbit mode --task my_task --by planner/agy-acp \

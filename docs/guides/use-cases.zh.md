@@ -56,7 +56,7 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 **适用场景：** 同一仓库同时推进 2–4 个并行任务，或多个 Executor 共享同一台机器的 GPU / 端口。
 
-1. **用 linked Git worktree 隔离并行分支**（所有 linked worktree 自动共享同一份 `.orbit/` 根目录）：
+1. **为每个并行任务创建一个 linked Git worktree + 分支**（由该任务的 Planner 与 Executor 共用，而不是只把 Executor 放进 worktree 而 Planner 留在 `main`；所有 linked worktree 自动共享同一份 `.orbit/` 根目录）：
    ```bash
    orbit worktree add ../myrepo-bugfix --branch fix/retry-timeout
    ```
@@ -82,8 +82,8 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
     ACP 唤醒是在后台通过 JSON-RPC stdio 无头执行的，**不会热加载到你已打开的交互式 Agent 终端里**。请在 `orbit tui` 的 `2 实时` 标签查看流式进度并按 `a`/`y`/`n` 审批 `[PERM]` 权限；如需在唤醒完成后与该 Agent 直接对话，请重新进入/恢复其自身会话（如 `agy --resume <id>`、`pi --session <id>`）。如果希望在当前交互式终端里实时观看并直接对话，请优先使用**方案 2（`herdr_pane` / `rex_block` / `tmux_pane`）**。
 
 ```bash
-# 1. 为 Executor 创建独立 linked Git worktree（自动共享同一套 .orbit/）
-orbit worktree add ../myrepo-exec --branch task/exec
+# 1. 为每个任务创建一个 linked worktree + 分支（Planner 与 Executor 共用，自动共享同一套 .orbit/）
+orbit worktree add ../myrepo-task-a --branch task/my-task
 
 # 2. 配置并探测 ACP Harness（零 Token 消耗）
 orbit acp use antigravity pi --format text
@@ -92,9 +92,9 @@ orbit acp doctor --format text
 # 3. 显式信任仓库，并通过 ACP v1 绑定两个席位
 orbit trust add --root .
 orbit bind --task my_task --role planner --session planner/agy-acp \
-  --harness antigravity --transport acp --latest --replace
+  --harness antigravity --transport acp --latest --cwd ../myrepo-task-a --replace
 orbit bind --task my_task --role executor --session executor/pi-acp \
-  --harness pi --transport acp --new-session --cwd ../myrepo-exec --replace
+  --harness pi --transport acp --new-session --cwd ../myrepo-task-a --replace
 
 # 4. 配置权限策略与 10 跳熔断器
 orbit mode --task my_task --by planner/agy-acp \

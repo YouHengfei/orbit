@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use orbit_core::OrbitError;
 use orbit_core::root::{ROOT_INDEX, STATE_DIR, safe_relative_path};
 use orbit_core::storage::{JsonlDirStorage, OpenMode, Storage};
-use orbit_core::v4::reader::{check_task, is_valid_task_id, read_global_status};
+use orbit_core::v4::reader::{check_task, is_valid_task_id, read_global_status, read_task_status};
+use orbit_core::v4::resolve_workspace;
 use orbit_core::v5::schema::{OrbitEvent, V5_EVENTS_FILE, V5_STATE_FILE};
 use orbit_core::v5::{evaluate_claim_liveness, now_rfc3339};
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,15 @@ pub fn run_exec(
         ),
     };
 
+    let raw_workspace = load_task_workspace(root, task_id);
+    let resolved = resolve_workspace(root, &raw_workspace);
+    if let Some(warning) = resolved.warning {
+        return Err(OrbitError::invalid(format!(
+            "task '{task_id}' workspace is unavailable: {warning}"
+        )));
+    }
+    let exec_cwd = PathBuf::from(&resolved.path);
+
     let log_rel = format!(".orbit/tasks/{task_id}/runs/{rid}/output.log");
     let rec_rel = format!(".orbit/tasks/{task_id}/runs/{rid}/run.json");
     let log_path = safe_relative_path(root, &log_rel, true)?;
@@ -73,7 +83,7 @@ pub fn run_exec(
 
     let mut child = Command::new(&cmd[0])
         .args(&cmd[1..])
-        .current_dir(root)
+        .current_dir(&exec_cwd)
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err))
         .spawn()
@@ -109,7 +119,7 @@ pub fn run_exec(
         "failed".to_string()
     };
 
-    let (git_rev, git_dirty) = probe_git_state(root);
+    let (git_rev, git_dirty) = probe_git_state(&exec_cwd);
 
     let record = ExecRunRecord {
         task_id: task_id.to_string(),
@@ -134,6 +144,20 @@ pub fn run_exec(
     rec_file.sync_all()?;
 
     Ok(record)
+}
+
+fn load_task_workspace(root: &Path, task_id: &str) -> String {
+    let mode = detect_repo_storage_mode(root);
+    if matches!(mode, RepoStorageMode::V5 | RepoStorageMode::Mixed)
+        && let Ok(ro) = JsonlDirStorage::open(root, OpenMode::ReadOnly)
+        && let Ok(task) = ro.get_task(task_id)
+    {
+        return task.workspace;
+    }
+    if let Ok(status) = read_task_status(root, task_id, None) {
+        return status.workspace;
+    }
+    String::new()
 }
 
 fn validate_run_id(value: &str) -> Result<String, OrbitError> {
@@ -251,12 +275,17 @@ pub fn add_worktree(
     branch: Option<&str>,
     from_ref: Option<&str>,
 ) -> Result<serde_json::Value, OrbitError> {
+    let target = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(root).args(["worktree", "add"]);
     if let Some(b) = branch {
         cmd.args(["-b", b]);
     }
-    cmd.arg(path);
+    cmd.arg(&target);
     if let Some(base) = from_ref {
         cmd.arg(base);
     }
@@ -268,7 +297,7 @@ pub fn add_worktree(
             String::from_utf8_lossy(&output.stderr).trim().to_string(),
         ));
     }
-    let canonical_wt = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical_wt = fs::canonicalize(&target).unwrap_or(target);
     Ok(serde_json::json!({
         "action": "add",
         "path": canonical_wt.to_string_lossy(),
@@ -282,12 +311,18 @@ pub fn remove_worktree(
     path: &Path,
     force: bool,
 ) -> Result<serde_json::Value, OrbitError> {
+    let target = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    let resolved_path = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(root).args(["worktree", "remove"]);
     if force {
         cmd.arg("--force");
     }
-    cmd.arg(path);
+    cmd.arg(&target);
     let output = cmd
         .output()
         .map_err(|e| OrbitError::invalid(format!("failed to invoke git worktree remove: {e}")))?;
@@ -298,7 +333,7 @@ pub fn remove_worktree(
     }
     Ok(serde_json::json!({
         "action": "remove",
-        "path": path.to_string_lossy(),
+        "path": resolved_path.to_string_lossy(),
         "canonical_root": root.to_string_lossy(),
     }))
 }
