@@ -83,6 +83,13 @@ impl UiLang {
         }
     }
 
+    pub fn section_worktrees(self) -> &'static str {
+        match self {
+            Self::En => "WORKTREES",
+            Self::Zh => "工作树",
+        }
+    }
+
     pub fn stage_done_badge(self) -> &'static str {
         match self {
             Self::En => "done",

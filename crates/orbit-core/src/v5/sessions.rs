@@ -783,3 +783,234 @@ fn sync_role_field_on_unbind(state: &mut TaskStateV5, role: &str, removed_sessio
         _ => {}
     }
 }
+
+/// Atomically update `workspace` and/or `write_scope` on a v5 task under advisory lock,
+/// appending a `StateChanged` event and projecting Hot `state.md`.
+pub fn set_task_workspace(
+    root: &Path,
+    task_id: &str,
+    actor: &str,
+    workspace: Option<&str>,
+    write_scope: Option<&str>,
+    timeout_secs: f64,
+) -> Result<TaskStateV5, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    check_task(task_id)?;
+    check_actor(actor)?;
+    if workspace.is_none() && write_scope.is_none() {
+        return Err(OrbitError::invalid(
+            "set_task_workspace requires workspace and/or write_scope",
+        ));
+    }
+
+    let task_state_rel = format!(".orbit/tasks/{task_id}/{V5_STATE_FILE}");
+    let _task_lock = AdvisoryLock::acquire(&canonical, &task_state_rel, timeout_secs)?;
+
+    let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
+    let mut state = ro.get_task(task_id)?;
+    let mut events = ro.get_events(task_id, &EventQuery::default())?;
+
+    let mut changes = Vec::new();
+    if let Some(ws) = workspace {
+        let trimmed = ws.trim();
+        if trimmed.is_empty() {
+            return Err(OrbitError::invalid("workspace must not be empty"));
+        }
+        state.workspace = trimmed.to_string();
+        changes.push(format!("workspace={}", state.workspace));
+    }
+    if let Some(scope) = write_scope {
+        state.write_scope = scope.trim().to_string();
+        changes.push(format!("write_scope={}", state.write_scope));
+    }
+
+    let now = now_board_timestamp();
+    let seq = events.len() as u64 + 1;
+    let seed = format!(
+        "{task_id}:{seq}:{}",
+        events.last().map(|e| e.id.as_str()).unwrap_or("root")
+    );
+    let ev_id = format!("ev_{seq:06}_{}", &sha256_hex(seed.as_bytes())[..6]);
+    let ev = OrbitEvent {
+        id: ev_id.clone(),
+        parent_id: state.head_event_id.clone(),
+        ts: now.clone(),
+        actor: actor.to_string(),
+        op_id: None,
+        kind: EventKind::StateChanged,
+        payload: json!({
+            "msg": format!("task workspace updated ({})", changes.join(", ")),
+            "workspace": state.workspace,
+            "write_scope": state.write_scope,
+        }),
+        evidence: Vec::new(),
+    };
+
+    state.head_event_id = Some(ev_id);
+    state.updated_at = now;
+    state.rev_seq += 1;
+    state.recompute_revision()?;
+    append_and_persist_task(&canonical, &state, &mut events, &ev)?;
+    Ok(state)
+}
+
+fn parse_write_scope_tokens(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n'])
+        .flat_map(|chunk| chunk.split_whitespace())
+        .map(|tok| {
+            tok.trim()
+                .trim_matches('`')
+                .trim_matches('"')
+                .trim_matches('\'')
+        })
+        .map(|tok| tok.strip_prefix("./").unwrap_or(tok))
+        .map(|tok| tok.trim_end_matches('/'))
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn scope_prefix_for_overlap(pattern: &str) -> (&str, bool) {
+    if let Some(idx) = pattern.find(['*', '?', '[']) {
+        let prefix = pattern[..idx].trim_end_matches('/');
+        (prefix, true)
+    } else {
+        (pattern, false)
+    }
+}
+
+fn path_prefix_contains(parent: &str, child: &str) -> bool {
+    if parent.is_empty() {
+        return true;
+    }
+    if parent == child {
+        return true;
+    }
+    child
+        .strip_prefix(parent)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn single_scope_tokens_overlap(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (pa, ga) = scope_prefix_for_overlap(a);
+    let (pb, gb) = scope_prefix_for_overlap(b);
+    if (ga && pa.is_empty()) || (gb && pb.is_empty()) {
+        return true;
+    }
+    if path_prefix_contains(pa, pb) || path_prefix_contains(pb, pa) {
+        return true;
+    }
+    false
+}
+
+/// Detect overlapping file/directory/glob write scopes between two tasks.
+/// Returns all overlapping `(token_a, token_b)` pairs (empty if disjoint or either scope is empty).
+pub fn write_scopes_overlap(scope_a: &str, scope_b: &str) -> Vec<(String, String)> {
+    let tokens_a = parse_write_scope_tokens(scope_a);
+    let tokens_b = parse_write_scope_tokens(scope_b);
+    if tokens_a.is_empty() || tokens_b.is_empty() {
+        return Vec::new();
+    }
+    let mut overlaps = Vec::new();
+    for ta in &tokens_a {
+        for tb in &tokens_b {
+            if single_scope_tokens_overlap(ta, tb) {
+                overlaps.push((ta.clone(), tb.clone()));
+            }
+        }
+    }
+    overlaps
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    use crate::storage::CreateTaskRequest;
+
+    #[test]
+    fn write_scopes_overlap_detects_nested_globs_and_allows_disjoint_crates() {
+        assert!(write_scopes_overlap("", "crates/orbitd/**").is_empty());
+        assert!(write_scopes_overlap("crates/orbitd/**", "crates/orbit-tui/**").is_empty());
+        assert!(
+            write_scopes_overlap(
+                "crates/orbit-cli/src/power.rs",
+                "crates/orbit-cli/src/format.rs"
+            )
+            .is_empty()
+        );
+
+        let hit1 = write_scopes_overlap("crates/orbitd/**", "crates/orbitd/src/lanes.rs");
+        assert_eq!(
+            hit1,
+            vec![(
+                "crates/orbitd/**".into(),
+                "crates/orbitd/src/lanes.rs".into()
+            )]
+        );
+
+        let hit2 = write_scopes_overlap("./crates/orbit-cli/src/", "crates/orbit-cli/src/main.rs");
+        assert_eq!(
+            hit2,
+            vec![(
+                "crates/orbit-cli/src".into(),
+                "crates/orbit-cli/src/main.rs".into()
+            )]
+        );
+
+        let hit3 = write_scopes_overlap("docs/**, crates/orbitd/src/lanes.rs", "crates/orbitd/**");
+        assert_eq!(
+            hit3,
+            vec![(
+                "crates/orbitd/src/lanes.rs".into(),
+                "crates/orbitd/**".into()
+            )]
+        );
+
+        let hit4 = write_scopes_overlap("*", "docs/guides/use-cases.md");
+        assert_eq!(hit4, vec![("*".into(), "docs/guides/use-cases.md".into())]);
+    }
+
+    #[test]
+    fn set_task_workspace_updates_json_and_projects_state_md() {
+        let base = std::env::temp_dir().join(format!(
+            "orbit-set-ws-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let root = std::fs::canonicalize(&base).unwrap();
+        let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        rw.create_task(CreateTaskRequest::simple(
+            "ws_task",
+            "test ws",
+            "planner/p1",
+        ))
+        .unwrap();
+
+        let updated = set_task_workspace(
+            &root,
+            "ws_task",
+            "planner/p1",
+            Some("/tmp/linked-wt"),
+            Some("crates/orbit-cli/**"),
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(updated.workspace, "/tmp/linked-wt");
+        assert_eq!(updated.write_scope, "crates/orbit-cli/**");
+
+        let state_md = std::fs::read_to_string(root.join(".orbit/tasks/ws_task/state.md")).unwrap();
+        assert!(
+            state_md.contains("- Workspace: /tmp/linked-wt"),
+            "{state_md}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

@@ -303,6 +303,53 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         state.ascii,
                     )
                 }
+                RailRow::WorktreesToggle => {
+                    let count_str = state.worktrees.len().to_string();
+                    section_band_item(
+                        state.lang.section_worktrees(),
+                        &count_str,
+                        content_w,
+                        theme,
+                        true,
+                        !state.show_worktrees,
+                        state.ascii,
+                    )
+                }
+                RailRow::WorktreeRow(wi) => {
+                    if let Some(wt) = state.worktrees.get(*wi) {
+                        let br = wt.branch.as_deref().unwrap_or(if wt.detached {
+                            "detached"
+                        } else {
+                            wt.display_name.as_str()
+                        });
+                        let shared = wt.active_tasks.len() >= 2;
+                        let prefix = if shared {
+                            if state.ascii { "  ! " } else { "  ⚠ " }
+                        } else {
+                            "  "
+                        };
+                        let tasks_part = if wt.active_tasks.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", wt.active_tasks.join(", "))
+                        };
+                        let text = truncate_display(
+                            &format!("{prefix}{br}{tasks_part}"),
+                            content_w,
+                            state.ascii,
+                        );
+                        let color = if shared {
+                            theme.warning
+                        } else if !wt.is_main && !wt.active_tasks.is_empty() {
+                            theme.success
+                        } else {
+                            theme.muted
+                        };
+                        ListItem::new(Line::from(Span::styled(text, Style::default().fg(color))))
+                    } else {
+                        ListItem::new(Line::default())
+                    }
+                }
                 RailRow::ClaimsToggle => {
                     let count_str = claims_count.to_string();
                     section_band_item(

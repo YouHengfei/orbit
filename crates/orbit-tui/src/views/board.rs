@@ -140,9 +140,40 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
         })
         .unwrap_or_default();
     let pos_tag = board_scroll_badge(state, ui);
+    let warn_sym = if state.ascii { "!" } else { "⚠" };
+    let branch_tag = if ws.warning.is_some() {
+        format!("{sep}{warn_sym} missing ws")
+    } else {
+        let mut parts = Vec::new();
+        if let Some(wt) = state.task_worktree_summary(&t.task) {
+            let br = wt
+                .branch
+                .as_deref()
+                .unwrap_or(if wt.detached { "detached" } else { "" });
+            if !br.is_empty() {
+                parts.push(format!("[{br}]"));
+            }
+        }
+        let peers = state.shared_checkout_peers(&t.task);
+        if !peers.is_empty() {
+            parts.push(format!("{warn_sym} shared ({})", peers.len() + 1));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("{sep}{}", parts.join(sep))
+        }
+    };
+    let scope_tag = state
+        .selected_v5_task
+        .as_ref()
+        .map(|v5| v5.write_scope.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{sep}scope: {s}"))
+        .unwrap_or_default();
 
     format!(
-        "{doc_name}{legacy_tag}{stage_progress_tag}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{sep}{}",
+        "{doc_name}{legacy_tag}{stage_progress_tag}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{branch_tag}{scope_tag}{sep}{}",
         short_path(&ws.path)
     )
 }

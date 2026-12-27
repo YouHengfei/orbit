@@ -252,70 +252,99 @@ pub fn extract_permission_options(params: &Value) -> Vec<AcpPermissionOption> {
 /// destructive shell commands, network exfiltration, privilege escalation, or outside paths.
 /// Resolve the canonical Git common directory for `path` without spawning subprocesses,
 /// so linked Git worktrees sharing the same repo are recognized as sibling workspaces.
-fn resolve_git_common_dir(path: &Path) -> Option<PathBuf> {
-    let mut cur = if path.is_file() {
-        path.parent()?.to_path_buf()
-    } else if path.exists() {
-        path.to_path_buf()
-    } else {
-        // Walk up to the nearest existing ancestor for paths not yet created.
-        let mut anc = path.to_path_buf();
-        while !anc.exists() {
-            if !anc.pop() {
-                return None;
-            }
-        }
-        anc
-    };
-    loop {
-        let dot_git = cur.join(".git");
-        if dot_git.is_dir() {
-            return std::fs::canonicalize(&dot_git).ok().or(Some(dot_git));
-        }
-        if dot_git.is_file()
-            && let Ok(content) = std::fs::read_to_string(&dot_git)
-            && let Some(raw) = content
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("gitdir:"))
-        {
-            let git_dir_raw = PathBuf::from(raw.trim());
-            let git_dir = if git_dir_raw.is_absolute() {
-                git_dir_raw
-            } else {
-                cur.join(git_dir_raw)
-            };
-            let commondir_file = git_dir.join("commondir");
-            if let Ok(rel) = std::fs::read_to_string(&commondir_file) {
-                let common = git_dir.join(rel.trim());
-                return std::fs::canonicalize(&common).ok().or(Some(common));
-            }
-            return std::fs::canonicalize(&git_dir).ok().or(Some(git_dir));
-        }
-        if !cur.pop() {
-            return None;
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut existing = path.to_path_buf();
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            return path.to_path_buf();
+        };
+        suffix.push(name.to_os_string());
+        if !existing.pop() {
+            return path.to_path_buf();
         }
     }
+    let mut resolved = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    resolved
 }
 
-fn path_in_workspace_or_worktree(path: &Path, root: &Path, root_common: Option<&Path>) -> bool {
-    let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let canon_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if canon_path.starts_with(&canon_root) || path.starts_with(root) {
-        return true;
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn path_allowed_for_seat(
+    path: &Path,
+    seat_cwd: &Path,
+    canonical_root: Option<&Path>,
+    task_id: Option<&str>,
+    is_read_only: bool,
+) -> bool {
+    let resolved_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        seat_cwd.join(path)
+    };
+    let canon_seat = canonicalize_best_effort(seat_cwd);
+    let canon_path = canonicalize_best_effort(&resolved_path);
+
+    if let (Some(root), Some(tid)) = (canonical_root, task_id) {
+        let canon_root = canonicalize_best_effort(root);
+        let tasks_root = canon_root.join(".orbit").join("tasks");
+        let own_task_dir = tasks_root.join(tid);
+
+        if canon_path.starts_with(&own_task_dir) {
+            return true;
+        }
+        if canon_path.starts_with(&tasks_root) {
+            // Never auto-approve access to another task's `.orbit/tasks/<other>/` directory.
+            return false;
+        }
+        if is_read_only
+            && (canon_path == canon_root.join("ORBIT.md")
+                || canon_path == canon_root.join(".orbit").join("WORKFLOW.md")
+                || canon_path.starts_with(canon_root.join(".orbit").join("shared")))
+        {
+            return true;
+        }
     }
-    if let Some(rc) = root_common
-        && let Some(pc) = resolve_git_common_dir(path)
-        && pc == rc
-    {
-        return true;
-    }
-    false
+
+    canon_path.starts_with(&canon_seat) || resolved_path.starts_with(seat_cwd)
 }
 
 /// Evaluate whether an ACP `session/request_permission` payload is safe to auto-approve
-/// under `AcpPermissionPolicy::WorkspaceAuto` (allows workspace & sibling linked-worktree
-/// read/edit/inspect/test/orbit actions while gating destructive, network, push, or external ops).
-pub fn is_workspace_safe_permission(params: &Value, root: &Path) -> bool {
+/// under `AcpPermissionPolicy::WorkspaceAuto` strictly within `seat_cwd` (never allowing
+/// edits into sibling linked worktrees, destructive/network/push commands, or external paths).
+pub fn is_workspace_safe_permission(params: &Value, seat_cwd: &Path) -> bool {
+    is_workspace_safe_permission_inner(params, seat_cwd, None, None)
+}
+
+/// Task-aware `WorkspaceAuto` permission check: restricts auto-approved writes strictly to
+/// the seat's own `seat_cwd`/worktree plus `canonical_root/.orbit/tasks/<task_id>/`, while
+/// blocking sibling linked worktrees, other tasks' boards, and main-checkout edits from a
+/// linked worktree seat. Read-only tools may also inspect `ORBIT.md`, `.orbit/WORKFLOW.md`,
+/// and `.orbit/shared/` at `canonical_root`.
+pub fn is_workspace_safe_permission_for_task(
+    params: &Value,
+    seat_cwd: &Path,
+    canonical_root: &Path,
+    task_id: &str,
+) -> bool {
+    is_workspace_safe_permission_inner(params, seat_cwd, Some(canonical_root), Some(task_id))
+}
+
+fn is_workspace_safe_permission_inner(
+    params: &Value,
+    seat_cwd: &Path,
+    canonical_root: Option<&Path>,
+    task_id: Option<&str>,
+) -> bool {
     let tool = params.get("toolCall").unwrap_or(params);
     let kind = tool
         .get("kind")
@@ -369,20 +398,18 @@ pub fn is_workspace_safe_permission(params: &Value, root: &Path) -> bool {
         return false;
     }
 
-    let root_common = resolve_git_common_dir(root);
+    let is_read_only = matches!(kind.as_str(), "read" | "search");
 
-    // If explicit file locations are supplied, every location must stay inside `root`
-    // or a sibling linked Git worktree sharing the same Git common directory.
+    // If explicit file locations are supplied, every location must stay strictly inside `seat_cwd`
+    // (or this task's own `.orbit/tasks/<task_id>/`, plus read-only shared Orbit docs when reading).
     if let Some(locs) = tool.get("locations").and_then(Value::as_array) {
         for loc in locs {
             if let Some(p) = loc.get("path").and_then(Value::as_str) {
-                if p.contains("..") {
+                let path = Path::new(p);
+                if has_parent_dir_component(path) {
                     return false;
                 }
-                let path = Path::new(p);
-                if path.is_absolute()
-                    && !path_in_workspace_or_worktree(path, root, root_common.as_deref())
-                {
+                if !path_allowed_for_seat(path, seat_cwd, canonical_root, task_id, is_read_only) {
                     return false;
                 }
             }
@@ -1348,7 +1375,7 @@ mod tests {
         let ext_file = external.join("secret.txt");
         std::fs::write(&ext_file, "nope\n").unwrap();
 
-        // Sibling linked worktree file edit -> safe!
+        // Sibling linked worktree file edit -> MUST BE BLOCKED (cross-worktree isolation)!
         let wt_edit = json!({
             "toolCall": {
                 "kind": "edit",
@@ -1356,7 +1383,22 @@ mod tests {
                 "locations": [{"path": wt_file.display().to_string()}]
             }
         });
-        assert!(is_workspace_safe_permission(&wt_edit, &main_repo));
+        assert!(
+            !is_workspace_safe_permission(&wt_edit, &main_repo),
+            "workspace_auto must block edits inside sibling linked worktrees"
+        );
+
+        // Own workspace edit -> safe!
+        let own_file = main_repo.join("own_file.rs");
+        std::fs::write(&own_file, "fn own() {}\n").unwrap();
+        let own_edit = json!({
+            "toolCall": {
+                "kind": "edit",
+                "title": "edit own_file.rs",
+                "locations": [{"path": own_file.display().to_string()}]
+            }
+        });
+        assert!(is_workspace_safe_permission(&own_edit, &main_repo));
 
         // Safe read-only git inspect & orbit commands -> safe!
         let git_rev = json!({
@@ -1436,6 +1478,145 @@ mod tests {
             }
         });
         assert!(!is_workspace_safe_permission(&push_cmd, &main_repo));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_auto_for_task_isolates_worktrees_and_task_boards() {
+        let base = std::env::temp_dir().join(format!(
+            "orbit-wt-task-perm-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let main_repo = base.join("main_repo");
+        let wt_a = base.join("repo_a");
+        let wt_b = base.join("repo_b");
+        std::fs::create_dir_all(main_repo.join(".orbit/tasks/task_a/stages")).unwrap();
+        std::fs::create_dir_all(main_repo.join(".orbit/tasks/task_b")).unwrap();
+        std::fs::create_dir_all(main_repo.join(".orbit/shared")).unwrap();
+        std::fs::create_dir_all(main_repo.join("src")).unwrap();
+        std::fs::create_dir_all(wt_a.join("src")).unwrap();
+        std::fs::create_dir_all(wt_b.join("src")).unwrap();
+
+        std::fs::write(main_repo.join("ORBIT.md"), "# ORBIT\n").unwrap();
+        std::fs::write(main_repo.join(".orbit/WORKFLOW.md"), "# WORKFLOW\n").unwrap();
+        std::fs::write(main_repo.join(".orbit/shared/README.md"), "# shared\n").unwrap();
+        std::fs::write(main_repo.join("src/lib.rs"), "pub fn main_only() {}\n").unwrap();
+        std::fs::write(wt_a.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(wt_b.join("src/lib.rs"), "pub fn b() {}\n").unwrap();
+
+        let make_tool = |kind: &str, path: &Path| {
+            json!({
+                "toolCall": {
+                    "kind": kind,
+                    "title": format!("{kind} {}", path.display()),
+                    "locations": [{"path": path.display().to_string()}]
+                }
+            })
+        };
+
+        // Seat in wt_a for task_a:
+        // 1. Existing & brand-new file edits in own worktree -> ALLOWED
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool("edit", &wt_a.join("src/lib.rs")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool("write", &wt_a.join("src/brand_new.rs")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+
+        // 2. Edits inside own task dir under canonical_root/.orbit/tasks/task_a/ -> ALLOWED
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool("write", &main_repo.join(".orbit/tasks/task_a/stages/01.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+
+        // 3. Read-only inspection of ORBIT.md, WORKFLOW.md, and .orbit/shared/ -> ALLOWED
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool("read", &main_repo.join("ORBIT.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool("read", &main_repo.join(".orbit/WORKFLOW.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool("read", &main_repo.join(".orbit/shared/README.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+
+        // 4. Sibling worktree wt_b edit (existing or brand-new) -> BLOCKED
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("edit", &wt_b.join("src/lib.rs")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("write", &wt_b.join("src/new.rs")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+
+        // 5. Main repo source edit & ORBIT.md edit from wt_a seat -> BLOCKED
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("edit", &main_repo.join("src/lib.rs")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("edit", &main_repo.join("ORBIT.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+
+        // 6. Another task's board under .orbit/tasks/task_b/ -> BLOCKED (from wt_a AND from main_repo!)
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("edit", &main_repo.join(".orbit/tasks/task_b/state.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("edit", &main_repo.join(".orbit/tasks/task_b/state.md")),
+            &main_repo,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("edit", Path::new(".orbit/tasks/task_b/state.md")),
+            &main_repo,
+            &main_repo,
+            "task_a"
+        ));
+
+        // 7. Parent-dir traversal -> BLOCKED
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool("edit", Path::new("../repo_b/src/lib.rs")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
 
         let _ = std::fs::remove_dir_all(&base);
     }
