@@ -7,16 +7,12 @@
           <a
             href="{{ alt.link | url }}"
             hreflang="{{ alt.lang }}"
-            class="md-header__button orbit-lang-toggle"
+            class="orbit-lang-toggle"
             title="{{ alt.name }}"
             aria-label="Switch language to {{ alt.name }}"
           >
-            <span class="orbit-lang-toggle__icon" aria-hidden="true">
-              {% include ".icons/material/translate.svg" %}
-            </span>
-            <span class="orbit-lang-toggle__label">
-              {% if alt.lang.startswith("zh") %}中文{% else %}EN{% endif %}
-            </span>
+            <span class="orbit-lang-toggle__icon" aria-hidden="true">{% include ".icons/material/translate.svg" %}</span>
+            <span class="orbit-lang-toggle__label">{% if alt.lang.startswith("zh") %}中文{% else %}EN{% endif %}</span>
           </a>
         {% endif %}
       {% endfor %}

@@ -184,4 +184,4 @@ orbit tui
 
 - Ready to pair a **Planner** + **Executor** with live same-session `always-on` wake-ups over **Herdr / Rex / tmux**? Continue to [Cowork (Multi-Agent)](cowork.md).
 - Want real-world recipes for parallel worktrees, GPU/port claims, and headless ACP? Read [Use Cases & Recipes](../guides/use-cases.md).
-- Need full installer, `orbit update`, or `orbit uninstall` details? See [Install, Update & Uninstall](install.md).
+- Need full installer options? See [Install](install.md); for `orbit update` or `orbit uninstall`, see [Update & Uninstall](update-uninstall.md).

@@ -1,4 +1,4 @@
-# 安装、升级与卸载
+# 安装指南
 
 Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签 `orbit tui`、可选 `orbitd` 守护进程以及全部模板与技能。
 
@@ -125,43 +125,19 @@ orbit trust add --root /path/to/your-repo
 
 ---
 
-## 5. 升级、卸载与旧版迁移
+## 5. 升级与卸载
 
-### 在线升级（一次更新全部仓库）
+完整的全局升级、安全卸载、`--purge`、`--repo` 与文件保留清单，请参阅独立的 **[更新与卸载](update-uninstall.md)** 页面。常用快捷命令：
 
 ```bash
-# 交互式在线自更新（自动拉取 GitHub Releases、校验 SHA256SUMS 并展示 CHANGELOG 增量）：
+# 全局升级（自动校验 SHA256SUMS 并刷新技能）：
 orbit update
+# 或：curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
 
-# 仅预演或无人值守应用更新：
-orbit update --dry-run
-orbit update --apply        # 或：orbit update --yes
-
-# 或通过一行更新脚本：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
-
-# 离线目录更新（保留本地 --source-dir 支持）：
-orbit update --source-dir /path/to/release --apply
-```
-
-### 安全卸载（默认保留配置与任务历史）
-
-```bash
-# 预演将移除与保留的文件（不修改磁盘）：
+# 安全全局卸载（默认保留 ~/.config/orbit/ 与所有项目的 .orbit/ 任务板）：
 orbit uninstall --dry-run
-
-# 全局卸载（移除二进制、Orbit 自有技能与路由标记块、缓存；
-# 默认保留 ~/.config/orbit/{settings,repos,trust}.json 及所有项目的 .orbit/ 任务记录）：
 orbit uninstall
-
-# 同时彻底清理 ~/.config/orbit/：
-orbit uninstall --purge
-
-# 仅清理当前仓库的 Orbit 脚手架（保留 .orbit/tasks/ 与 ORBIT.md，需连带删除再加 --purge-tasks）：
-orbit uninstall --repo
-
-# 如 orbit 二进制已损坏或丢失，可直接用卸载脚本兜底：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+# 或：curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 ```
 
 如需纯文件拷贝 / Agent 审阅式手动安装，请参阅 GitHub 仓库根目录 [INSTALL.md](https://github.com/orbit-harness/orbit/blob/main/INSTALL.md)。

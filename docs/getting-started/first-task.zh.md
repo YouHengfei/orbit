@@ -184,4 +184,4 @@ orbit tui
 
 - 准备用 **Herdr / Rex / tmux** 跑通 **Planner + Executor** 实时同会话 `always-on` 自动协同？继续阅读 [多 Agent 协同（Cowork）](cowork.md)。
 - 查看并行 worktree、GPU/端口锁与无头 ACP 的完整配方：[典型用例](../guides/use-cases.md)。
-- 了解完整安装选项、`orbit update` 升级与 `orbit uninstall` 卸载：[安装、升级与卸载](install.md)。
+- 了解完整安装选项请参阅 [安装指南](install.md)；升级与安全卸载请参阅 [更新与卸载](update-uninstall.md)。

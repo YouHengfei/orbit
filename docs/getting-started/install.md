@@ -1,4 +1,4 @@
-# Install, Update & Uninstall
+# Install Orbit
 
 Orbit installs as a single Rust binary (`orbit`) that bundles the CLI, native 4-tab `orbit tui`, optional `orbitd` daemon, and all embedded templates and skills.
 
@@ -130,41 +130,17 @@ See [Trust & Security](../reference/security.md) for the exact trust boundary.
 
 ## 5. Updating & uninstalling
 
-### Update globally (all repos at once)
+For full update, safe uninstall, `--purge`, `--repo`, and removal-vs-preservation details, see the dedicated **[Update & Uninstall](update-uninstall.md)** page. Quick commands:
 
 ```bash
-# Interactive online self-update (fetches GitHub Releases, verifies SHA256SUMS, shows CHANGELOG delta):
+# Update globally (verifies SHA256SUMS & refreshes skills):
 orbit update
+# or: curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
 
-# Preview or apply non-interactively:
-orbit update --dry-run
-orbit update --apply        # or: orbit update --yes
-
-# Or via the one-line update script:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
-
-# Offline / air-gapped update from a local staging directory:
-orbit update --source-dir /path/to/release --apply
-```
-
-### Uninstall cleanly (safe by default)
-
-```bash
-# Preview every file that will be removed or preserved:
+# Safe global uninstall (preserves ~/.config/orbit/ and all repo .orbit/ tasks):
 orbit uninstall --dry-run
-
-# Global uninstall (removes binary, Orbit-owned skills & router markers, cache;
-# preserves ~/.config/orbit/{settings,repos,trust}.json and all repo .orbit/ tasks):
 orbit uninstall
-
-# Also delete ~/.config/orbit/ (settings, repos, trust):
-orbit uninstall --purge
-
-# Remove Orbit scaffolding from the current repository (preserves .orbit/tasks/ & ORBIT.md):
-orbit uninstall --repo
-
-# Fallback script if the orbit binary is already missing or broken:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+# or: curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 ```
 
 ### Vendored / manual agent-driven setup

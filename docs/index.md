@@ -18,6 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 
 *What you should see:* `✓ Installed orbit (...) -> ~/.local/bin/orbit`, followed by the interactive setup wizard and `✓ Orbit global install complete (v0.3.4)`.
 
+*Upgrading or removing Orbit later?* See [Update & Uninstall](getting-started/update-uninstall.md) (`orbit update` / `orbit uninstall` or `scripts/update.sh` / `scripts/uninstall.sh`).
+
 ### 2. Initialize a workspace
 
 Creates `ORBIT.md` and `.orbit/` in your project root (works in a regular Git repo, linked worktree, **or** plain non-Git directory).
@@ -28,15 +30,29 @@ cd /path/to/your-repo && orbit init
 
 *What you should see:* `✓ Orbit workspace initialized (/path/to/your-repo)` with `ORBIT.md` and `.orbit/` created.
 
-### 3. Create your first task
+### 3. Create & bind your first task
 
-Creates a task folder at `.orbit/tasks/hello/` with its live board (`state.md`) and overview (`README.md`) — no agent prompt needed yet.
+Start a fresh chat in your coding agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and use **`/create-task`** to create a task and bind your current session in one guided step.
 
-```bash
-orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-```
+=== "Agent skills (Recommended)"
 
-*What you should see:* JSON/summary confirming task `hello` was created with `state: ready`.
+    ```text
+    # Create a new task & bind this session interactively (mode, role, always-on, transport):
+    /create-task
+
+    # Attach another session (e.g. Executor) to an existing task:
+    /bind-task
+    ```
+
+    *What you should see:* A guided 1-screen picker (or single-reply prompt on Pi/Codex) that creates `.orbit/tasks/<task_id>/state.md`, binds your role seat, and prints the board path.
+
+=== "CLI only (no agent needed)"
+
+    ```bash
+    orbit init-task --task hello --goal "one-line change" --by planner --mode solo
+    ```
+
+    *What you should see:* Confirmation that task `hello` was created with `state: ready` and `execution_mode: always_on`.
 
 ### 4. Open the Board
 
@@ -52,7 +68,7 @@ orbit tui
 
 Press `q` to quit `orbit tui` anytime.
 
-**Next:** Follow [First Task](getting-started/first-task.md) to bind your coding agent (`/bind-task hello solo`) and complete your first task end-to-end.
+**Next:** Follow [First Task](getting-started/first-task.md) for the 60-second Orbit glossary and wake transport guide, or [Cowork (Multi-Agent)](getting-started/cowork.md) to pair a Planner and Executor with `/bind-task`.
 
 ---
 
@@ -87,7 +103,8 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 | Area | Guide |
 |---|---|
 | Step-by-step first task, Orbit terms & wake transports | [First Task](getting-started/first-task.md) |
-| Install options, wizard, `orbit update`, `orbit uninstall` & `orbit init` | [Install, Update & Uninstall](getting-started/install.md) |
+| Install channels, interactive wizard & `orbit init` | [Install](getting-started/install.md) |
+| Upgrade globally (`orbit update` / `update.sh`) & safe uninstall (`orbit uninstall` / `uninstall.sh`) | [Update & Uninstall](getting-started/update-uninstall.md) |
 | Multi-agent `always-on` Cowork (Herdr / Rex / tmux & ACP) | [Cowork (Multi-Agent)](getting-started/cowork.md) |
 | Real-world workflows & recipes | [Use Cases & Recipes](guides/use-cases.md) |
 | 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |

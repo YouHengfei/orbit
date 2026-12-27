@@ -80,28 +80,32 @@
   width: 1.55rem;
 }
 
-/* One-click EN <-> 中文 pill toggle button */
-.orbit-lang-toggle {
+/* One-click EN <-> 中文 pill toggle button (MkDocs Material root font-size is 125% = 20px) */
+.md-header__option .orbit-lang-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.32rem;
-  height: 1.75rem;
-  padding: 0 0.62rem;
-  margin: 0 0.25rem;
+  justify-content: center;
+  align-self: center;
+  gap: 0.28rem;
+  height: 1.35rem;
+  padding: 0 0.5rem;
+  margin: 0 0.2rem;
+  box-sizing: border-box;
   border-radius: 999px;
   border: 1px solid var(--orbit-pill-border);
   background: var(--orbit-pill-bg);
   color: #f8fafc !important;
-  font-size: 0.72rem;
+  font-size: 0.65rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 1;
   text-decoration: none;
-  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-.orbit-lang-toggle:hover,
-.orbit-lang-toggle:focus-visible {
+.md-header__option .orbit-lang-toggle:hover,
+.md-header__option .orbit-lang-toggle:focus-visible {
   background: var(--orbit-pill-hover);
   border-color: #38bdf8;
   opacity: 1 !important;
@@ -110,15 +114,21 @@
 .orbit-lang-toggle__icon {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .orbit-lang-toggle__icon svg {
-  width: 0.92rem;
-  height: 0.92rem;
+  display: block;
+  width: 0.78rem;
+  height: 0.78rem;
   fill: currentColor;
 }
 
 .orbit-lang-toggle__label {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
   white-space: nowrap;
 }
 

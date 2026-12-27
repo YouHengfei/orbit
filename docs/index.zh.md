@@ -18,6 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 
 *你应该看到：* `✓ Installed orbit (...) -> ~/.local/bin/orbit`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.4）`。
 
+*需要升级或卸载？* 直接查看 [更新与卸载](getting-started/update-uninstall.md)（`orbit update` / `orbit uninstall` 或 `scripts/update.sh` / `scripts/uninstall.sh`）。
+
 ### 2. 初始化当前工作区
 
 在目标目录创建 `ORBIT.md` 和 `.orbit/`（普通 Git 仓库、Git worktree **或**普通非 Git 目录均可）。
@@ -28,15 +30,29 @@ cd /path/to/your-repo && orbit init
 
 *你应该看到：* `✓ Orbit 仓库初始化完成`，同时生成 `ORBIT.md` 与 `.orbit/`。
 
-### 3. 创建第一个任务
+### 3. 创建并绑定第一个任务
 
-直接在 `.orbit/tasks/hello/` 下创建任务目录、实时任务板（`state.md`）与总览（`README.md`），暂不依赖 Agent 理解提示词。
+打开一个新的编程 Agent CLI 对话（**Antigravity、Pi、Codex CLI 或 Claude Code**；如已打开先重载技能：Antigravity `/skills reload`、Pi `/reload`），运行 **`/create-task`** 即可一步完成任务创建与当前会话绑定。
 
-```bash
-orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-```
+=== "通过 Agent 技能（推荐）"
 
-*你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`。
+    ```text
+    # 交互式创建新任务并自动绑定当前会话（协作模式、角色、always-on 与传输协议）：
+    /create-task
+
+    # 将另一个会话（如 Executor）绑定到已有任务：
+    /bind-task
+    ```
+
+    *你应该看到：* 单屏交互选择器（Pi/Codex 为单次回复清单），确认后自动生成 `.orbit/tasks/<task_id>/state.md`、绑定你的角色席位并输出任务板路径。
+
+=== "纯 CLI（无需 Agent）"
+
+    ```bash
+    orbit init-task --task hello --goal "one-line change" --by planner --mode solo
+    ```
+
+    *你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`，默认执行模式为 `always_on`。
 
 ### 4. 打开终端驾驶舱看板
 
@@ -52,7 +68,7 @@ orbit tui
 
 随时按 `q` 退出 `orbit tui`。
 
-**下一步：** 继续阅读 [第一个任务](getting-started/first-task.md)，将你的编程 Agent 绑定到 `hello`（`/bind-task hello solo`）并跑完首个完整闭环。
+**下一步：** 继续阅读 [第一个任务](getting-started/first-task.md)（60 秒核心术语与传输协议说明），或查看 [多 Agent 协同（Cowork）](getting-started/cowork.md) 用 `/bind-task` 组合 Planner 与 Executor。
 
 ---
 
@@ -87,7 +103,8 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 | 主题 | 文档入口 |
 |---|---|
 | 首个任务完整步骤、核心术语与传输协议 | [第一个任务](getting-started/first-task.md) |
-| 安装参数、交互向导、`orbit update`、`orbit uninstall` 与 `orbit init` | [安装、升级与卸载](getting-started/install.md) |
+| 安装方式、交互向导与 `orbit init` | [安装指南](getting-started/install.md) |
+| 全局升级（`orbit update` / `update.sh`）与安全卸载（`orbit uninstall` / `uninstall.sh`） | [更新与卸载](getting-started/update-uninstall.md) |
 | 多 Agent `always-on` 协同（Herdr / Rex / tmux 与 ACP） | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
 | 真实工作流与典型配方 | [典型用例](guides/use-cases.md) |
 | 4 标签终端驾驶舱（`看板` / `实时` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
