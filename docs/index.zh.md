@@ -15,10 +15,10 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有�
 下载并校验 SHA-256 后将单一 `orbit` 二进制（内置 CLI、伴随式 `orbit tui` 驾驶舱、`orbitd` 唤醒守护进程与技能集）安装到 `~/.local/bin/orbit`，并自动启动中英文交互式安装向导，帮助你选择已装 Harness 与唤醒传输协议。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.4
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
 ```
 
-*你应该看到：* `✓ Installed orbit (...) -> ~/.local/bin/orbit`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.4）`。
+*你应该看到：* `✓ Installed orbit (...) -> ~/.local/bin/orbit`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.5）`。
 
 *需要升级或卸载？* 直接查看 [更新与卸载](getting-started/update-uninstall.md)（`orbit update` / `orbit uninstall` 或 `scripts/update.sh` / `scripts/uninstall.sh`）。
 

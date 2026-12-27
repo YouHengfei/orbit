@@ -2,7 +2,7 @@
 # One-command Orbit CLI updater (delegates to `orbit update` with SHA256SUMS verification).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
-#   sh scripts/update.sh [--version v0.3.4] [--prefix ~/.local/bin] [--dry-run] [--yes] [--force]
+#   sh scripts/update.sh [--version v0.3.5] [--prefix ~/.local/bin] [--dry-run] [--yes] [--force]
 set -eu
 
 REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"

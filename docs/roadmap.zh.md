@@ -2,7 +2,7 @@
 
 **核心优先级：`orbit-tui` 与终端生态优先 → `Orbit-ADE` 桌面工作台 → `orbit-mobile` 移动伴侣。**
 
-Orbit `v0.3.4` 已交付纯 Rust 共享任务板（`orbit-core`）、统一同步动作层（`orbit-actions`）、二进制多客户端传输协议（`orbit-protocol`）、终端实时同会话唤醒（`rex_block`、`herdr_pane`、`tmux_pane` 及 14 个 ACP v1 Harness）与 4 标签伴随式 `orbit tui` 驾驶舱。
+Orbit `v0.3.5` 已交付纯 Rust 共享任务板（`orbit-core`）、统一同步动作层（`orbit-actions`）、二进制多客户端传输协议（`orbit-protocol`）、终端实时同会话唤醒（`rex_block`、`herdr_pane`、`tmux_pane` 及 14 个 ACP v1 Harness）与 4 标签伴随式 `orbit tui` 驾驶舱。
 
 本页概览 **v0.4 → v0.6+ 优化演进路线**。完整技术规范请参阅 [RFC 0005（v0.4+ 优化路线图）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md)、[RFC 0003（Orbit-ADE 与多客户端架构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md) 与 [RFC 0004（原生传输协议与 `termd`）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md)，总览追踪见 [#17](https://github.com/orbit-harness/orbit/issues/17)。
 
@@ -75,4 +75,4 @@ Orbit `v0.3.4` 已交付纯 Rust 共享任务板（`orbit-core`）、统一同�
   - **Wave 3（`P2`）：** `ADE`（[#19](https://github.com/orbit-harness/orbit/issues/19)）
   - **Wave 4（`P3`）：** `Mobile`（[#29](https://github.com/orbit-harness/orbit/issues/29)）
 
-了解当前 `v0.3.4` 能力请参阅 [支持的 Harness](reference/harnesses.md)、[终端驾驶舱（`orbit tui`）](guides/tui.md) 与 [信任与安全](reference/security.md)。
+了解当前 `v0.3.5` 能力请参阅 [支持的 Harness](reference/harnesses.md)、[终端驾驶舱（`orbit tui`）](guides/tui.md) 与 [信任与安全](reference/security.md)。

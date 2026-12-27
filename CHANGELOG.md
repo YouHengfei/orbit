@@ -4,6 +4,29 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.5] - 2026-12-27
+
+Parallel task worktree isolation & collision safety (PR #24), self-update skill-refresh hardening, and revamped onboarding & roadmap documentation:
+
+### Added
+- **First-Class Task-Bound Worktrees & Collision Guards (`orbit-core`, `orbit-cli` — PR #24):**
+  - Added task-bound worktree creation (`orbit worktree add --task <id>`), automatic router sync inside linked worktrees, and safe worktree remove guards preventing removal of active or dirty task checkouts.
+  - Added `orbit bind` and `orbit init-task` collision warnings for shared checkouts, duplicate seat handles, and overlapping scopes.
+- **`orbit doctor` Collision Diagnostics & Skill Guidance (`orbit-cli`, `skills` — PR #24):**
+  - Extended `orbit doctor` to detect shared-checkout, duplicate-seat, and overlapping-scope collisions across active tasks.
+  - Updated `orbit/WORKFLOW.md`, `/create-task`, and `/bind-task` with parallel worktree isolation guidance.
+- **TUI Worktree Visibility (`orbit-tui` — PR #24):**
+  - Displays active worktree branch and collision warnings on the Board and adds a read-only `WORKTREES` section in the Left Rail (with EN/ZH localization).
+- **`orbit update --force` & Fast Up-to-Date Short-Circuit (`orbit-cli`, `scripts/update.sh`):**
+  - Added `--force` to `orbit update` and `scripts/update.sh`, and short-circuited online up-to-date checks before downloading release archives in both interactive and `--yes`/`--apply` modes.
+- **MkDocs Onboarding, Update/Uninstall Guide & Roadmap (`docs/`, `README*`):**
+  - Added dedicated EN/ZH `Update & Uninstall` docs page, 5-step quick-start with `orbitd` startup & inline concept explanations, companion `orbit tui` workspace guide (`display-case01-guided.png`), annotated `Live` / `Files` / `Diff` SVG previews, and bilingual `Roadmap` (`docs/roadmap.{md,zh.md}`) backed by RFC 0003 & RFC 0005.
+
+### Fixed
+- **Parallel Task Isolation in `orbitd` & `orbit exec` (PR #24):** Isolated per-task daemon effect lanes, scoped `workspace_auto` permissions to the task's bound worktree path, and fixed `orbit exec` working directory and worktree path resolution.
+- **Self-Update Skill Migration (`orbit-cli`, `orbit-core`, `scripts/update.sh`):** Delegated post-upgrade global skill & template refresh to the newly installed `orbit` binary (`install --global --refresh`) so upgrades migrate renamed/added skills and clean legacy skill directories immediately; added same-path guard in `copy_binary_atomic`.
+- **MkDocs Header Language Toggle (`overrides/`, `docs/stylesheets/orbit.css`):** Removed conflicting Material `.md-header__button` class so the 1-click EN/中文 pill renders compact and vertically centered.
+
 ## [0.3.4] - 2026-12-27
 
 Live same-session wake transports (`herdr_pane`, `rex_block`, `tmux_pane`), global `always-on` default, redesigned skills kit & Neovim sunset, TUI live `review`/approval sync & Top Bar polish, and revamped EN/ZH onboarding docs:

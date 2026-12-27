@@ -2,7 +2,7 @@
 
 **Priority order: `orbit-tui` & live terminal ecosystem first → `Orbit-ADE` Desktop App → `orbit-mobile` Companion.**
 
-Orbit `v0.3.4` ships the pure-Rust shared board (`orbit-core`), unified synchronous mutations (`orbit-actions`), binary multi-client transport protocol (`orbit-protocol`), live terminal wake-ups (`rex_block`, `herdr_pane`, `tmux_pane`, plus 14 ACP v1 harnesses), and the 4-tab `orbit tui` companion cockpit.
+Orbit `v0.3.5` ships the pure-Rust shared board (`orbit-core`), unified synchronous mutations (`orbit-actions`), binary multi-client transport protocol (`orbit-protocol`), live terminal wake-ups (`rex_block`, `herdr_pane`, `tmux_pane`, plus 14 ACP v1 harnesses), and the 4-tab `orbit tui` companion cockpit.
 
 This page summarizes our **v0.4 → v0.6+ optimization roadmap**. Full technical specifications live in [RFC 0005 (v0.4+ Optimization Roadmap)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md), [RFC 0003 (Orbit-ADE & Multi-Client Architecture)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md), and [RFC 0004 (Native Transport & `termd`)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md), tracked under umbrella issue [#17](https://github.com/orbit-harness/orbit/issues/17).
 
@@ -75,4 +75,4 @@ All roadmap workstreams follow a unified GitHub tracking convention under [#17](
   - **Wave 3 (`P2`):** `ADE` ([#19](https://github.com/orbit-harness/orbit/issues/19))
   - **Wave 4 (`P3`):** `Mobile` ([#29](https://github.com/orbit-harness/orbit/issues/29))
 
-See [Supported Harnesses](reference/harnesses.md), [Terminal Cockpit (`orbit tui`)](guides/tui.md), and [Trust & Security](reference/security.md) for current `v0.3.4` capabilities.
+See [Supported Harnesses](reference/harnesses.md), [Terminal Cockpit (`orbit tui`)](guides/tui.md), and [Trust & Security](reference/security.md) for current `v0.3.5` capabilities.
