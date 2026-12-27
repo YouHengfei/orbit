@@ -241,12 +241,12 @@ pub fn build_existing_install_picker(lang: UiLang) -> SingleSelectState {
                     label: "Keep existing config & refresh binary/skills".into(),
                     badge: Some("Recommended".into()),
                     description: Some(
-                        "Fast — skips the 5-step wizard and preserves your current choices".into(),
+                        "Fast — skips the 6-step wizard and preserves your current choices".into(),
                     ),
                 },
                 ChoiceItem {
                     id: "reconfigure".into(),
-                    label: "Reconfigure (run full 5-step wizard)".into(),
+                    label: "Reconfigure (run full 6-step wizard)".into(),
                     badge: None,
                     description: Some(
                         "Change language, skill profile, harnesses, or TUI options".into(),
@@ -268,11 +268,11 @@ pub fn build_existing_install_picker(lang: UiLang) -> SingleSelectState {
                     id: "refresh".into(),
                     label: "保留现有配置并快速刷新二进制与技能".into(),
                     badge: Some("推荐".into()),
-                    description: Some("跳过 5 步向导，直接沿用当前语言、工具与技能配置".into()),
+                    description: Some("跳过 6 步向导，直接沿用当前语言、工具与技能配置".into()),
                 },
                 ChoiceItem {
                     id: "reconfigure".into(),
-                    label: "重新配置（进入完整 5 步向导）".into(),
+                    label: "重新配置（进入完整 6 步向导）".into(),
                     badge: None,
                     description: Some("修改语言、技能档位、目标工具或 TUI 选项".into()),
                 },
@@ -329,7 +329,7 @@ pub fn build_language_picker(default_lang: UiLang) -> SingleSelectState {
         UiLang::Zh => 1,
     };
     SingleSelectState::new(
-        "1/5  Language / 选择语言",
+        "1/6  Language / 选择语言",
         vec![
             ChoiceItem {
                 id: "en".into(),
@@ -351,7 +351,7 @@ pub fn build_language_picker(default_lang: UiLang) -> SingleSelectState {
 pub fn build_profile_picker(lang: UiLang) -> SingleSelectState {
     match lang {
         UiLang::En => SingleSelectState::new(
-            "2/5  Install Profile (Full recommended)",
+            "2/6  Install Profile (Full recommended)",
             vec![
                 ChoiceItem {
                     id: "full".into(),
@@ -385,7 +385,7 @@ pub fn build_profile_picker(lang: UiLang) -> SingleSelectState {
             0, // Full default!
         ),
         UiLang::Zh => SingleSelectState::new(
-            "2/5  安装方案（推荐完整版）",
+            "2/6  安装方案（推荐完整版）",
             vec![
                 ChoiceItem {
                     id: "full".into(),
@@ -419,8 +419,8 @@ pub fn build_profile_picker(lang: UiLang) -> SingleSelectState {
 
 pub fn build_custom_skills_picker(lang: UiLang) -> MultiSelectState {
     let title = match lang {
-        UiLang::En => "2b/5 Select Skills to Install (Space toggle · a all · Enter confirm)",
-        UiLang::Zh => "2b/5 选择要安装的技能（空格切换 · a 全选 · 回车确认）",
+        UiLang::En => "2b/6 Select Skills to Install (Space toggle · a all · Enter confirm)",
+        UiLang::Zh => "2b/6 选择要安装的技能（空格切换 · a 全选 · 回车确认）",
     };
     let items: Vec<ChoiceItem> = EMBEDDED_SKILLS
         .iter()
@@ -450,8 +450,8 @@ pub fn build_harnesses_picker(
     default_selected: &[String],
 ) -> MultiSelectState {
     let title = match lang {
-        UiLang::En => "3/5  Target Coding Harnesses (Space toggle · a all · Enter confirm)",
-        UiLang::Zh => "3/5  选择目标编程工具（空格切换 · a 全选 · 回车确认）",
+        UiLang::En => "3/6  Target Coding Harnesses (Space toggle · a all · Enter confirm)",
+        UiLang::Zh => "3/6  选择目标编程工具（空格切换 · a 全选 · 回车确认）",
     };
     let mut items = Vec::with_capacity(SUPPORTED_HARNESSES.len());
     let mut defaults = Vec::with_capacity(SUPPORTED_HARNESSES.len());
@@ -495,7 +495,7 @@ pub fn build_ui_picker(lang: UiLang, default_popup: bool) -> SingleSelectState {
     let default_idx = if default_popup { 1 } else { 0 };
     match lang {
         UiLang::En => SingleSelectState::new(
-            "4/5  UI / TUI Cockpit Setup",
+            "4/6  UI / TUI Cockpit Setup",
             vec![
                 ChoiceItem {
                     id: "tui".into(),
@@ -521,7 +521,7 @@ pub fn build_ui_picker(lang: UiLang, default_popup: bool) -> SingleSelectState {
             default_idx,
         ),
         UiLang::Zh => SingleSelectState::new(
-            "4/5  界面与 TUI 控制台配置",
+            "4/6  界面与 TUI 控制台配置",
             vec![
                 ChoiceItem {
                     id: "tui".into(),
@@ -842,7 +842,7 @@ pub fn run_guided_install_wizard(
         // Step 1: Language (Single-Choice)
         let mut lang_picker = build_language_picker(defaults.initial_lang);
         if !run_single_select_tty(&mut lang_picker, defaults.initial_lang, ascii)? {
-            return Err(OrbitError::invalid("installation cancelled by user"));
+            return Err(OrbitError::invalid(cancel_msg(defaults.initial_lang)));
         }
         let lang = UiLang::from_code(lang_picker.selected_id().unwrap_or("en"));
 

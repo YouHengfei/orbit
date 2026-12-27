@@ -17,9 +17,9 @@ use orbit_core::install::{
     InitRepoReport, InitRepoRequest, InstallGlobalReport, InstallGlobalRequest, OrbitGlobalPaths,
     TransportSettingsV5, UninstallGlobalReport, UninstallGlobalRequest, UninstallRepoReport,
     UninstallRepoRequest, UpdateGlobalRequest, detect_harnesses, init_repo, install_global,
-    load_global_settings, load_repo_settings, migrate_saved_skills, normalize_harnesses,
-    normalize_skills, normalize_transport_fallback_order, normalize_transport_setting,
-    resolve_acp_profile, resolve_all_acp_profiles, resolve_configured_acp_harnesses,
+    load_global_settings, migrate_saved_skills, normalize_harnesses, normalize_skills,
+    normalize_transport_fallback_order, normalize_transport_setting, resolve_acp_profile,
+    resolve_all_acp_profiles, resolve_configured_acp_harnesses,
     resolve_effective_transport_settings, resolve_live_display_config, resolve_ui_language,
     save_acp_harnesses, save_acp_profile, save_live_display_config, save_transport_default,
     save_transport_settings, uninstall_global, uninstall_repo, update_global, verify_sha256sums,
@@ -806,6 +806,7 @@ enum TransportCommands {
     /// Set the default wake transport (`auto`, `native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`)
     Use {
         /// Transport name or alias (`auto`, `herdr`, `rex`, `tmux`, `native_termd`, `acp`, `external_card`)
+        #[arg(conflicts_with = "clear")]
         backend: Option<String>,
         /// Save to repo-local `.orbit/settings.json` instead of `~/.config/orbit/settings.json`
         #[arg(long)]
@@ -1310,6 +1311,9 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         println!("  Binary:    {}", report.binary_path);
         println!("  Config:    {}", settings_path.display());
         println!("  Harnesses: {}", report.harnesses.join(", "));
+        if let Some(tr) = &report.default_transport {
+            println!("  Transport: {tr}");
+        }
         println!("  Skills:    {}", report.skills.join(", "));
         println!(
             "  Modules:   tui_popup={} · global_router={} · local_index={}",
@@ -1834,6 +1838,13 @@ fn stop_registered_daemons() {
 }
 
 fn run(cli: Cli) -> Result<i32, OrbitError> {
+    if let Some(t) = cli.timeout
+        && !(t.is_finite() && (0.0..=30.0).contains(&t))
+    {
+        return Err(OrbitError::invalid(format!(
+            "--timeout must be a finite number of seconds in 0..=30 (got {t})"
+        )));
+    }
     let acp_timeout = cli.timeout.unwrap_or(12.0);
     let daemon_timeout = cli.timeout.unwrap_or(8.0);
     let lock_timeout = cli.timeout.unwrap_or(2.0);
@@ -5062,7 +5073,7 @@ fn handle_daemon_command(
                     .open(&log_path)?;
                 let log_err = log_out.try_clone()?;
                 let exe = std::env::current_exe()?;
-                let child = std::process::Command::new(exe)
+                let mut child = std::process::Command::new(exe)
                     .arg("--root")
                     .arg(root)
                     .arg("--timeout")
@@ -5076,10 +5087,17 @@ fn handle_daemon_command(
                     .stderr(std::process::Stdio::from(log_err))
                     .spawn()?;
                 let child_pid = child.id();
-                // Wait briefly until PID file is written and observed live.
+                // Wait briefly until PID file is written and observed live, failing fast if
+                // the background daemon child exits immediately.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
                 let mut observed_live = false;
                 while std::time::Instant::now() < deadline {
+                    if let Some(status) = child.try_wait()? {
+                        return Err(OrbitError::invalid(format!(
+                            "orbitd background process (pid={child_pid}) exited immediately with {status}; inspect {}",
+                            log_path.display()
+                        )));
+                    }
                     if let Ok(cur) = orbitd::daemon_status(root)
                         && cur.running
                     {
@@ -5350,8 +5368,41 @@ fn handle_watch_command(
                 );
                 match target {
                     orbitd::WatchTarget::ExternalCommand { cmd, args, label } => {
+                        let shell_quote = |tok: &str| -> String {
+                            if tok.is_empty()
+                                || tok.bytes().any(|b| {
+                                    b.is_ascii_whitespace()
+                                        || matches!(
+                                            b,
+                                            b'\''
+                                                | b'"'
+                                                | b'\\'
+                                                | b'$'
+                                                | b'`'
+                                                | b';'
+                                                | b'&'
+                                                | b'|'
+                                                | b'<'
+                                                | b'>'
+                                                | b'('
+                                                | b')'
+                                                | b'*'
+                                                | b'?'
+                                                | b'['
+                                                | b']'
+                                                | b'#'
+                                                | b'~'
+                                        )
+                                })
+                            {
+                                format!("'{}'", tok.replace('\'', "'\\''"))
+                            } else {
+                                tok.to_string()
+                            }
+                        };
                         let full = std::iter::once(cmd)
                             .chain(args)
+                            .map(|t| shell_quote(&t))
                             .collect::<Vec<_>>()
                             .join(" ");
                         println!("Watch: {label}");
@@ -5507,6 +5558,11 @@ fn handle_transport_command(
             clear,
             format,
         } => {
+            let scope_root = if local {
+                Some(resolve_root(explicit_root, None)?)
+            } else {
+                None
+            };
             let is_write = clear
                 || fallback.is_some()
                 || !bin.is_empty()
@@ -5515,22 +5571,38 @@ fn handle_transport_command(
                 || !disable.is_empty();
             let mut saved_path: Option<PathBuf> = None;
             if is_write {
-                let scope_root = if local {
-                    Some(resolve_root(explicit_root, None)?)
-                } else {
-                    None
-                };
                 let mut current = if clear {
                     TransportSettingsV5::default()
                 } else if let Some(ref r) = scope_root {
-                    load_repo_settings(r)
+                    orbit_core::install::load_repo_settings_strict(r)?
                         .map(|s| s.transport)
                         .unwrap_or_default()
                 } else {
-                    load_global_settings()
+                    orbit_core::install::load_global_settings_strict()?
                         .map(|s| s.transport)
                         .unwrap_or_default()
                 };
+                // Normalize pre-existing backend alias keys before mutating.
+                let mut norm_backends: std::collections::BTreeMap<
+                    String,
+                    orbit_core::install::TransportBackendOverride,
+                > = std::collections::BTreeMap::new();
+                for (raw_k, over) in current.backends {
+                    let canon = TransportKind::parse_str(&raw_k)
+                        .map(|k| k.as_str().to_string())
+                        .unwrap_or_else(|_| raw_k.trim().to_ascii_lowercase());
+                    let entry = norm_backends.entry(canon).or_default();
+                    if over.enabled.is_some() {
+                        entry.enabled = over.enabled;
+                    }
+                    if over.bin.is_some() {
+                        entry.bin = over.bin;
+                    }
+                    if over.socket.is_some() {
+                        entry.socket = over.socket;
+                    }
+                }
+                current.backends = norm_backends;
                 if let Some(raw_fb) = fallback {
                     current.fallback_order = normalize_transport_fallback_order(&[raw_fb])?;
                 }
@@ -5561,12 +5633,19 @@ fn handle_transport_command(
                         Some(trimmed.to_string())
                     };
                 }
+                let mut enabled_set = std::collections::BTreeSet::new();
                 for raw_en in enable {
                     let canon = TransportKind::parse_str(&raw_en)?.as_str().to_string();
+                    enabled_set.insert(canon.clone());
                     current.backends.entry(canon).or_default().enabled = Some(true);
                 }
                 for raw_dis in disable {
                     let canon = TransportKind::parse_str(&raw_dis)?.as_str().to_string();
+                    if enabled_set.contains(&canon) {
+                        return Err(OrbitError::invalid(format!(
+                            "cannot pass both --enable and --disable for backend '{canon}'"
+                        )));
+                    }
                     current.backends.entry(canon).or_default().enabled = Some(false);
                 }
                 current.backends.retain(|_, v| !v.is_empty());

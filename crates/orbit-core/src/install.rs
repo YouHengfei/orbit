@@ -461,6 +461,37 @@ pub fn load_global_settings() -> Option<GlobalSettingsV5> {
     serde_json::from_slice(&raw).ok()
 }
 
+/// Strictly load global settings: returns `Ok(None)` only when the file does not exist,
+/// failing closed on malformed JSON so mutators never wipe a user's hand-edited config.
+pub fn load_global_settings_strict() -> Result<Option<GlobalSettingsV5>, OrbitError> {
+    let paths = OrbitGlobalPaths::resolve(None);
+    match fs::read(&paths.settings_file) {
+        Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(|e| {
+            OrbitError::invalid(format!(
+                "malformed global settings JSON at {}: {e}",
+                paths.settings_file.display()
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Strictly load repo settings: returns `Ok(None)` only when `.orbit/settings.json` does not exist.
+pub fn load_repo_settings_strict(root: &Path) -> Result<Option<RepoSettingsV5>, OrbitError> {
+    let path = root.join(".orbit").join("settings.json");
+    match fs::read(&path) {
+        Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(|e| {
+            OrbitError::invalid(format!(
+                "malformed repo settings JSON at {}: {e}",
+                path.display()
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Load repo-local Orbit settings from `<root>/.orbit/settings.json`.
 pub fn load_repo_settings(root: &Path) -> Option<RepoSettingsV5> {
     let raw = fs::read(root.join(".orbit").join("settings.json")).ok()?;
@@ -707,6 +738,8 @@ pub fn save_live_display_config(
 
 /// Resolve effective wake transport settings with precedence:
 /// `env (ORBIT_TRANSPORT / ORBIT_*_BIN / ORBIT_TERMD_SOCKET) > .orbit/settings.json > ~/.config/orbit/settings.json > defaults`.
+///
+/// Repo-level `backends.*.bin` / `backends.*.socket` are honored only when the root is trusted.
 pub fn resolve_effective_transport_settings(root: Option<&Path>) -> EffectiveTransportSettings {
     let global = load_global_settings().map(|g| g.transport);
     let repo = root.and_then(load_repo_settings).map(|r| r.transport);
@@ -750,9 +783,24 @@ pub fn resolve_effective_transport_settings(root: Option<&Path>) -> EffectiveTra
     };
 
     let mut backends: BTreeMap<String, TransportBackendOverride> = BTreeMap::new();
+    // Security: a repo-local `.orbit/settings.json` is untrusted input until the root is in
+    // `trust.json`. Never let an untrusted checkout redirect backend executables/sockets
+    // (that would be arbitrary command execution on `orbit transport doctor|bind|watch`).
+    let repo_exec_trusted = root
+        .map(|r| crate::v5::policy::is_root_trusted(r, None).unwrap_or(false))
+        .unwrap_or(false);
     let merge_map = |dst: &mut BTreeMap<String, TransportBackendOverride>,
-                     src: &BTreeMap<String, TransportBackendOverride>| {
-        for (raw_key, over) in src {
+                     src: &BTreeMap<String, TransportBackendOverride>,
+                     allow_exec_paths: bool| {
+        let mut entries: Vec<(&String, &TransportBackendOverride)> = src.iter().collect();
+        // Apply alias keys (e.g. `termd`, `rpc`) before canonical keys so a freshly saved
+        // canonical value always wins over a stale hand-edited alias.
+        entries.sort_by_key(|(raw_key, _)| {
+            crate::v5::sessions::TransportKind::parse_str(raw_key)
+                .map(|k| k.as_str() == raw_key.trim())
+                .unwrap_or(false)
+        });
+        for (raw_key, over) in entries {
             let key = crate::v5::sessions::TransportKind::parse_str(raw_key)
                 .map(|k| k.as_str().to_string())
                 .unwrap_or_else(|_| raw_key.trim().to_ascii_lowercase());
@@ -760,19 +808,19 @@ pub fn resolve_effective_transport_settings(root: Option<&Path>) -> EffectiveTra
             if over.enabled.is_some() {
                 entry.enabled = over.enabled;
             }
-            if over.bin.is_some() {
+            if allow_exec_paths && over.bin.is_some() {
                 entry.bin = over.bin.clone();
             }
-            if over.socket.is_some() {
+            if allow_exec_paths && over.socket.is_some() {
                 entry.socket = over.socket.clone();
             }
         }
     };
     if let Some(ref g) = global {
-        merge_map(&mut backends, &g.backends);
+        merge_map(&mut backends, &g.backends, true);
     }
     if let Some(ref r) = repo {
-        merge_map(&mut backends, &r.backends);
+        merge_map(&mut backends, &r.backends, repo_exec_trusted);
     }
 
     for (key, var) in [
@@ -817,13 +865,13 @@ pub fn save_transport_default(
     if let Some(root) = repo_root {
         let canonical = validate_canonical_root(root)?;
         let path = canonical.join(".orbit").join("settings.json");
-        let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+        let mut settings = load_repo_settings_strict(&canonical)?.unwrap_or_default();
         settings.transport.default = normalized;
         write_atomic_json(&path, &settings)?;
         return Ok(path);
     }
     let paths = OrbitGlobalPaths::resolve(None);
-    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
+    let mut settings = load_global_settings_strict()?.unwrap_or_else(|| GlobalSettingsV5 {
         schema_version: 1,
         orbit_version: env!("CARGO_PKG_VERSION").to_string(),
         harnesses: Vec::new(),
@@ -848,19 +896,46 @@ pub fn save_transport_default(
 /// Persist full `TransportSettingsV5` into `<root>/.orbit/settings.json` (`repo_root = Some`)
 /// or `~/.config/orbit/settings.json` (`repo_root = None`), preserving all other fields.
 pub fn save_transport_settings(
-    transport: TransportSettingsV5,
+    mut transport: TransportSettingsV5,
     repo_root: Option<&Path>,
 ) -> Result<PathBuf, OrbitError> {
+    // Canonicalize backend keys before persisting so alias keys never shadow canonical keys.
+    let mut canonical_backends: BTreeMap<String, TransportBackendOverride> = BTreeMap::new();
+    let mut entries: Vec<(String, TransportBackendOverride)> =
+        transport.backends.into_iter().collect();
+    entries.sort_by_key(|(raw_key, _)| {
+        crate::v5::sessions::TransportKind::parse_str(raw_key)
+            .map(|k| k.as_str() == raw_key.trim())
+            .unwrap_or(false)
+    });
+    for (raw_key, over) in entries {
+        let key = crate::v5::sessions::TransportKind::parse_str(&raw_key)
+            .map(|k| k.as_str().to_string())
+            .unwrap_or_else(|_| raw_key.trim().to_ascii_lowercase());
+        let entry = canonical_backends.entry(key).or_default();
+        if over.enabled.is_some() {
+            entry.enabled = over.enabled;
+        }
+        if over.bin.is_some() {
+            entry.bin = over.bin;
+        }
+        if over.socket.is_some() {
+            entry.socket = over.socket;
+        }
+    }
+    canonical_backends.retain(|_, v| !v.is_empty());
+    transport.backends = canonical_backends;
+
     if let Some(root) = repo_root {
         let canonical = validate_canonical_root(root)?;
         let path = canonical.join(".orbit").join("settings.json");
-        let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+        let mut settings = load_repo_settings_strict(&canonical)?.unwrap_or_default();
         settings.transport = transport;
         write_atomic_json(&path, &settings)?;
         return Ok(path);
     }
     let paths = OrbitGlobalPaths::resolve(None);
-    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
+    let mut settings = load_global_settings_strict()?.unwrap_or_else(|| GlobalSettingsV5 {
         schema_version: 1,
         orbit_version: env!("CARGO_PKG_VERSION").to_string(),
         harnesses: Vec::new(),

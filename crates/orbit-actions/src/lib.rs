@@ -186,7 +186,7 @@ pub enum WakeRoleOutcome {
 pub fn infer_role_from_next(next: &str) -> Option<String> {
     let first = next.split_whitespace().next()?.to_ascii_lowercase();
     let prefix = first
-        .split(['/', ':', '—'])
+        .split(['/', ':', '—', '–', '-', '@'])
         .next()
         .unwrap_or(&first)
         .trim_matches(|c: char| !c.is_ascii_alphanumeric());
@@ -203,6 +203,32 @@ pub fn handoff(
     lock_timeout: f64,
 ) -> Result<HandoffOutcome, OrbitError> {
     let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
+    let explicit_next = req.next.is_some() || req.next_role.is_some();
+    let next_role_norm = req
+        .next_role
+        .as_deref()
+        .map(|r| {
+            infer_role_from_next(r).ok_or_else(|| {
+                OrbitError::invalid(format!(
+                    "invalid --next-role '{r}'; expected planner, executor, reviewer, or solo"
+                ))
+            })
+        })
+        .transpose()?;
+    // Validate ForceWake target BEFORE mutating storage so a failed `--wake` never leaves a
+    // committed handoff behind (retries would otherwise duplicate it).
+    if req.wake_policy == WakeTriggerPolicy::ForceWake && next_role_norm.is_none() {
+        let resolvable = match req.next.as_deref() {
+            Some(n) => infer_role_from_next(n).is_some(),
+            None => infer_role_from_next(&rw.get_task(&req.task_id)?.next).is_some(),
+        };
+        if !resolvable {
+            return Err(OrbitError::invalid(
+                "cannot infer target role for --wake; pass --next-role",
+            ));
+        }
+    }
+    let head_before = rw.get_task(&req.task_id)?.head_event_id;
     let (mut cur, event) = rw.apply_handoff(HandoffV5Request {
         task_id: req.task_id.clone(),
         actor: req.actor.clone(),
@@ -217,6 +243,16 @@ pub fn handoff(
         inbox_target_role: req.inbox_target_role,
     })?;
 
+    // `op_id` replay: storage returned the original event without appending anything. Never
+    // re-apply inline decisions, re-enqueue wake tickets, or re-increment `hop_count`.
+    if cur.head_event_id == head_before {
+        return Ok(HandoffOutcome {
+            state: cur,
+            event,
+            wake: WakeOutcome::NotEvaluated,
+        });
+    }
+
     for d in req.decisions {
         let (st, _) = rw.apply_decision(DecisionV5Request {
             task_id: req.task_id.clone(),
@@ -230,20 +266,20 @@ pub fn handoff(
         cur = st;
     }
 
-    let inferred_role = req
-        .next_role
-        .clone()
-        .or_else(|| infer_role_from_next(&cur.next));
+    let inferred_role = next_role_norm.or_else(|| infer_role_from_next(&cur.next));
     let caller_role = infer_role_from_next(&req.actor);
 
     let wake = match req.wake_policy {
         WakeTriggerPolicy::NoWake => WakeOutcome::SkippedNoWake,
         WakeTriggerPolicy::AutoAlwaysOn => {
-            let auto_target = if cur.execution_mode == ExecutionMode::AlwaysOn
-                && matches!(
-                    cur.state,
-                    WorkState::Ready | WorkState::Running | WorkState::Review
-                ) {
+            // `running` progress notes must not re-fire a stale `next`: only an explicit
+            // `--next` / `--next-role` delegation auto-wakes while the task is running.
+            let state_allows = match cur.state {
+                WorkState::Ready | WorkState::Review => true,
+                WorkState::Running => explicit_next,
+                _ => false,
+            };
+            let auto_target = if cur.execution_mode == ExecutionMode::AlwaysOn && state_allows {
                 inferred_role.filter(|target| caller_role.as_deref() != Some(target.as_str()))
             } else {
                 None
@@ -494,9 +530,15 @@ pub fn toggle_mode(
 /// and fails closed to a Human Gate Decision Card whenever preconditions are unmet.
 pub fn wake_role(
     root: &Path,
-    req: WakeRoleAction,
+    mut req: WakeRoleAction,
     lock_timeout: f64,
 ) -> Result<WakeRoleOutcome, OrbitError> {
+    req.target_role = infer_role_from_next(&req.target_role).ok_or_else(|| {
+        OrbitError::invalid(format!(
+            "invalid target role '{}'; expected planner, executor, reviewer, or solo",
+            req.target_role
+        ))
+    })?;
     let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
     let mut task = ro.get_task(&req.task_id)?;
     let sessions = list_sessions(root, Some(&req.task_id))?;

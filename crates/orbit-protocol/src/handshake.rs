@@ -22,6 +22,7 @@ pub const CAP_OSC_7577: &str = "osc_7577";
 pub const CAP_OBSERVER_MODE: &str = "observer_mode";
 pub const CAP_AUTOMATIC_INPUT: &str = "automatic_input";
 pub const CAP_CREDIT_FLOW_CONTROL: &str = "credit_flow_control";
+pub const CAP_REMOTE_PTY: &str = "remote_pty";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,12 +139,29 @@ pub fn negotiate_termd_hello(
         });
     }
 
-    let missing: Vec<String> = req
+    let mut missing: Vec<String> = req
         .required_capabilities
         .iter()
         .filter(|cap| !server_caps.has_capability(cap))
         .cloned()
         .collect();
+    if req.remote_authority_required
+        && !server_caps.has_capability(CAP_REMOTE_PTY)
+        && !missing.iter().any(|m| m == CAP_REMOTE_PTY)
+    {
+        missing.push(CAP_REMOTE_PTY.to_string());
+    }
+    let role_cap = match req.client_role {
+        ClientRole::Observer => Some(CAP_OBSERVER_MODE),
+        ClientRole::Orchestrator => Some(CAP_AUTOMATIC_INPUT),
+        ClientRole::Interactive => None,
+    };
+    if let Some(cap) = role_cap
+        && !server_caps.has_capability(cap)
+        && !missing.iter().any(|m| m == cap)
+    {
+        missing.push(cap.to_string());
+    }
     if !missing.is_empty() {
         return Err(ProtocolError::HandshakeRejected {
             code: ERR_CODE_WIRE_CAPABILITY_MISSING.to_string(),
@@ -188,24 +206,33 @@ pub fn verify_server_hello(req: &HelloParams, res: &HelloResult) -> Result<(), P
             fallback_allowed: false,
         });
     }
-    if res.negotiated_version < req.min_protocol_version
+    if res.negotiated_version < MIN_TERMD_PROTOCOL_VERSION
+        || res.negotiated_version < req.min_protocol_version
         || res.negotiated_version > req.protocol_version
     {
         return Err(ProtocolError::HandshakeRejected {
             code: ERR_CODE_WIRE_VERSION_MISMATCH.to_string(),
             message: format!(
                 "server returned out-of-range negotiated_version {} (expected {}..={})",
-                res.negotiated_version, req.min_protocol_version, req.protocol_version
+                res.negotiated_version,
+                req.min_protocol_version.max(MIN_TERMD_PROTOCOL_VERSION),
+                req.protocol_version
             ),
             fallback_allowed: false,
         });
     }
-    let missing: Vec<String> = req
+    let mut missing: Vec<String> = req
         .required_capabilities
         .iter()
         .filter(|cap| !res.capabilities.has_capability(cap))
         .cloned()
         .collect();
+    if req.remote_authority_required
+        && !res.capabilities.has_capability(CAP_REMOTE_PTY)
+        && !missing.iter().any(|m| m == CAP_REMOTE_PTY)
+    {
+        missing.push(CAP_REMOTE_PTY.to_string());
+    }
     if !missing.is_empty() {
         return Err(ProtocolError::HandshakeRejected {
             code: ERR_CODE_WIRE_CAPABILITY_MISSING.to_string(),
@@ -216,10 +243,23 @@ pub fn verify_server_hello(req: &HelloParams, res: &HelloResult) -> Result<(), P
             fallback_allowed: false,
         });
     }
-    if req.framed && !res.framed {
+    if req.framed != res.framed {
         return Err(ProtocolError::HandshakeRejected {
             code: ERR_CODE_WIRE_CAPABILITY_MISSING.to_string(),
-            message: "server declined framed binary upgrade".to_string(),
+            message: if req.framed {
+                "server declined framed binary upgrade".to_string()
+            } else {
+                "server returned unsolicited framed=true upgrade".to_string()
+            },
+            fallback_allowed: false,
+        });
+    }
+    if res.framed && !res.capabilities.has_capability(CAP_FRAMED_MUX_V1) {
+        return Err(ProtocolError::HandshakeRejected {
+            code: ERR_CODE_WIRE_CAPABILITY_MISSING.to_string(),
+            message: format!(
+                "server accepted framed=true without advertising '{CAP_FRAMED_MUX_V1}'"
+            ),
             fallback_allowed: false,
         });
     }

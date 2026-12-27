@@ -172,19 +172,41 @@ impl Frame {
     }
 
     /// Decode a complete buffer containing exactly one binary frame.
+    ///
+    /// Validates the 9-byte header directly on `&[u8]` before allocating `payload`.
     pub fn decode_exact(buf: &[u8]) -> Result<Self, ProtocolError> {
-        let mut dec = FrameDecoder::new();
-        dec.push(buf);
-        let frame = dec.next_frame()?.ok_or_else(|| {
-            ProtocolError::InvalidFrameHeader("truncated binary frame".to_string())
-        })?;
-        if dec.buffered_len() > 0 {
+        if buf.len() < FRAME_HEADER_LEN {
+            return Err(ProtocolError::InvalidFrameHeader(
+                "truncated binary frame".to_string(),
+            ));
+        }
+        let channel_id = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        let kind = FrameKind::from_u8(buf[4])?;
+        kind.validate_channel(channel_id)?;
+        let payload_len = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]) as usize;
+        if payload_len > MAX_FRAME_PAYLOAD {
+            return Err(ProtocolError::FrameTooLarge {
+                len: payload_len,
+                max: MAX_FRAME_PAYLOAD,
+            });
+        }
+        let total = FRAME_HEADER_LEN + payload_len;
+        if buf.len() < total {
+            return Err(ProtocolError::InvalidFrameHeader(
+                "truncated binary frame".to_string(),
+            ));
+        }
+        if buf.len() > total {
             return Err(ProtocolError::InvalidFrameHeader(format!(
                 "unexpected {} trailing byte(s) after frame",
-                dec.buffered_len()
+                buf.len() - total
             )));
         }
-        Ok(frame)
+        Ok(Self {
+            channel_id,
+            kind,
+            payload: buf[FRAME_HEADER_LEN..total].to_vec(),
+        })
     }
 
     pub fn decode_credit(&self) -> Result<u32, ProtocolError> {
@@ -234,6 +256,10 @@ impl Frame {
     }
 }
 
+/// Maximum buffered bytes accepted by `FrameDecoder::try_push` (one max frame + header).
+pub const MAX_DECODER_BUFFER_BYTES: usize = FRAME_HEADER_LEN + MAX_FRAME_PAYLOAD;
+const DECODER_SHRINK_THRESHOLD_BYTES: usize = 64 * 1024;
+
 /// Incremental, allocation-safe binary frame decoder supporting arbitrarily fragmented
 /// socket/pipe/TCP reads. Fails closed on header inspection before buffering oversized frames.
 #[derive(Debug, Default)]
@@ -248,6 +274,20 @@ impl FrameDecoder {
 
     pub fn push(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
+    }
+
+    /// Bounded push for untrusted socket/pipe readers: rejects chunks that would exceed
+    /// `MAX_DECODER_BUFFER_BYTES` without growing the internal buffer unboundedly.
+    pub fn try_push(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
+        let next_len = self.buf.len().saturating_add(bytes.len());
+        if next_len > MAX_DECODER_BUFFER_BYTES {
+            return Err(ProtocolError::FrameTooLarge {
+                len: next_len,
+                max: MAX_DECODER_BUFFER_BYTES,
+            });
+        }
+        self.buf.extend_from_slice(bytes);
+        Ok(())
     }
 
     pub fn buffered_len(&self) -> usize {
@@ -275,6 +315,9 @@ impl FrameDecoder {
         }
         let payload = self.buf[FRAME_HEADER_LEN..total].to_vec();
         self.buf.drain(..total);
+        if self.buf.is_empty() && self.buf.capacity() > DECODER_SHRINK_THRESHOLD_BYTES {
+            self.buf.shrink_to(DECODER_SHRINK_THRESHOLD_BYTES);
+        }
         Ok(Some(Frame {
             channel_id,
             kind,

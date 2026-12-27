@@ -956,8 +956,21 @@ async fn scenario_05_real_tmux_live_pane_smoke() {
     );
 
     let cfg = lane_config(&area, 6.0);
-    let report = run_tick(&cfg).await.expect("real tmux wake tick");
-    let outcome = outcome_for(&report, "executor", "wake_real_tmux");
+    // A freshly spawned `/bin/sh` may still be painting its prompt (slow CI runners), which
+    // the readiness gate correctly reports as `pane_streaming=true`. Retry briefly while
+    // deferred, exactly like the Rex/Herdr live smokes, instead of asserting on attempt 1.
+    let mut outcome = None;
+    for _ in 0..10 {
+        let report = run_tick(&cfg).await.expect("real tmux wake tick");
+        let o = outcome_for(&report, "executor", "wake_real_tmux").clone();
+        if o.status != EffectStatus::Deferred {
+            outcome = Some(o);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        outcome = Some(o);
+    }
+    let outcome = outcome.expect("at least one tick outcome");
     assert_eq!(
         outcome.status,
         EffectStatus::Delivered,

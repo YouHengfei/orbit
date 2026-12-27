@@ -580,14 +580,29 @@ exit 0
         &[],
     ));
     assert_eq!(saved["scope"], "repo");
-    assert_eq!(
-        saved["effective"]["backends"]["rex_block"]["bin"], mock_str,
-        "repo transport settings must store the rex_block bin override: {saved}"
-    );
     let repo_settings = read_json(&root.join(".orbit/settings.json"));
     assert_eq!(
         repo_settings["transport"]["backends"]["rex_block"]["bin"],
         mock_str
+    );
+    // Security invariant: an untrusted repo `.orbit/settings.json` MUST NOT redirect
+    // executable binary paths until explicitly trusted via `orbit trust add`.
+    assert!(
+        saved["effective"]["backends"]["rex_block"]["bin"].is_null(),
+        "untrusted repo must NOT activate repo-local bin overrides: {saved}"
+    );
+
+    // Trust the repo root; now repo-local `backends.rex_block.bin` takes effect.
+    success_json(&orbit_root(&area, &["trust", "add"], &[], &[]));
+    let after_trust = success_json(&orbit_root(
+        &area,
+        &["transport", "config", "--format", "json"],
+        &[],
+        &[],
+    ));
+    assert_eq!(
+        after_trust["effective"]["backends"]["rex_block"]["bin"], mock_str,
+        "trusted repo transport settings must activate the rex_block bin override: {after_trust}"
     );
 
     // Bind a rex_block seat with explicit handle/pid/cwd (no meta probe needed).

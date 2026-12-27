@@ -1460,9 +1460,19 @@ fn isolated_hc_terminal_socket_path(home: &Path) -> PathBuf {
         .join("default.sock")
 }
 
+fn isolated_herdr_client_socket_path(home: &Path) -> PathBuf {
+    home.join(".config").join("herdr").join("herdr-client.sock")
+}
+
+fn isolated_herdr_config_path(home: &Path) -> PathBuf {
+    home.join(".config").join("herdr").join("config.toml")
+}
+
 fn configure_isolated_herdr_cmd(cmd: &mut Command, home: &Path) {
     for var in [
         "HERDR_SOCKET_PATH",
+        "HERDR_CLIENT_SOCKET_PATH",
+        "HERDR_CONFIG_PATH",
         "HC_TERMINAL_SOCKET",
         "HERDR_ENV",
         "HERDR_SESSION",
@@ -1480,30 +1490,35 @@ fn configure_isolated_herdr_cmd(cmd: &mut Command, home: &Path) {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_STATE_HOME", home.join(".local").join("state"))
         .env("HERDR_SOCKET_PATH", isolated_herdr_socket_path(home))
+        .env(
+            "HERDR_CLIENT_SOCKET_PATH",
+            isolated_herdr_client_socket_path(home),
+        )
+        .env("HERDR_CONFIG_PATH", isolated_herdr_config_path(home))
         .env("HC_TERMINAL_SOCKET", isolated_hc_terminal_socket_path(home));
 }
 
 struct HerdrServerGuard {
-    herdr_bin: PathBuf,
     home: PathBuf,
     child: Child,
 }
 
 impl Drop for HerdrServerGuard {
     fn drop(&mut self) {
-        let isolated_sock = isolated_herdr_socket_path(&self.home);
-        // Safety invariant: ONLY invoke `herdr server stop` against the isolated temp socket.
-        // Never allow ambient `HERDR_SOCKET_PATH` from an outer Herdr pane to shut down the
-        // developer's live Herdr server.
-        if isolated_sock.exists() {
-            let mut stop_cmd = Command::new(&self.herdr_bin);
-            stop_cmd.args(["server", "stop"]);
-            configure_isolated_herdr_cmd(&mut stop_cmd, &self.home);
-            let _ = stop_cmd.output();
-        }
+        // Safety invariant: tear down ONLY the child PID spawned by this test — NEVER invoke
+        // `herdr server stop` over a socket in Drop, so no future Herdr env-var change can
+        // ever accidentally shut down a developer's live Herdr server.
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = fs::remove_dir_all(&self.home);
+        // A pane shell or background updater spawned by the isolated server may race with
+        // directory deletion for a few milliseconds after SIGKILL; retry briefly so cleanup
+        // is deterministic.
+        for _ in 0..20 {
+            if !self.home.exists() || fs::remove_dir_all(&self.home).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -1538,6 +1553,12 @@ async fn herdr_live_isolated_server_smoke_if_available() {
     let _xdg_state_env = EnvGuard::set_path("XDG_STATE_HOME", &home.join(".local").join("state"));
     let _xdg_runtime_env = EnvGuard::remove("XDG_RUNTIME_DIR");
     let _herdr_sock_env = EnvGuard::set_path("HERDR_SOCKET_PATH", &isolated_sock);
+    let _herdr_client_sock_env = EnvGuard::set_path(
+        "HERDR_CLIENT_SOCKET_PATH",
+        &isolated_herdr_client_socket_path(&home),
+    );
+    let _herdr_cfg_env =
+        EnvGuard::set_path("HERDR_CONFIG_PATH", &isolated_herdr_config_path(&home));
     let _hc_sock_env = EnvGuard::set_path(
         "HC_TERMINAL_SOCKET",
         &isolated_hc_terminal_socket_path(&home),
@@ -1564,7 +1585,6 @@ async fn herdr_live_isolated_server_smoke_if_available() {
         }
     };
     let mut guard = HerdrServerGuard {
-        herdr_bin: herdr_bin.clone(),
         home: home.clone(),
         child,
     };

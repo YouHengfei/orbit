@@ -4,7 +4,7 @@
 //! Pure synchronous state machine with zero PTY or async dependencies so both Stage 03
 //! contract tests and Stage 04 `termd` run the exact same authoritative rules.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::error::{ERR_CODE_OBSERVER_READONLY, ERR_CODE_ROLE_FORBIDDEN, ProtocolError};
 use crate::frame::{
@@ -13,6 +13,11 @@ use crate::frame::{
 };
 use crate::handshake::ClientRole;
 use crate::rpc::InjectWakeStatus;
+
+/// Bounded FIFO cap for `delivered_op_ids` so long-running `termd` sessions never leak memory.
+pub const MAX_DELIVERED_OP_IDS: usize = 4_096;
+/// Maximum accepted byte length for an `AUTOMATIC_INPUT` `op_id`.
+pub const MAX_OP_ID_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachedClient {
@@ -54,10 +59,12 @@ pub struct SessionArbitrator {
     pub cols: u16,
     pub rows: u16,
     pub leader_client_id: Option<String>,
+    leader_channel_id: Option<u32>,
     pub last_human_input_ms: Option<u64>,
     pub facts: SessionFacts,
     clients: BTreeMap<u32, AttachedClient>,
     delivered_op_ids: BTreeSet<String>,
+    delivered_op_order: VecDeque<String>,
 }
 
 impl SessionArbitrator {
@@ -73,10 +80,16 @@ impl SessionArbitrator {
             cols,
             rows,
             leader_client_id: None,
+            leader_channel_id: None,
             last_human_input_ms: None,
             clients: BTreeMap::new(),
             delivered_op_ids: BTreeSet::new(),
+            delivered_op_order: VecDeque::new(),
         }
+    }
+
+    pub fn leader_channel_id(&self) -> Option<u32> {
+        self.leader_channel_id
     }
 
     pub fn attached_clients(&self) -> impl Iterator<Item = &AttachedClient> {
@@ -104,7 +117,7 @@ impl SessionArbitrator {
         role: ClientRole,
         initial_credit_bytes: u32,
     ) -> Result<SizeControlPayload, ProtocolError> {
-        if channel_id == 0 {
+        if channel_id == 0 || self.clients.contains_key(&channel_id) {
             return Err(ProtocolError::InvalidChannel {
                 kind: 0x02,
                 channel_id,
@@ -123,7 +136,8 @@ impl SessionArbitrator {
                 resync_required: false,
             },
         );
-        if role == ClientRole::Interactive && self.leader_client_id.is_none() {
+        if role == ClientRole::Interactive && self.leader_channel_id.is_none() {
+            self.leader_channel_id = Some(channel_id);
             self.leader_client_id = Some(cid.clone());
             return Ok(SizeControlPayload {
                 action: SizeControlAction::Grant,
@@ -138,22 +152,23 @@ impl SessionArbitrator {
     /// Detach a client channel; if it was Size Leader, elect another interactive client
     /// (preferring a focused interactive client) or clear leadership.
     pub fn detach_client(&mut self, channel_id: u32) -> Option<SizeControlPayload> {
-        let removed = self.clients.remove(&channel_id)?;
-        if self.leader_client_id.as_deref() == Some(removed.client_id.as_str()) {
+        let _removed = self.clients.remove(&channel_id)?;
+        if self.leader_channel_id == Some(channel_id) {
             let next_leader = self
                 .clients
                 .values()
                 .filter(|c| c.role == ClientRole::Interactive)
                 .max_by_key(|c| (c.focused, std::cmp::Reverse(c.channel_id)))
-                .map(|c| c.client_id.clone());
-            self.leader_client_id = next_leader.clone();
+                .map(|c| (c.channel_id, c.client_id.clone()));
+            self.leader_channel_id = next_leader.as_ref().map(|(ch, _)| *ch);
+            self.leader_client_id = next_leader.as_ref().map(|(_, cid)| cid.clone());
             return Some(SizeControlPayload {
-                action: if next_leader.is_some() {
+                action: if self.leader_channel_id.is_some() {
                     SizeControlAction::Grant
                 } else {
                     SizeControlAction::Revoke
                 },
-                leader_client_id: next_leader,
+                leader_client_id: self.leader_client_id.clone(),
                 cols: self.cols,
                 rows: self.rows,
             });
@@ -182,6 +197,7 @@ impl SessionArbitrator {
             });
         }
         let cid = client.client_id.clone();
+        self.leader_channel_id = Some(channel_id);
         self.leader_client_id = Some(cid.clone());
         Ok(SizeControlPayload {
             action: SizeControlAction::Grant,
@@ -210,9 +226,7 @@ impl SessionArbitrator {
         let client = self.clients.get(&channel_id).ok_or_else(|| {
             ProtocolError::InvalidPayload(format!("unknown channel {channel_id}"))
         })?;
-        if client.role == ClientRole::Interactive
-            && self.leader_client_id.as_deref() == Some(client.client_id.as_str())
-        {
+        if client.role == ClientRole::Interactive && self.leader_channel_id == Some(channel_id) {
             if resize.cols > 0 && resize.rows > 0 {
                 self.cols = resize.cols;
                 self.rows = resize.rows;
@@ -247,7 +261,10 @@ impl SessionArbitrator {
                 code,
             });
         }
-        self.last_human_input_ms = Some(now_ms);
+        self.last_human_input_ms = Some(
+            self.last_human_input_ms
+                .map_or(now_ms, |prev| prev.max(now_ms)),
+        );
         Ok(())
     }
 
@@ -264,7 +281,10 @@ impl SessionArbitrator {
             .credit_bytes
             .saturating_add(delta_bytes)
             .min(INITIAL_REPAINT_BURST_CAP_BYTES);
-        let needs_resync_snapshot = client.resync_required && client.credit_bytes > 0;
+        // Require strictly positive credit replenishment before signaling a resync snapshot so
+        // `CREDIT(0)` cannot clear `resync_required` or trigger repeated snapshot amplification.
+        let needs_resync_snapshot =
+            delta_bytes > 0 && client.resync_required && client.credit_bytes > 0;
         if needs_resync_snapshot {
             client.resync_required = false;
         }
@@ -332,6 +352,13 @@ impl SessionArbitrator {
             return Ok(InjectWakeStatus::Exited);
         }
 
+        if input.op_id.len() > MAX_OP_ID_LEN {
+            return Err(ProtocolError::InvalidPayload(format!(
+                "op_id exceeds maximum length ({} > {MAX_OP_ID_LEN})",
+                input.op_id.len()
+            )));
+        }
+
         if !input.op_id.trim().is_empty() && self.delivered_op_ids.contains(&input.op_id) {
             return Ok(InjectWakeStatus::DuplicateOp);
         }
@@ -341,16 +368,22 @@ impl SessionArbitrator {
         }
 
         if input.require_empty_draft {
-            let within_quiet_window = self.last_human_input_ms.is_some_and(|last_ms| {
-                now_ms >= last_ms && (now_ms - last_ms) < input.quiet_window_ms
-            });
+            // Saturating subtraction fails closed if the wall clock steps backward (`now_ms < last_ms`).
+            let within_quiet_window = self
+                .last_human_input_ms
+                .is_some_and(|last_ms| now_ms.saturating_sub(last_ms) < input.quiet_window_ms);
             if self.facts.draft_non_empty || within_quiet_window || screen_has_unsent_draft {
                 return Ok(InjectWakeStatus::DraftWaitDeferred);
             }
         }
 
-        if !input.op_id.trim().is_empty() {
-            self.delivered_op_ids.insert(input.op_id.clone());
+        if !input.op_id.trim().is_empty() && self.delivered_op_ids.insert(input.op_id.clone()) {
+            self.delivered_op_order.push_back(input.op_id.clone());
+            while self.delivered_op_order.len() > MAX_DELIVERED_OP_IDS {
+                if let Some(evicted) = self.delivered_op_order.pop_front() {
+                    self.delivered_op_ids.remove(&evicted);
+                }
+            }
         }
         Ok(InjectWakeStatus::Delivered)
     }
