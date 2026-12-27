@@ -9,6 +9,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -623,7 +624,14 @@ class ReleaseContractTests(unittest.TestCase):
             if line.startswith("## [")
         ]
         self.assertGreaterEqual(len(headings), 2)
-        self.assertIn("0.3.3", headings[0])
+        cargo_text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        ver_match = re.search(
+            r'^\[workspace\.package\]\s*(?:.*\n)*?version\s*=\s*"([^"]+)"',
+            cargo_text,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(ver_match, "could not find [workspace.package] version in Cargo.toml")
+        self.assertIn(ver_match.group(1), headings[0])
         self.assertIn("0.2.0", headings[-1])
 
     def test_security_trust_boundary_contract(self):

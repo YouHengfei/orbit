@@ -7,13 +7,13 @@ human-reviewed merges.
 
 - **Module maps:** [orbit/README.md](orbit/README.md) (`core-only` guide: [orbit/INSTALL.md](orbit/INSTALL.md)) · [skills/README.md](skills/README.md) · [orbit/PROTOCOL.md](orbit/PROTOCOL.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
 
-## One-command Rust CLI & guided global install (v0.3.3)
+## One-command Rust CLI & guided global install (v0.3.4)
 
 For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embedded skills/templates, ACP v1 diagnostics, and optional `orbitd`):
 
 ```bash
 # 1. Install the binary (SHA256SUMS-verified) AND launch the bilingual EN/ZH guided wizard:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.4
 # Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
 # Re-run wizard anytime: orbit install --global (non-interactive: --yes --profile full --lang en)

@@ -55,10 +55,10 @@ New tasks default to **`always-on`** so role handoffs wake automatically once yo
 Run the one-command installer — it verifies `SHA256SUMS`, installs `~/.local/bin/orbit`, and launches the interactive EN/ZH setup wizard (re-run `orbit install --global` anytime):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.4
 ```
 
-*What you should see:* `✓ Orbit global install complete (v0.3.3)` listing your configured harnesses, transports, and skills.
+*What you should see:* `✓ Orbit global install complete (v0.3.4)` listing your configured harnesses, transports, and skills.
 
 Now reload skills in your coding-agent harness so **`/create-task`** and **`/bind-task`** are available:
 

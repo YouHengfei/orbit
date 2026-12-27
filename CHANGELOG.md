@@ -4,6 +4,25 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.4] - 2026-12-27
+
+Live same-session wake transports (`herdr_pane`, `rex_block`, `tmux_pane`), global `always-on` default, redesigned skills kit & Neovim sunset, TUI live `review`/approval sync & Top Bar polish, and revamped EN/ZH onboarding docs:
+
+### Added
+- **Decoupled Live Terminal Wake Transports (`orbitd/transport/` + `orbit transport` + `orbit watch`):** Added first-class **`herdr_pane`** (Herdr), **`rex_block`** (Rex), and hardened **`tmux_pane`** (tmux) transports with streaming stability checks, draft-preservation backoff, flag-injection handle guards, `orbit transport doctor|use|config`, `orbit watch`, OSC 7501 rev 0.4 support, and the new **Wake Transport** wizard step in `orbit install --global`.
+- **Pure-Rust `orbit-protocol` Crate & Shared `orbit-actions` Layer:** Added binary mux frame codec, fail-closed handshake, and multi-client arbitration contracts (`crates/orbit-protocol/`) alongside unified transactional action helpers (`crates/orbit-actions/`) shared by CLI and TUI.
+- **Global `always-on` Execution Default:** `ExecutionMode::default()`, `orbit init-task` (opt-out via `--execution manual`), and v4→v5 migration now default to `always_on` while preserving fail-closed `trust.json` gating (`orbitd` still never wakes untrusted repos).
+- **Redesigned 8-Skill Kit & Neovim Sunset:** Replaced `/task` + `/bind-role` with guided, 1-screen picker / single-reply **`/create-task`** and **`/bind-task`** (supporting `herdr_pane`/`rex_block`/`tmux_pane`/`acp`/`external_card`, already-bound seat checks, and `always_on` + trust prompts), added **`/pre-pr-review`** (6-gate read-only self-review), hardened `/report-issue`, upgraded all remaining skills to native `orbit` CLI, enforced 5-way skill parity in CI, and sunset `/update-orbit` and legacy Neovim `ui/orbit-ui` (with automatic stale-skill cleanup).
+- **TUI Live Approval Sync, Focused Top Bar Pill & Parallel Rail Polish (`orbit-tui`):**
+  - Captures Antigravity user-authorization prompts (`BypassSandbox: true`, strict-mode `run_command`) and interactive choice tools (`ask_question`, `AskUserQuestion`, `ExitPlanMode`) as **`RoleActivity::Review`**, moving tasks into **`NEEDS YOU`** with amber `review` badges and flipping back to **`ACTIVE`** automatically upon approval.
+  - Replaced multi-task Top Bar tabs with a high-contrast **focused task pill** (`◐ task  working · 1/4`) inside strictly disjoint left/right rects so mode tabs (`Board  Live  Files  Diff`) never overlap at any width (clicking the pill cycles open tasks).
+  - Upgraded Left Rail with bold task hierarchy, right-aligned status column, 1-row sibling task spacers, 120ms orbital working spinner, `assets/` item counts, and cursor preservation across `NEEDS YOU ↔ ACTIVE` moves; removed the Rail Palette row while upgrading `Ctrl-P` with mode/wake/unbind/tab/theme actions.
+- **Revamped EN/ZH MkDocs Onboarding, Live Showcase & CI Governance:** Rewrote Quick Start (`First Task` + 10-term Orbit glossary + transport comparison + explicit ACP non-hot-loading note, `Cowork`, `Use Cases`), refreshed `assets/orbit-arch.jpg` and `docs/assets/tui-board-annotated.svg`, added live Rex workspace showcase (`assets/display-case01.png`), and added strict MkDocs site verification (`scripts/check_docs_site.py`), DCO/commit hygiene validation (`scripts/check_commit_msg.py`), and release tag guardrails.
+
+### Fixed
+- **Unfocused Side-Pane Redraws & Multi-Seat Accuracy (`orbit-tui`):** Removed `FocusLost` early-return on `TickWatch` so Companion TUI panes in Rex/Herdr/tmux sync live while unfocused; added `(harness, cwd)` ambiguity bucketing to stop cross-task `working` bleed; probed local seats with explicit `acp_session_id` even when OS PID liveness is `Unverifiable` (e.g. sandboxed `rex_block` binds); eliminated `CANCELED`/`ERROR` and dead-PID ghost `working` states.
+- **Cross-Role Always-On Wakes & Timeout Decoupling (`orbit-actions` / `orbitd`):** Fixed cross-role always-on handoffs in `running` state and decoupled `orbitd` wake timeouts (8s default) from 2s lock timeouts.
+
 ## [0.3.3] - 2026-12-26
 
 Unified one-command install, online self-update, safe uninstall, existing-install scan, and Orbit-branded MkDocs identity:
