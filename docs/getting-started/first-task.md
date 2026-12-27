@@ -1,44 +1,66 @@
 # First Task
 
-This page walks you from a clean install to finishing your **first real task** with a coding agent — using one task, one session, and zero daemon or `always-on` setup.
+This guide walks you from a clean install to running your **first real task** with Orbit — using **`/create-task`** and **`/bind-task`** inside your coding agent, with **`always-on`** ready from day one.
 
 ---
 
-## 8 terms in 60 seconds
+## Orbit terms in 60 seconds
 
-Read these once; you won't need to jump to any other page to finish this guide:
+Read these once; every term in Orbit maps to one concrete concept:
 
-- **`task`** — One folder (`.orbit/tasks/<id>/`) that serves as Orbit's working unit for a single agent (`solo`) or multiple agents (`cowork`).
-- **`role`** — The responsibility a session holds on a task: `planner`, `executor` (or `solo` when one session owns everything).
-- **`handoff`** — Writing the current status and exact `Next` step onto the task's shared board (`state.md`).
-- **`seat`** — A specific human-controlled agent session bound to a role on a task.
-- **`trust`** — Explicit per-repo opt-in (`trust.json`) allowing automatic wakes and hooks; it is an automation consent gate, **not** an OS sandbox.
-- **`always-on`** — Background wake mode (`orbitd` + `tmux_pane` / ACP); **default for new tasks** (actual auto-wakes still fail closed until you run `orbit trust add`; opt out with `--execution manual`).
-- **`harness`** — The coding agent host you run (such as Pi, Antigravity, Codex CLI, or Claude Code).
-- **`claim`** — An atomic lock on a shared resource like a GPU or port (not needed for your first task).
+| Term | What it means |
+|---|---|
+| **`task`** | One folder (`.orbit/tasks/<id>/`) — Orbit's working unit for a single agent (`solo`) or multiple collaborating agents (`cowork`). |
+| **`role`** | The job a session owns on a task: `planner` (design, core code, audit), `executor` (bounded slices & tests), `reviewer` (optional audit), or `solo` (end-to-end). |
+| **`seat`** | A specific human-controlled agent session bound to a `(task, role)` pair in `.orbit/sessions.json`. |
+| **`handoff`** | Recording the current `State`, summary, and exact `Next` step onto `.orbit/tasks/<id>/state.md` via `orbit handoff`. |
+| **`stage` & `slice`** | Optional structured breakdown for larger tasks: `stages/NN_*.md` holds the phase plan; `slice` tracks parallel sub-work and dependencies. |
+| **`harness`** | The coding-agent CLI you run (Antigravity, Pi, Codex CLI, Claude Code, or any ACP v1 host). |
+| **`transport`** | How Orbit wakes a bound seat on handoff: **live terminal** (`herdr_pane`, `rex_block`, `tmux_pane`), **headless ACP** (`acp`), or **manual** (`external_card`). |
+| **`always-on` & `orbitd`** | Recommended wake mode (**default for new tasks**): the lightweight local daemon (`orbitd`) automatically wakes the next bound role on `orbit handoff`. |
+| **`trust`** | Explicit per-repo opt-in (`~/.config/orbit/trust.json`) required before `orbitd` will auto-wake a repo. It is an automation consent gate, **not** an OS kernel sandbox. |
+| **`worktree` & `claim`** | Optional tools for parallel work: linked Git worktrees isolate parallel branches while sharing one `.orbit/`; `claim` locks shared resources like a GPU or port. |
 
 ---
 
 ## Core mental model: one `task` = one working unit
 
-In Orbit, you never dump your whole repo's history into every chat. Instead, every piece of work lives inside a **`task`** (`.orbit/tasks/<id>/`):
+Instead of pasting giant chat histories across sessions, Orbit keeps every piece of work inside one **`task`** (`.orbit/tasks/<id>/`):
 
-- **1 task + 1 agent (`solo`):** Start fast with one session owning the goal, decisions, and tests.
-- **1 task + multiple agents (`cowork`):** Split the same task between a Planner and one or more Executors across different models or harnesses — everyone reads only that task's `state.md`, never sibling tasks.
+- **1 task + 1 agent (`solo`):** One session owns goal, decisions, and verification end-to-end.
+- **1 task + multiple agents (`cowork`, Recommended):** A high-reasoning **Planner** and faster **Executor** share the exact same task board (`state.md`) across models or harnesses — reading **only** that task, never sibling tasks.
+- **Multiple tasks in parallel:** Run separate tasks side by side in their own worktrees and monitor all of them live in `orbit tui`.
 
 ---
 
-## Step 1 — Install Orbit and reload your harness
+## Choosing a wake transport (`herdr_pane`, `rex_block`, `tmux_pane` vs `acp`)
 
-Run the one-command installer — it verifies `SHA256SUMS`, installs `~/.local/bin/orbit`, and automatically launches the guided EN/ZH setup wizard on interactive terminals (pass `--no-setup` to install binary-only, or re-run `orbit install --global` anytime):
+New tasks default to **`always-on`** so role handoffs wake automatically once you trust the repo and start `orbitd`. Pick the transport that matches how you work:
+
+| Transport | Experience | Best for |
+|---|---|---|
+| **`herdr_pane`** *(Herdr)*<br>**`rex_block`** *(Rex)*<br>**`tmux_pane`** *(tmux)* | **Live same-session wake (Recommended).** `orbitd` sends the wake directly into your already-open interactive agent terminal pane. | Everyday `cowork`: watch the agent stream live in your terminal and jump into the exact same chat anytime. |
+| **`acp`** *(ACP v1 JSON-RPC)* | **Headless background wake.** No terminal multiplexer needed; stream progress & approve `[PERM]` gates in `orbit tui` Tab `2` (`Live`). | Background / server-side runs where you don't want open terminal panes for each role. |
+| **`external_card`** *(or `--execution manual`)* | **Manual focus only.** Zero daemon; you switch panes and prompt each role yourself. | Trying Orbit with zero automation or environments without a multiplexer/ACP. |
+
+!!! warning "Current `acp` limitation: no hot-loading into an open interactive session"
+    When `orbitd` wakes a role over **`acp`**, the turn runs headlessly over JSON-RPC stdio and **does not hot-load into an already-open interactive agent terminal session**. You monitor it in `orbit tui` Tab `2` (`Live`), and if you want to chat directly with that agent afterwards, you need to enter/resume that agent's own session (e.g. `agy --resume <id>`, `pi --session <id>`, `claude --resume <id>`).
+
+    If you want wakes to appear **live inside your open interactive terminal session**, bind with **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** instead.
+
+---
+
+## Step 1 — Install Orbit & reload your harness
+
+Run the one-command installer — it verifies `SHA256SUMS`, installs `~/.local/bin/orbit`, and launches the interactive EN/ZH setup wizard (re-run `orbit install --global` anytime):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 ```
 
-*What you should see:* `✓ Orbit global install complete (v0.3.3)` with your installed harnesses and skills.
+*What you should see:* `✓ Orbit global install complete (v0.3.3)` listing your configured harnesses, transports, and skills.
 
-Now reload skills in your harness so `/create-task` and `/bind-task` are available:
+Now reload skills in your coding-agent harness so **`/create-task`** and **`/bind-task`** are available:
 
 === "Pi"
 
@@ -60,116 +82,106 @@ Now reload skills in your harness so `/create-task` and `/bind-task` are availab
 
 ## Step 2 — Initialize your workspace (`orbit init`)
 
-Move into any Git repository **or** plain empty folder and run `orbit init`:
+Enter any Git repository **or** plain empty directory and run:
 
 ```bash
 cd /path/to/your-project
 orbit init
 ```
 
-*What this command does:* Creates `ORBIT.md` (project index) and `.orbit/` (local task storage, excluded from Git automatically).
+*What you should see:* `✓ Orbit workspace initialized (/path/to/your-project)` with `ORBIT.md` and `.orbit/` created (automatically excluded from Git).
 
-*What you should see:* `✓ Orbit workspace initialized (/path/to/your-project)`.
-
-!!! note "`orbit init` works with or without Git"
-    You do **not** need `git init` to try Orbit. However, you **must** run `orbit init` once in a plain folder before running `orbit init-task` — otherwise Orbit refuses to guess a workspace root and prints `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`.
+!!! note "Works with or without Git"
+    You don't need `git init` to try Orbit, but you **must** run `orbit init` once in a non-Git directory before creating tasks (otherwise Orbit refuses to guess a workspace root).
 
 ---
 
-## Step 3 — Cold-start your first task (`/create-task` or CLI)
+## Step 3 — Create your first task with `/create-task`
 
-Once your harness has reloaded skills, the fastest way to cold-start is running **`/create-task`** inside your coding-agent chat — zero flags to memorize:
+Open your coding agent inside **Herdr, Rex, or tmux** (recommended) and run **`/create-task`** — zero CLI flags to memorize:
 
 === "Guided skill (Recommended)"
 
-    Type bare `/create-task` (or include your goal inline, e.g. `/create-task Make a small one-line improvement`):
+    Invoke bare `/create-task` (or pass your goal inline, e.g. `/create-task Add health check endpoint`):
 
     - **Antigravity / Claude Code:** `/create-task`
     - **Pi:** `/skill:create-task`
     - **Codex CLI:** `$create-task`
 
-    **What happens step by step:**
+    **What happens in one guided pass:**
 
-    1. **Auto-checks workspace:** If `orbit init` hasn't been run yet, `/create-task` offers to initialize Orbit for you first.
-    2. **Asks your goal** *(skipped if you passed it inline)* and derives a clean `snake_case` task ID automatically.
-    3. **One compact choice screen** *(a native picker dialog in Antigravity/Claude Code, or one numbered message in Pi/Codex)* covering:
+    1. **Workspace check:** If `orbit init` wasn't run yet, `/create-task` offers to initialize it first.
+    2. **Goal & ID:** Asks for your goal *(skipped if given inline)* and derives a clean `snake_case` task ID.
+    3. **One compact choice screen** *(native picker in Antigravity/Claude Code, or one numbered reply in Pi/Codex)*:
         - **Mode:** `cowork (Recommended)` or `solo`
-        - **Wake:** `always_on (Recommended)` or `manual` *(asks explicit confirmation before `orbit trust add` on untrusted repos)*
-        - **Bind role:** `planner (Recommended)` / `executor` / `reviewer` / `Skip binding` *(defaults to `solo` in `solo` mode)*
-        - **Transport:** ordered from `settings.json` (`herdr_pane`, `rex_block`, `tmux_pane`, `acp`, or `external_card`)
-    4. **Executes atomically:** Creates `.orbit/tasks/<id>/state.md` and binds your current session immediately — ready to start working!
+        - **Wake:** `always_on (Recommended)` or `manual` *(asks explicit confirmation before running `orbit trust add` on untrusted repos)*
+        - **Role:** `planner (Recommended)` / `executor` / `reviewer` / `Skip binding` *(defaults to `solo` in `solo` mode)*
+        - **Transport:** lists your enabled terminal transports (`herdr_pane`, `rex_block`, `tmux_pane`) first, followed by `acp` and `external_card`
+    4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md`, trusts the repo if confirmed, and binds your current session immediately.
 
 === "Direct CLI (deterministic)"
 
-    Create the task directly from your shell (works even before reloading agent skills):
+    Create a task directly from your shell (defaults to `always_on`; pass `--execution manual` to opt out):
 
     ```bash
     orbit init-task --task hello --goal "Make a small one-line improvement and verify it" --by planner --mode solo
     ```
 
-    *What each flag means:*
-
-    - `--task hello` — `snake_case` task ID (creates `.orbit/tasks/hello/`).
-    - `--goal "..."` — one-line objective shown on the Board.
-    - `--by planner` — who created the task.
-    - `--mode solo` — single-session ownership (you can upgrade to `cowork` anytime).
-
-*What you should see:* Confirmation that `.orbit/tasks/<id>/state.md` was created with `State: ready` (and your bound seat if you used `/create-task`).
+*What you should see:* Confirmation that `.orbit/tasks/<id>/state.md` was created with `State: ready` and your seat bound.
 
 ---
 
-## Step 4 — Bind another session or resume later (`/bind-task`)
+## Step 4 — Bind another session or resume later with `/bind-task`
 
-If you created the task from the CLI (or whenever you open a **fresh chat**, **second terminal**, or **different harness** later), bind that session with **`/bind-task`**:
+Whenever you open a **second terminal** (for an Executor), a **fresh chat** (after context fills up), or a **different harness**, attach it with **`/bind-task`**:
 
 === "Guided skill (Recommended)"
 
-    Type bare `/bind-task` (or pass args like `/bind-task hello solo`):
-
-    - **Antigravity / Claude Code:** `/bind-task`
+    - **Antigravity / Claude Code:** `/bind-task` *(or `/bind-task hello executor`)*
     - **Pi:** `/skill:bind-task`
     - **Codex CLI:** `$bind-task`
 
-    **What happens step by step:**
+    **What happens:**
 
-    1. **Checks current session first:** Matches `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID — if this window is already bound to another task, it asks whether to unbind before rebinding (never silently hijacks seats).
-    2. **One compact choice screen:** Pick the **active task** (never guesses by recency), **open role** (`planner` / `executor` / `reviewer` / `solo`), and **transport** (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`).
-    3. **Selective load:** Runs `orbit bind` and reads **only** `ORBIT.md`, `.orbit/tasks/<id>/state.md`, and the active stage — zero sibling board bloat.
+    1. **Checks if this pane is already bound** via `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID — asks before unbinding so it never hijacks another task's seat.
+    2. **One choice screen:** Pick the active task, role (`planner` / `executor` / `reviewer` / `solo`), and transport (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`).
+    3. **Selective load:** Binds the seat and reads **only** `ORBIT.md`, `.orbit/tasks/<id>/state.md`, and the active stage file.
 
-=== "Direct args"
+=== "Direct CLI"
 
-    ```text
-    /bind-task hello solo
+    ```bash
+    # Inside Herdr / Rex / tmux, the pane handle auto-fills from environment variables:
+    orbit bind --task hello --role solo --session solo/agent-1 --harness pi --transport rex_block
     ```
-
-    *(Codex CLI: `$bind-task hello solo`; Pi: `/skill:bind-task hello solo`.)*
-
-Now ask the agent to make your one-line edit and verify it. When the agent finishes, it records a handoff on `.orbit/tasks/<id>/state.md`.
 
 ---
 
-## Step 5 — Check status in CLI or `orbit tui`
+## Step 5 — Start `always-on` daemon & open `orbit tui`
 
-Inspect your task from any terminal:
+To enable automatic wake-ups for `always-on` tasks (after confirming `orbit trust add --root .`), start the lightweight background daemon once per repo:
 
 ```bash
-# Compact human-readable status in the terminal
-orbit status --format text
+orbit daemon start --background --root .
 ```
 
-*What you should see:* Task `hello` listed with its current `State`, `Mode`, and `Next` line.
-
-Or launch the visual terminal cockpit:
+Then open **`orbit tui`** in a side pane next to your agent CLI (`orbit tui` works **alongside** Antigravity / Pi / Codex / Claude Code — it does not replace them):
 
 ```bash
 orbit tui
 ```
 
-*What you should see:* `hello` selected in the left rail (`ACTIVE (1)`), with its live **State**, **Role**, and **Next** action on the right. Press `q` to quit.
+*What you should see:*
+
+- **Top Bar:** Your focused task pill (`◐ hello  working`) on the left and `Board  Live  Files  Diff` on the right.
+- **Left Rail (`Board`):** Tasks grouped into `NEEDS YOU` (blocked, pending approval, or awaiting review) and `ACTIVE` (working/ready), with live working spinners and automatic `review` alerts when an agent pauses for command authorization or a choice.
+- **Right Pane:** Live Role Seat Roster, `state.md`, stage plans, and 6-layer Git `Diff` (`Tab 4`). Press `q` to quit anytime.
+
+*(Prefer CLI-only? Run `orbit status --format text` anytime.)*
 
 ---
 
 ## What's next?
 
-- Want full details on install flags, `orbit update`, `orbit uninstall`, or vendored Python `coord.py`? Read [Install, Update & Uninstall](install.md).
-- Ready to pair a high-reasoning **Planner** with a faster **Executor** on one task? Read [Cowork (Multi-Agent)](cowork.md).
+- Ready to pair a **Planner** + **Executor** with live same-session `always-on` wake-ups over **Herdr / Rex / tmux**? Continue to [Cowork (Multi-Agent)](cowork.md).
+- Want real-world recipes for parallel worktrees, GPU/port claims, and headless ACP? Read [Use Cases & Recipes](../guides/use-cases.md).
+- Need full installer, `orbit update`, or `orbit uninstall` details? See [Install, Update & Uninstall](install.md).

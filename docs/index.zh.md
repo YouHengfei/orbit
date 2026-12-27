@@ -80,10 +80,11 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 
 | 主题 | 文档入口 |
 |---|---|
-| 首个任务完整步骤 + 8 个核心术语 | [第一个任务](getting-started/first-task.md) |
+| 首个任务完整步骤、核心术语与传输协议 | [第一个任务](getting-started/first-task.md) |
 | 安装参数、交互向导、`orbit update`、`orbit uninstall` 与 `orbit init` | [安装、升级与卸载](getting-started/install.md) |
-| 双会话 Planner + Executor 协同实战 | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
+| 多 Agent `always-on` 协同（Herdr / Rex / tmux 与 ACP） | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
+| 真实工作流与典型配方 | [典型用例](guides/use-cases.md) |
 | 4 标签终端驾驶舱（`看板` / `实时` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
-| 可选 ACP Always-On 自动唤醒（`orbitd`） | [ACP Always-On 自动唤醒](guides/acp-always-on.md) |
+| 无头 ACP v1 自动唤醒（`orbitd`） | [ACP Always-On 自动唤醒](guides/acp-always-on.md) |
 | 全部按需显式技能 | [技能集](guides/skills.md) |
 | 配置文件与 CLI 命令参考 | [配置文件说明](reference/configuration.md) · [CLI 命令参考](reference/cli.md) |

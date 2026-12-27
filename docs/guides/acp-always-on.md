@@ -4,6 +4,9 @@ Orbit's **always-on** mode lets bound Planner and Executor sessions wake each ot
 
 `orbitd` never auto-spawns unmanaged agent sessions. Every wake targets a **human-bound session seat** recorded in `.orbit/sessions.json`, respects explicit project trust (`~/.config/orbit/trust.json`), and streams live events to `orbit tui` Tab `2` (`Live`).
 
+!!! tip "Want live wakes inside an open interactive terminal instead?"
+    ACP wakes execute headlessly over JSON-RPC stdio and **do not hot-load into an already-open interactive agent session**. If you prefer wakes delivered straight into your open terminal chat so you can watch and type live, use **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** — see [Cowork (Multi-Agent)](../getting-started/cowork.md).
+
 ---
 
 ## 1. Supported ACP v1 harnesses (14 built-in)

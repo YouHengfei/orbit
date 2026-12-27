@@ -4,6 +4,9 @@ Orbit 的 **always-on** 模式让已绑定的 Planner 与 Executor 会话在 `or
 
 `orbitd` 绝不会擅自拉起未受控的 Agent 进程：每次唤醒只针对 `.orbit/sessions.json` 中由人类显式绑定的席位，必须经过 `~/.config/orbit/trust.json` 授权，并将执行过程实时流式推送到 `orbit tui` 的 `2 实时（Live）` 标签。
 
+!!! tip "更希望在已打开的交互式终端里实时唤醒？"
+    ACP 唤醒通过 JSON-RPC stdio 在后台无头执行，**不支持热加载到已打开的交互式 Agent 会话**。若希望唤醒直接出现在当前交互终端中、随时观看并对话，请优先使用 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**——详见 [多 Agent 协同（Cowork）](../getting-started/cowork.md)。
+
 ---
 
 ## 1. 内置支持的 14 个 ACP v1 Harness

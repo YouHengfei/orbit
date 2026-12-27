@@ -1,44 +1,66 @@
 # 第一个任务
 
-本页带你从零安装到用编程 Agent 跑完**第一个真实任务**——单任务、单会话，完全不需要守护进程或 `always-on` 配置。
+本页带你从零安装到用编程 Agent 跑完**第一个真实任务**——全程用 **`/create-task`** 与 **`/bind-task`** 引导式技能上手，并从第一天起准备好推荐的 **`always-on`** 自动唤醒工作流。
 
 ---
 
-## 60 秒看懂 8 个核心词
+## 60 秒看懂 Orbit 核心术语
 
-先花一分钟读完这 8 句话，后面全程无需跳转其他页面：
+花一分钟扫一眼，所有术语都对应唯一具体概念：
 
-- **`task`** — `.orbit/tasks/<id>/` 目录，是 Orbit 的基本工作单元，可由单个 Agent（`solo`）或多个 Agent（`cowork`）共同负责。
-- **`role`** — 某个会话在任务中承担的角色：`planner`、`executor`（单人单会话时用 `solo`）。
-- **`handoff`** — 把当前状态和明确的下一步（`Next`）原子写入该任务的共享任务板（`state.md`）。
-- **`seat`** — 绑定到某个任务角色上的具体人类可控 Agent 会话。
-- **`trust`** — 针对仓库的显式授权（`trust.json`），仅用于允许自动唤醒和钩子；它是授权开关，**不是** OS 内核沙箱。
-- **`always-on`** — 后台自动唤醒模式（`orbitd` + `tmux_pane` / ACP），**新建任务默认开启**（未执行 `orbit trust add` 授权前仍默认拒绝自动唤醒，可用 `--execution manual` 切回手动模式）。
-- **`harness`** — 你使用的编程 Agent 宿主工具（如 Pi、Antigravity、Codex CLI、Claude Code）。
-- **`claim`** — GPU、端口等共享资源的原子互斥锁（第一个任务完全用不到）。
+| 术语 | 含义 |
+|---|---|
+| **`task`（任务）** | `.orbit/tasks/<id>/` 目录，是 Orbit 的基本工作单元，可由单个 Agent（`solo`）或多个 Agent（`cowork`）共同负责。 |
+| **`role`（角色）** | 会话在任务中承担的职责：`planner`（规划/核心代码/验收）、`executor`（子切片实现与测试）、`reviewer`（可选审计）或 `solo`（端到端单人）。 |
+| **`seat`（席位）** | 在 `.orbit/sessions.json` 中显式绑定到某个 `(task, role)` 的人类可控 Agent 会话。 |
+| **`handoff`（交接）** | 通过 `orbit handoff` 将当前 `State`、摘要与明确的下一步（`Next`）原子写入 `.orbit/tasks/<id>/state.md`。 |
+| **`stage` 与 `slice`** | 大任务的可选结构化拆分：`stages/NN_*.md` 存放阶段计划；`slice` 追踪可并行的子任务及其依赖。 |
+| **`harness`（宿主）** | 你使用的编程 Agent CLI（如 Antigravity、Pi、Codex CLI、Claude Code 或任意 ACP v1 宿主）。 |
+| **`transport`（传输协议）** | 交接时唤醒目标席位的方式：**实时终端同会话唤醒**（`herdr_pane`、`rex_block`、`tmux_pane`）、**无头 ACP**（`acp`）或**纯手动**（`external_card`）。 |
+| **`always-on` 与 `orbitd`** | 推荐的自动唤醒模式（**新建任务默认开启**）：轻量级本地守护进程 `orbitd` 会在 `orbit handoff` 时自动唤醒下一位已绑定角色。 |
+| **`trust`（信任）** | 仓库级显式授权（`~/.config/orbit/trust.json`），未授权前 `orbitd` 默认拒绝自动唤醒。它是自动化授权开关，**不是** OS 内核沙箱。 |
+| **`worktree` 与 `claim`** | 并行协作工具：Git linked worktree 隔离并行分支且自动共享同一 `.orbit/`；`claim` 用于给 GPU、端口等共享资源加互斥锁。 |
 
 ---
 
 ## 核心心智模型：一个 `task` = 一个工作单元
 
-使用 Orbit 时，你不需要把整个仓库的历史塞进每次对话，而是把每一件事收拢为一个 **`task`**（`.orbit/tasks/<id>/`）：
+使用 Orbit 时，你不需要把冗长聊天记录来回粘贴，而是把每件事收拢为一个 **`task`**（`.orbit/tasks/<id>/`）：
 
-- **1 个任务 + 1 个 Agent（`solo`）：** 单会话直接包办目标、决策与测试，轻快上手。
-- **1 个任务 + 多个 Agent（`cowork`）：** 同一个任务交由 Planner 和一个或多个 Executor 跨模型/跨工具协同，各方只读该任务的 `state.md`，互不污染上下文。
+- **1 个任务 + 1 个 Agent（`solo`）：** 单会话包办目标、决策与验证。
+- **1 个任务 + 多个 Agent（`cowork`，推荐）：** 高推理 **Planner** 与低成本 **Executor** 跨模型/跨工具共享同一块 `state.md` 任务板——各方**只读当前任务**，绝不污染上下文。
+- **多任务并行：** 多个任务各自在独立 worktree 中并行推进，并在 `orbit tui` 一屏总览所有任务状态。
 
 ---
 
-## 第 1 步 — 安装 Orbit 并重载你的 Harness
+## 选择唤醒传输协议（`herdr_pane` / `rex_block` / `tmux_pane` 对比 `acp`）
 
-执行一条安装命令——自动下载并校验 `SHA256SUMS`、安装 `~/.local/bin/orbit`，并在交互终端自动启动中英文引导安装向导（传入 `--no-setup` 可仅装二进制，之后随时可运行 `orbit install --global` 重新配置）：
+新建任务默认启用 **`always-on`**，信任仓库并启动 `orbitd` 后即可在交接时自动唤醒下一角色。按你的使用方式选择传输协议：
+
+| 传输协议 | 交互体验 | 适用场景 |
+|---|---|---|
+| **`herdr_pane`** *（Herdr）*<br>**`rex_block`** *（Rex）*<br>**`tmux_pane`** *（tmux）* | **实时同会话唤醒（推荐）。** `orbitd` 直接把唤醒指令投递到你已经打开的交互式 Agent 终端窗格中。 | 日常 `cowork` 首选：直接在终端实时看流式输出，随时在同一对话里插话或批准命令。 |
+| **`acp`** *（ACP v1 JSON-RPC）* | **后台无头唤醒。** 无需终端复用器；在 `orbit tui` 的 `2 实时` 标签查看进度并审批 `[PERM]` 权限。 | 无需打开多个终端窗格的后台自动化或服务端执行场景。 |
+| **`external_card`** *（或 `--execution manual`）* | **纯手动切换。** 无需守护进程，由你手动切换窗口并提示各角色。 | 零自动化体验，或无复用器/ACP 的环境。 |
+
+!!! warning "当前 `acp` 限制：不支持热加载到已打开的交互式 Agent 会话"
+    通过 **`acp`** 触发的唤醒是在后台通过 JSON-RPC stdio 无头执行的，**不会热加载到你当前已经打开的交互式 Agent 终端对话中**。你可以在 `orbit tui` 的 `2 实时` 标签观察执行进度；如果唤醒完成后想与该 Agent 直接对话，需要手动重新进入/恢复它自己的会话（例如 `agy --resume <id>`、`pi --session <id>`、`claude --resume <id>`）。
+
+    如果你希望唤醒直接出现在**当前打开的交互式终端会话里**，请优先选用 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**。
+
+---
+
+## 第 1 步 — 安装 Orbit 并重载 Harness 技能
+
+执行一条安装命令——校验 `SHA256SUMS`、安装 `~/.local/bin/orbit`，并在交互终端自动启动中英文引导向导（随时可运行 `orbit install --global` 重新配置）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 ```
 
-*你应该看到：* `✓ Orbit 全局安装完成（v0.3.3）`，并列出已安装的 Harness 和技能。
+*你应该看到：* `✓ Orbit 全局安装完成（v0.3.3）`，并列出已配置的 Harness、传输协议与技能。
 
-按你使用的 Harness 重载技能，使 `/create-task` 与 `/bind-task` 生效：
+按你使用的 Harness 重载技能，使 **`/create-task`** 与 **`/bind-task`** 生效：
 
 === "Pi"
 
@@ -60,115 +82,106 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 
 ## 第 2 步 — 初始化工作区（`orbit init`）
 
-进入任意 Git 仓库**或**普通空目录，执行 `orbit init`：
+进入任意 Git 仓库**或**普通空目录，运行：
 
 ```bash
 cd /path/to/your-project
 orbit init
 ```
 
-*命令说明：* 在当前目录生成项目索引 `ORBIT.md` 与本地状态目录 `.orbit/`（在 Git 仓库中会自动加入本地忽略规则，不会污染 `git status`）。
+*你应该看到：* `✓ Orbit 仓库初始化完成`，生成 `ORBIT.md` 与 `.orbit/`（在 Git 仓库中会自动忽略，不污染 `git status`）。
 
-*你应该看到：* `✓ Orbit 仓库初始化完成`。
-
-!!! note "`orbit init` 不强制要求 Git"
-    你完全可以在没有 `git init` 的普通目录（例如 `~/orbit-test`）里体验 Orbit。但**必须先运行一次 `orbit init`**，再运行 `orbit init-task`；否则 Orbit 无法定位工作区，会提示 `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`。
+!!! note "有无 Git 都可使用"
+    不需要先 `git init` 就能体验 Orbit，但在普通目录里**必须先运行一次 `orbit init`**，再创建任务（否则 Orbit 会拒绝猜测工作区根目录）。
 
 ---
 
-## 第 3 步 — 冷启动创建第一个任务（`/create-task` 或 CLI）
+## 第 3 步 — 用 `/create-task` 冷启动第一个任务
 
-重载技能后，最顺手的冷启动方式是在编程 Agent 对话里直接运行 **`/create-task`** —— 完全不用背任何参数：
+在 **Herdr、Rex 或 tmux**（推荐）中打开你的编程 Agent，直接运行 **`/create-task`** —— 无需背诵任何 CLI 参数：
 
 === "引导式技能（推荐）"
 
-    直接输入 `/create-task`（也可以把目标直接写在后面，例如 `/create-task 完成一处小改动并验证`）：
+    直接输入 `/create-task`（或把目标写在后面，例如 `/create-task 新增健康检查接口`）：
 
     - **Antigravity / Claude Code：** `/create-task`
     - **Pi：** `/skill:create-task`
     - **Codex CLI：** `$create-task`
 
-    **执行流程：**
+    **一步引导流程：**
 
-    1. **自动检测工作区：** 如果当前目录还没执行过 `orbit init`，`/create-task` 会先征得你确认再初始化。
-    2. **询问目标** *（若命令里已写目标则自动跳过）* 并自动生成不冲突的 `snake_case` 任务 ID。
-    3. **单屏批量选择** *（Antigravity/Claude Code 为原生多题选择器，Pi/Codex 为单条编号消息一次回复）*：
+    1. **自动检测工作区：** 如果还没跑过 `orbit init`，会先征得你确认再初始化。
+    2. **确定目标与 ID：** 询问目标 *（若已附带则自动跳过）* 并生成规范的 `snake_case` 任务 ID。
+    3. **单屏批量选择** *（Antigravity/Claude Code 为原生选择器，Pi/Codex 为一条编号回复）*：
         - **协作模式：** `cowork（推荐）` 或 `solo`
-        - **唤醒模式：** `always_on（推荐）` 或 `manual` *（未信任仓库会先显式确认再执行 `orbit trust add`）*
+        - **唤醒模式：** `always_on（推荐）` 或 `manual` *（未信任仓库会先显式询问确认，再执行 `orbit trust add`）*
         - **绑定角色：** `planner（推荐）` / `executor` / `reviewer` / `跳过绑定` *（`solo` 模式自动绑定 `solo`）*
-        - **传输协议：** 按 `settings.json` 顺序列出（`herdr_pane`、`rex_block`、`tmux_pane`、`acp` 或 `external_card`）
-    4. **一步落盘：** 自动创建 `.orbit/tasks/<id>/state.md` 并绑定当前会话，直接开始工作。
+        - **传输协议：** 优先列出已启用的实时终端传输（`herdr_pane`、`rex_block`、`tmux_pane`），其次为 `acp` 与 `external_card`
+    4. **原子落盘：** 自动生成 `.orbit/tasks/<id>/state.md`，按确认信任仓库并立即绑定当前会话。
 
 === "直接用 CLI（确定性路径）"
 
-    也可以直接用 `orbit init-task` 在终端创建任务（不依赖 Agent 是否已经重载技能）：
+    也可以直接从终端创建任务（默认 `always_on`；传入 `--execution manual` 可切回手动）：
 
     ```bash
     orbit init-task --task hello --goal "完成一处小改动并验证" --by planner --mode solo
     ```
 
-    *参数说明：*
-
-    - `--task hello` — 任务 ID（小写下划线，对应目录 `.orbit/tasks/hello/`）。
-    - `--goal "..."` — 一句话目标，会直接显示在看板上。
-    - `--by planner` — 创建者身份标识。
-    - `--mode solo` — 单会话模式（后续随时可升级为 `cowork`）。
-
-*你应该看到：* 确认 `.orbit/tasks/<id>/state.md` 已生成且状态为 `ready`（若使用 `/create-task`，同时会展示已绑定的席位信息）。
+*你应该看到：* `.orbit/tasks/<id>/state.md` 已创建（`State: ready`）并完成当前席位绑定。
 
 ---
 
-## 第 4 步 — 绑定新会话或断点续接（`/bind-task`）
+## 第 4 步 — 用 `/bind-task` 绑定新会话或断点续做
 
-如果你是通过 CLI 建的任务，或之后新开了**第二个终端**、**新对话**、**另一个 Harness**，只需运行 **`/bind-task`** 即可无损接入：
+每当你打开**第二个终端**（绑定 Executor）、上下文快满**新开对话**，或切换到**另一个 Harness** 时，只需运行 **`/bind-task`**：
 
 === "引导式技能（推荐）"
 
-    直接输入 `/bind-task`（或直接附带参数 `/bind-task hello solo`）：
-
-    - **Antigravity / Claude Code：** `/bind-task`
+    - **Antigravity / Claude Code：** `/bind-task` *（或 `/bind-task hello executor`）*
     - **Pi：** `/skill:bind-task`
     - **Codex CLI：** `$bind-task`
 
     **执行流程：**
 
-    1. **先检测当前窗口绑定状态：** 按 `$HERDR_PANE_ID`、`$REX_BLOCK`、`$TMUX_PANE` 或 Session ID 精确匹配；若当前窗口已绑定其他任务，会先询问是否解绑再重绑（绝不静默抢占席位）。
-    2. **单屏批量选择：** 选择**活跃任务**（绝不按最近时间乱猜）、**空闲角色**（`planner` / `executor` / `reviewer` / `solo`）与**传输协议**（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`）。
-    3. **按需轻加载：** 执行 `orbit bind` 后，**只读取** `ORBIT.md`、`.orbit/tasks/<id>/state.md` 和当前阶段文件，绝不扫描无关任务。
+    1. **先检查当前窗格是否已绑定：** 自动匹配 `$HERDR_PANE_ID`、`$REX_BLOCK`、`$TMUX_PANE` 或 Session ID——若已绑定其他任务，会先确认是否解绑，绝不静默抢占。
+    2. **单屏选择：** 选定活跃任务、角色（`planner` / `executor` / `reviewer` / `solo`）与传输协议（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`）。
+    3. **按需轻加载：** 完成绑定并**只读取** `ORBIT.md`、`.orbit/tasks/<id>/state.md` 与当前阶段文件。
 
-=== "直接带参数"
+=== "直接用 CLI"
 
-    ```text
-    /bind-task hello solo
+    ```bash
+    # 在 Herdr / Rex / tmux 内运行时，句柄会从环境变量自动填充：
+    orbit bind --task hello --role solo --session solo/agent-1 --harness pi --transport rex_block
     ```
-
-    *（Codex CLI 输入 `$bind-task hello solo`，Pi 输入 `/skill:bind-task hello solo`。）*
-
-接着直接让 Agent 完成你的小改动并运行验证；完成后 Agent 会把交接记录写入 `.orbit/tasks/<id>/state.md`。
 
 ---
 
-## 第 5 步 — 查看状态与终端看板
+## 第 5 步 — 启动 `always-on` 守护进程并打开 `orbit tui`
 
-在任意终端里快速查看任务状态：
+在信任仓库（`orbit trust add --root .`）后，每个仓库只需后台启动一次轻量级唤醒守护进程 `orbitd`：
 
 ```bash
-orbit status --format text
+orbit daemon start --background --root .
 ```
 
-*你应该看到：* 任务 `hello` 及其当前的 `State`、`Mode` 和 `Next` 动作。
-
-或者启动原生终端驾驶舱：
+然后在 Agent CLI 旁边的侧栏窗格里启动 **`orbit tui`**（`orbit tui` 是配合 Antigravity / Pi / Codex / Claude Code 使用的伴随驾驶舱，并非替代它们）：
 
 ```bash
 orbit tui
 ```
 
-*你应该看到：* 左侧任务栏列出 `hello`，右侧实时展示 **State**、**Role** 与 **Next**。按 `q` 随时退出。
+*你应该看到：*
+
+- **顶部栏：** 左侧高对比度胶囊突出显示当前聚焦任务（`◐ hello  working`），右侧固定展示 `看板  实时  文件  差异`。
+- **左侧任务栏（看板模式）：** 按 `NEEDS YOU`（阻塞、待审批或待审核）与 `ACTIVE`（运行中/就绪）分组，实时旋转动画展示工作状态；当 Agent 停下请求授权脚本或让你做选择时，自动切为 `review` 并上浮到 `NEEDS YOU`。
+- **右侧主区：** 实时角色席位表、`state.md`、阶段计划以及 6 层 Git `差异`（标签 `4`）。随时按 `q` 退出。
+
+*（偏好纯命令行？随时运行 `orbit status --format text`。）*
 
 ---
 
 ## 下一步
 
-- 想了解所有安装选项、`orbit update` 升级、`orbit uninstall` 卸载或独立 Python `coord.py`？请看 [安装、升级与卸载](install.md)。
-- 准备用高推理 **Planner** + 低成本 **Executor** 两个会话协同完成同一任务？请看 [多 Agent 协同（Cowork）](cowork.md)。
+- 准备用 **Herdr / Rex / tmux** 跑通 **Planner + Executor** 实时同会话 `always-on` 自动协同？继续阅读 [多 Agent 协同（Cowork）](cowork.md)。
+- 查看并行 worktree、GPU/端口锁与无头 ACP 的完整配方：[典型用例](../guides/use-cases.md)。
+- 了解完整安装选项、`orbit update` 升级与 `orbit uninstall` 卸载：[安装、升级与卸载](install.md)。

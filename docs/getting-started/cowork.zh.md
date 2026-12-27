@@ -1,8 +1,8 @@
 # 多 Agent 协同（Cowork）
 
-在完成单会话的 [第一个任务](first-task.md) 后，**Cowork** 让**两个（或更多）Agent 会话围绕同一个任务协同工作**——哪怕它们使用完全不同的模型或 Harness（例如 Antigravity 做 Planner + Pi 或 Codex 做 Executor）。
+**Cowork** 让**两个（或更多）编程 Agent 会话围绕同一个任务协同工作**——哪怕它们使用完全不同的模型或 Harness（例如 Antigravity 做 Planner + Pi 或 Codex CLI 做 Executor）。
 
-本页仅使用**手动交接（manual）**，不需要守护进程、`trust.json` 或 `always-on` 配置。
+我们推荐以 **`always-on` 模式**（新建任务默认开启）搭配**实时终端传输协议（`herdr_pane`、`rex_block` 或 `tmux_pane`）**运行 Cowork：Planner 与 Executor 在 `orbit handoff` 时会自动唤醒对方，并直接把唤醒指令投递到你眼前打开的交互式终端窗格中。
 
 ---
 
@@ -10,103 +10,138 @@
 
 | 角色 | 推荐模型档位 | 职责 |
 |---|---|---|
-| **Planner** | 高推理 / 高思考模型 | 范围界定、方案设计、核心代码、验收测试，以及对真实代码 diff 与原始日志做**独立怀疑式复核** |
-| **Executor** | 更快、低成本模型 | 边界清晰的子切片实现、在 `runs/` 下迭代编译与测试循环、回报原始证据 |
-| **Reviewer** *（可选）* | 独立第二模型 | 对高风险或安全敏感改动做额外审计 |
+| **Planner** | 高推理 / 高思考模型 | 范围界定、方案设计、核心代码、验收测试，以及对真实 `git diff` 与原始日志做**独立怀疑式复核** |
+| **Executor** | 更快、低成本模型 | 边界清晰的子切片实现、在 `runs/` 下迭代编译/测试循环、回报原始证据 |
+| **Reviewer** *（可选）* | 独立第二模型 | 对高风险或安全敏感改动做二次审计 |
 
-所有角色共享同一个任务目录（`.orbit/tasks/<id>/state.md`）作为工作单元，无需把冗长聊天记录来回复制粘贴。
+所有角色共享 `.orbit/tasks/<id>/state.md` 作为唯一事实来源——零手动复制聊天记录，零无关任务噪音。
 
 ---
 
-## 第 1 步 — 在终端 A 用 `/create-task` 冷启动 `cowork` 任务
+## 选择唤醒传输协议
 
-在**终端 A** 打开高推理 Planner Agent，直接运行：
+| 传输协议 | 唤醒方式 | 适用场景 |
+|---|---|---|
+| **`herdr_pane`** *（Herdr）*<br>**`rex_block`** *（Rex）*<br>**`tmux_pane`** *（tmux）* | **实时同会话唤醒（推荐）。** `orbitd` 直接把唤醒提示词投递到已打开的交互式终端窗格中。 | 日常协同首选：实时看 Agent 流式输出，随时在同一对话里插话或授权。 |
+| **`acp`** *（ACP v1）* | **后台无头 JSON-RPC 唤醒。** 后台运行并流式输出到 `orbit tui` 的 `2 实时` 标签，无需终端复用器。 | 无需长期开启多个终端窗格的后台/服务端执行。 |
+| **`external_card`** *（或 `--execution manual`）* | **纯手动交接。** 不需要守护进程或 `trust.json`。 | 偏好完全手动切换窗口并提示各角色。 |
+
+!!! warning "ACP 不支持热加载到已打开的交互式 Agent 会话"
+    通过 **`acp`** 触发的唤醒是在后台通过 JSON-RPC stdio 无头执行的，**不会热加载到你已打开的交互式 Agent 终端对话里**。请在 `orbit tui` 的 `2 实时` 标签中观察进度；若唤醒结束后想与该 Agent 直接对话，需手动进入/恢复其自身会话（如 `agy --resume <id>`、`pi --session <id>`）。若希望唤醒直接出现在当前打开的终端对话中，请选用 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**。
+
+---
+
+## 推荐方案：实时同会话 `always-on` 协同
+
+在 **Herdr、Rex 或 tmux** 中打开 **3 个窗格**：
+
+- **窗格 A：** Planner Agent（例如 Antigravity 或 Claude Code）
+- **窗格 B：** Executor Agent（例如 Pi 或 Codex CLI）
+- **窗格 C *（可选）*：** `orbit tui` 侧边伴随驾驶舱
+
+### 第 1 步 — 在窗格 A 用 `/create-task` 创建并绑定 Planner
 
 === "引导式技能（推荐）"
+
+    在**窗格 A** 直接输入：
 
     ```text
     /create-task 将冷启动耗时降到 12 秒以内
     ```
 
-    在单屏选择中确认 **`cowork（推荐）` → `planner（推荐）` → 传输协议**（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`），一步完成创建 `.orbit/tasks/startup_latency/` 并绑定终端 A 为 `planner`。
+    *（Pi：`/skill:create-task` · Codex CLI：`$create-task`。）*
+
+    在单屏选择中确认：
+
+    - **协作模式：** `cowork（推荐）`
+    - **唤醒模式：** `always_on（推荐）` *（若仓库尚未信任，会先显式确认再执行 `orbit trust add --root .`）*
+    - **绑定角色：** `planner（推荐）`
+    - **传输协议：** 选择当前终端传输（`herdr_pane`、`rex_block` 或 `tmux_pane`）
+
+    一步完成创建 `.orbit/tasks/startup_latency/`、信任仓库与绑定窗格 A。
 
 === "直接用 CLI"
 
     ```bash
     orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒以内" --by planner --mode cowork
+    orbit trust add --root .
+    orbit bind --task startup_latency --role planner --session planner/agy-live \
+      --harness antigravity --transport rex_block
     ```
 
-    然后在终端 A 的 Planner 对话中运行 `/bind-task startup_latency planner`。
+    *（可按需将 `rex_block` 替换为 `herdr_pane` 或 `tmux_pane`；Orbit 会自动读取 `$HERDR_PANE_ID`、`$REX_BLOCK` 或 `$TMUX_PANE`。）*
 
-*命令说明：* 创建 `.orbit/tasks/startup_latency/` 并设置 `Mode: cowork`，任务板会自动区分 Planner 与 Executor 角色。
+### 第 2 步 — 在窗格 B 用 `/bind-task` 绑定 Executor
+
+在**窗格 B**（更快的 Executor Agent）运行 **`/bind-task`**：
+
+=== "引导式技能（推荐）"
+
+    ```text
+    /bind-task
+    ```
+
+    *（Pi：`/skill:bind-task` · Codex CLI：`$bind-task`。）*
+
+    选择 **`startup_latency` → `executor` → 对应终端传输协议**（`herdr_pane` / `rex_block` / `tmux_pane`）。Orbit 会先检查窗格 B 是否已绑定其他任务，绑定后**仅加载** `ORBIT.md`、`startup_latency/state.md` 与当前阶段计划。
+
+=== "直接用 CLI"
+
+    ```bash
+    orbit bind --task startup_latency --role executor --session executor/pi-live \
+      --harness pi --transport rex_block
+    ```
+
+### 第 3 步 — 启动 `orbitd` 并在窗格 C 打开 `orbit tui`
+
+```bash
+orbit daemon start --background --root .
+orbit tui
+```
+
+*你应该看到：* `startup_latency` 的看板同时列出已绑定的 `planner` 与 `executor`、**`always-on · trusted`** 以及运行中的 `● orbitd`。
 
 ---
 
-## 第 2 步 — Planner 制定计划并交接（终端 A）
+## 第 4 步 — 体验 Planner ↔ Executor 自动唤醒闭环
 
-1. *（若第 1 步已通过 `/create-task` 绑定，可直接跳过。）* 否则运行 `/bind-task startup_latency planner`。
-2. 明确实现方案与验收测试命令（多步骤任务可写入 `.orbit/tasks/startup_latency/stages/01_<name>.md`）。
-3. 执行 `orbit handoff` 把清晰边界的切片交给 Executor：
+1. **Planner 制定计划并交接（窗格 A）：** 写好阶段方案与验收命令（例如 `stages/01_lazy_load.md`）后运行：
    ```bash
    orbit handoff --task startup_latency --by planner --state ready \
      --next "Executor: 实现延迟配置加载并运行 pytest tests/test_startup.py" \
      --msg "方案与验收标准已写入 stages/01_lazy_load.md"
    ```
-
-*命令说明：* `orbit handoff` 以 CAS 原子方式更新 `state.md` 中的 `State`、`Next` 责任人与交接历史。
-
-*你应该看到：* `orbit status --format text`（及 `orbit tui`）立即显示 `State: ready` 与 `Next: Executor: ...`。
-
----
-
-## 第 3 步 — Executor 执行并回传证据（终端 B）
-
-1. 在**终端 B** 打开更快的 Executor Agent（同工具或跨工具皆可），用 **`/bind-task`** 绑定为 Executor（直接输入 `/bind-task` 即可单屏选择，或附带参数）：
-   ```text
-   /bind-task startup_latency executor
-   ```
-   *（Pi：`/skill:bind-task startup_latency executor` · Codex CLI：`$bind-task startup_latency executor`。）*
-2. Executor **只读取** `ORBIT.md`、`.orbit/tasks/startup_latency/state.md` 与当前阶段计划，保持极低上下文成本。
-3. 完成修改并跑通测试后，把原始验证证据交回 Planner 复核：
+   **自动发生的事：** `orbitd` 检测到 `always_on` + `trusted` + 已绑定 `executor` 席位，直接把唤醒提示注入**窗格 B**！
+2. **Executor 实现并回传证据（窗格 B）：** Executor 在窗格 B 实时苏醒，完成修改、跑通测试后交回：
    ```bash
    orbit handoff --task startup_latency --by executor --state review \
      --next "Planner: 复核 git diff 与 pytest 原始输出" \
      --msg "已完成延迟加载；pytest tests/test_startup.py 12/12 通过，冷启动 8.4s"
    ```
+   **自动发生的事：** `orbitd` 自动唤醒**窗格 A**（Planner），立刻审查真实代码差异与原始测试输出！
+3. **Planner 独立复核并收尾（窗格 A）：** Planner 亲自审查真实 diff（绝不轻信总结），通过 `orbit decide` 记录确认结论，然后派发下一片或标记 `done`。
 
-*你应该看到：* 任务状态变为 `review`，`Next` 指向 `Planner`。
+!!! tip "内置循环熔断保护"
+    每个 `always-on` 任务都默认启用 `max_hops` 熔断器（默认连续 `10` 次 Agent 互唤自动停机等待人工介入）；每次人工确认后自动重置 `hop_count` 为 `0`。
 
 ---
 
-## 第 4 步 — Planner 独立复核并收尾（终端 A）
+## 更喜欢纯手动交接？
 
-回到**终端 A**（或在 `orbit tui` 的 `4 差异` 标签中）：
+随时可关闭任意任务的自动唤醒（无需守护进程与 `trust.json`）：
 
-1. 亲自检查真实 `git diff` 与原始测试日志——绝不轻信口头总结。
-2. 用 `orbit decide` 记录经确认的关键决策：
-   ```bash
-   orbit decide --task startup_latency --by planner --msg "验收通过延迟配置加载（冷启动 8.4s，12/12 测试通过）"
-   ```
-3. 继续派发下一阶段（`--state ready`），或将任务标记完成：`orbit set-state --task startup_latency --state done --by planner`。
+- 在 `/create-task` 中选 **`manual`**，或执行 `orbit init-task --execution manual`，也可以在 `orbit tui` 中按 **`M`** 键随时在 `always-on` 与 `manual` 之间切换。
 
 ---
 
 ## 中途换窗口或切换 Harness
 
-上下文快满或需要换工具？随时新开会话并两行接续：
-
-```bash
-orbit status --format text          # 确认任务 ID 与当前 Next 动作
-```
-
-```text
-/bind-task startup_latency planner       # 直接从 state.md 无损接力
-```
+上下文快满？关掉当前对话，在**任意**支持的 Harness 中新开会话运行 `/bind-task`，即可从 `state.md` 无损接力。
 
 ---
 
-## 可选进阶
+## 下一步
 
-- 在终端里可视化审查任务板、文件与 6 层 Diff：[终端驾驶舱（`orbit tui`）](../guides/tui.md)
-- 让 Planner ↔ Executor 在交接时自动唤醒对方：[ACP Always-On 自动唤醒](../guides/acp-always-on.md)
-- 多 Executor 并行与 GPU/端口资源锁：[典型用例](../guides/use-cases.md)
+- 掌握 4 个驾驶舱标签页（看板 / 实时 / 文件 / 差异）：[终端驾驶舱（`orbit tui`）](../guides/tui.md)
+- 查看并行 worktree、GPU/端口锁与无头双 ACP 配方：[典型用例](../guides/use-cases.md)
+- 深入了解 ACP v1 适配器、模型配置与权限策略：[ACP Always-On 自动唤醒](../guides/acp-always-on.md)

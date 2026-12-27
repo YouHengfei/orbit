@@ -80,10 +80,11 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 
 | Area | Guide |
 |---|---|
-| Step-by-step first task + 8 core terms | [First Task](getting-started/first-task.md) |
+| Step-by-step first task, Orbit terms & wake transports | [First Task](getting-started/first-task.md) |
 | Install options, wizard, `orbit update`, `orbit uninstall` & `orbit init` | [Install, Update & Uninstall](getting-started/install.md) |
-| Multi-agent Planner + Executor workflow | [Cowork (Multi-Agent)](getting-started/cowork.md) |
+| Multi-agent `always-on` Cowork (Herdr / Rex / tmux & ACP) | [Cowork (Multi-Agent)](getting-started/cowork.md) |
+| Real-world workflows & recipes | [Use Cases & Recipes](guides/use-cases.md) |
 | 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |
-| Optional automatic ACP wake-ups (`orbitd`) | [ACP Always-On](guides/acp-always-on.md) |
+| Headless ACP v1 wake-ups (`orbitd`) | [ACP Always-On](guides/acp-always-on.md) |
 | All explicit skills | [Skills Kit](guides/skills.md) |
 | Config files & CLI reference | [Configuration Files](reference/configuration.md) · [CLI Reference](reference/cli.md) |

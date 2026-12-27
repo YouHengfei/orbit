@@ -1,46 +1,85 @@
 # 典型用例
 
-Orbit 随任务复杂度按需伸缩——从单会话 Solo 起步，扩展到跨工具 Planner + Executor 协同，再到基于 ACP 的全自动多跳唤醒。
+Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级到基于 **Herdr / Rex / tmux** 的实时同会话 `always-on` 多 Agent 协同，再到多任务并行 worktree 与无头双 ACP 自动化。
 
 ---
 
-## 1. Solo 单会话任务 — 快速修 Bug 或聚焦需求
+## 1. 首次上手 Solo 任务 — 快速修 Bug 或聚焦需求（单会话）
 
-**适用场景：** 单个 Agent 即可端到端完成设计、实现与测试，但你希望保留可审计决策、跨压缩断点续做或 GPU/端口锁保护。
+**适用场景：** 单个 Agent 即可端到端完成设计、实现与测试，但你仍希望保留可审计决策、跨压缩断点续做和 TUI 可视化看板。
 
 ```text
-# 在你的编码 Agent CLI 中直接触发（Antigravity / Claude Code 用 /create-task；Pi 用 /skill:create-task；Codex 用 $create-task）：
-/create-task 将 HTTP 重试超时上限设为 3 秒并补回归测试 solo
+# 在编码 Agent CLI 中直接触发（Antigravity / Claude Code 用 /create-task；Pi 用 /skill:create-task；Codex 用 $create-task）：
+/create-task 将 HTTP 重试超时上限设为 3 秒并补回归测试
 ```
 
-*（也可以先在终端用 `orbit init-task --task fix_retry_timeout --goal "将 HTTP 重试超时上限设为 3 秒并补回归测试" --by solo --mode solo` 建任务，再通过 `/bind-task fix_retry_timeout solo` 绑定会话。）*
+在单屏选择器中选 **`solo`**（也可以先在终端执行 `orbit init-task --task fix_retry_timeout --goal "将 HTTP 重试超时上限设为 3 秒" --by solo --mode solo`，再用 `/bind-task fix_retry_timeout solo` 绑定）。
 
 - 在 `.orbit/tasks/fix_retry_timeout/state.md` 记录 `Mode: solo`，小任务无需编写 `stages/`。
-- 任务中途变复杂时，随时可无缝切到 `cowork` 引入 Executor 协同。
+- 中途需要引入 Executor 协助？随时切到 `cowork` 并在第二个终端运行 `/bind-task` 接入同一块任务板。
 
 ---
 
-## 2. 分档模型协同（Cowork）— 强推理规划 + 高速执行
+## 2. 推荐：实时同会话 `always-on` 协同 — Herdr / Rex / tmux
 
-**适用场景：** 希望前沿模型把关架构和代码审查，但不希望为每次编译/测试循环都支付高昂 Token 成本与延迟。
+**适用场景：** 用高推理模型当 **Planner**（如 Antigravity / Claude Opus），搭配更快更省成本的 **Executor**（如 Pi / Codex / Sonnet），让双方在**你眼前打开的交互式终端窗格里**自动来回唤醒推进切片，同时你可以随时插话或授权。
 
 | 角色 | 推荐模型档位 | 负责内容 |
 |---|---|---|
-| **Planner** | 高推理 / 高思考模型（Antigravity、Claude Opus、Codex high） | 范围、阶段计划、核心代码、验收测试，以及对真实 diff 与原始日志做**独立复核** |
-| **Executor** | 更快、低成本模型（Pi、Sonnet/Flash、Codex low） | 有边界的子切片、测试/压测循环与原始证据回报 |
+| **Planner** | 高推理 / 高思考模型 | 范围界定、阶段计划、核心代码、验收测试，以及对真实 diff 与原始日志做**独立复核** |
+| **Executor** | 更快、低成本模型 | 边界清晰的子切片、在 `runs/` 下迭代构建/测试循环与原始证据回报 |
 | **Reviewer** *（可选）* | 独立第二模型 | 高风险或安全敏感改动的二次审计 |
 
-详见完整双会话步骤：[多 Agent 协同（Cowork）](../getting-started/cowork.md)。
+### 3 步搭好实时协同
+
+1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`always_on`** *（确认执行 `orbit trust add`）*、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
+2. **窗格 B（Executor）：** 运行 `/bind-task` → 选定该任务、**`executor`** 及对应的终端传输协议（`herdr_pane` / `rex_block` / `tmux_pane`）。
+3. **窗格 C（驾驶舱）：** 每个仓库后台启动一次守护进程并打开 `orbit tui`：
+   ```bash
+   orbit daemon start --background --root .
+   orbit tui
+   ```
+
+### 实时体验亮点
+
+- Planner 执行 `orbit handoff --state ready --next "Executor: ..."` 后，`orbitd` 直接把唤醒消息注入 **窗格 B** 的交互式会话。
+- Executor 跑通测试执行 `orbit handoff --state review --next "Planner: ..."` 后，`orbitd` 自动唤醒 **窗格 A** 做真实 diff 与日志复核。
+- 在 **`orbit tui`** 中，左侧任务栏会用动态旋转图标 `◐ working` 显示正在工作的任务；当 Agent 停下请求授权脚本或让你做选择时，会自动切为琥珀色 `→ review` 并移入 **`NEEDS YOU`**。
 
 ---
 
-## 3. 双 ACP Always-On 协同 — 零 `tmux` 自动唤醒
+## 3. 多任务并行与多 Executor — Linked Worktree + 资源锁
 
-**适用场景：** 让 Planner（如 Antigravity）与位于独立 linked worktree 的 Executor（如 Pi）自动来回推进多个切片，你在 `orbit tui` 的 `2 实时` 标签中全程观察并在关键权限处一键放行。
+**适用场景：** 同一仓库同时推进 2–4 个并行任务，或多个 Executor 共享同一台机器的 GPU / 端口。
+
+1. **用 linked Git worktree 隔离并行分支**（所有 linked worktree 自动共享同一份 `.orbit/` 根目录）：
+   ```bash
+   orbit worktree add ../myrepo-bugfix --branch fix/retry-timeout
+   ```
+2. **启动 GPU/端口任务前申请互斥锁**（`--ttl` 单位为秒，例如 `14400` = 4 小时）：
+   ```bash
+   orbit claim --task my_task --session executor/gpu-1 --resource gpu/0 --pid $$ --ttl 14400
+   ```
+3. **在 `orbit tui` 一屏监控所有并行任务：**
+   - 顶部栏用高亮胶囊突出当前聚焦任务（`◐ orbit_bug_fix  working · 1/4`），绝不与右侧 `看板  实时  文件  差异` 重叠。
+   - 左侧任务栏将所有任务清晰分为 **`NEEDS YOU`** 与 **`ACTIVE`**，右侧对齐状态列一眼捕捉全局进度。
+4. **完成后释放锁**（或在 `orbit tui` 中选中锁按 `x`）：
+   ```bash
+   orbit release --task my_task --session executor/gpu-1 --claim <claim_id>
+   ```
+
+---
+
+## 4. 无头双 ACP `always-on` 协同 — 无需终端复用器
+
+**适用场景：** 不想为每个角色常驻打开终端窗格，希望通过 JSON-RPC **ACP v1** 在后台自动互唤，并在 `orbit tui` 的 `2 实时` 标签统一监控与审批权限。
+
+!!! warning "ACP 不支持热加载到已打开的交互式 Agent 会话"
+    ACP 唤醒是在后台通过 JSON-RPC stdio 无头执行的，**不会热加载到你已打开的交互式 Agent 终端里**。请在 `orbit tui` 的 `2 实时` 标签查看流式进度并按 `a`/`y`/`n` 审批 `[PERM]` 权限；如需在唤醒完成后与该 Agent 直接对话，请重新进入/恢复其自身会话（如 `agy --resume <id>`、`pi --session <id>`）。如果希望在当前交互式终端里实时观看并直接对话，请优先使用**方案 2（`herdr_pane` / `rex_block` / `tmux_pane`）**。
 
 ```bash
 # 1. 为 Executor 创建独立 linked Git worktree（自动共享同一套 .orbit/）
-orbit worktree add --path ../myrepo-exec --branch task/exec
+orbit worktree add ../myrepo-exec --branch task/exec
 
 # 2. 配置并探测 ACP Harness（零 Token 消耗）
 orbit acp use antigravity pi --format text
@@ -53,42 +92,20 @@ orbit bind --task my_task --role planner --session planner/agy-acp \
 orbit bind --task my_task --role executor --session executor/pi-acp \
   --harness pi --transport acp --new-session --cwd ../myrepo-exec --replace
 
-# 4. 开启 always_on、workspace_auto 权限策略与 10 跳熔断器
+# 4. 配置权限策略与 10 跳熔断器
 orbit mode --task my_task --by planner/agy-acp \
   --execution always_on --acp-permissions workspace_auto --max-hops 10
 
-# 5. 启动后台守护进程并打开终端驾驶舱
+# 5. 启动守护进程并在 orbit tui 标签 2（实时）监控
 orbit daemon start --background --root .
 orbit tui
 ```
-
-- **交互对话提示：** ACP 唤醒在后台无头运行，如需在某轮唤醒完成后与该 Agent 直接对话，请重新进入该 Agent 自身会话（如 `agy --resume <session_id>` 或 `pi --session <id>`）。
-
----
-
-## 4. 多 Executor 并行与 GPU / 端口互斥锁
-
-**适用场景：** 同一台机器或集群上有多个 Executor 同时跑实验或占卡。
-
-1. 仅当并行编辑会改到重叠文件时创建 linked worktree（`orbit worktree add`）。
-2. 启动作业前申请互斥锁（`--ttl` 单位为秒，例如 `14400` = 4 小时）：
-   ```bash
-   orbit claim --task my_task --session executor/gpu-1 --resource gpu/0 --pid $$ --ttl 14400
-   ```
-3. 查看当前占用与 `[STALE?]` 过期/死进程提示：
-   ```bash
-   orbit status --format text
-   ```
-4. 完成后释放锁（或在 `orbit tui` 中选中锁按 `x`）：
-   ```bash
-   orbit release --task my_task --session executor/gpu-1 --claim <claim_id>
-   ```
 
 ---
 
 ## 5. 无损分叉支线调研（`/fork-task`）
 
-想尝试一个高风险替代方案，又不愿污染主任务板？
+想尝试高风险替代方案或排查支线问题，又不污染主任务板？
 
 ```text
 /fork-task startup_latency alt_lazy_loader "测试按需懒加载而不改动主计划"
@@ -98,10 +115,14 @@ orbit tui
 
 ---
 
-## 6. 干净断点续做与跨 Harness 接力
+## 6. 干净断点续做与跨 Harness 接力（`/bind-task`）
 
-上下文快满、换模型或隔天继续工作：
+上下文快满、从 Antigravity 换到 Claude Code / Pi，或隔天继续推进：
 
-1. 查看任务状态：`orbit status --format text`
-2. 在任意支持的 Harness 中新开会话输入：`/bind-task my_task planner`
-3. Orbit 仅加载 `ORBIT.md`、该任务的 `state.md` 与当前阶段计划，秒级接续。
+1. 一行确认当前活跃任务：`orbit status --format text`
+2. 在**任意**支持的 Harness 中新开会话运行：
+   ```text
+   /bind-task
+   ```
+   *（或直接带参数 `/bind-task my_task planner`。）*
+3. Orbit 绑定新会话并**仅加载** `ORBIT.md`、`tasks/my_task/state.md` 与当前阶段计划，给你干净上下文窗口与完整决策/交接历史。
