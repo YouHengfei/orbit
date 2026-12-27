@@ -1,46 +1,119 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 240" width="820" height="240" role="img" aria-label="Orbit TUI Diff tab preview">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="Orbit TUI Diff tab annotated with 6-Layer Scope Bar, Changed Files, Side-by-Side Diff, and Hunk Controls">
   <defs>
     <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; }
       .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12.5px; font-weight: 600; }
+      .sans-sm { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 11px; }
     </style>
   </defs>
-  <rect x="0" y="0" width="820" height="240" rx="10" fill="#131822" stroke="#2a3444" stroke-width="1.5"/>
-  <rect x="0" y="0" width="820" height="32" rx="10" fill="#18202c"/>
-  <rect x="0" y="20" width="820" height="12" fill="#18202c"/>
-  <text x="16" y="21" class="mono-sm" fill="#94a3b8">orbit tui — Tab 4: Diff (6-Layer Side-by-Side)</text>
-  <text x="708" y="21" class="mono-sm" fill="#38bdf8" font-weight="700">Diff</text>
-  <rect x="708" y="28" width="28" height="2" fill="#38bdf8"/>
 
-  <!-- 6-layer bar -->
-  <rect x="10" y="40" width="800" height="26" rx="4" fill="#18202c"/>
-  <rect x="16" y="44" width="76" height="18" rx="4" fill="#1e3a5f"/>
-  <text x="26" y="57" class="mono-sm" fill="#38bdf8" font-weight="700">Unstaged</text>
-  <text x="108" y="57" class="mono-sm" fill="#64748b">Staged</text>
-  <text x="174" y="57" class="mono-sm" fill="#64748b">Local</text>
-  <text x="232" y="57" class="mono-sm" fill="#64748b">Unpushed</text>
-  <text x="312" y="57" class="mono-sm" fill="#64748b">Branch</text>
-  <text x="378" y="57" class="mono-sm" fill="#64748b">History</text>
+  <!-- Outer canvas -->
+  <rect x="0" y="0" width="960" height="400" rx="12" fill="#0d1117"/>
 
-  <!-- Left Changed Files -->
-  <rect x="10" y="74" width="180" height="128" rx="5" fill="#161c28"/>
-  <rect x="14" y="82" width="172" height="22" rx="4" fill="#1e3a5f"/>
-  <text x="22" y="97" class="mono-sm" fill="#f8fafc">M  root.rs   +1/-1</text>
-  <text x="22" y="122" class="mono-sm" fill="#94a3b8">M  main.rs  +42/-9</text>
+  <!-- Terminal window frame -->
+  <rect x="24" y="20" width="700" height="360" rx="10" fill="#131822" stroke="#2a3444" stroke-width="1.5"/>
 
-  <!-- Side-by-side panes -->
-  <rect x="200" y="74" width="300" height="128" rx="5" fill="#161c28"/>
-  <text x="212" y="94" class="mono-sm" fill="#94a3b8">OLD — crates/orbit-core/src/root.rs</text>
-  <rect x="206" y="106" width="288" height="24" rx="3" fill="#311b20"/>
-  <text x="212" y="122" class="mono-sm" fill="#f87171">- "not inside an Orbit workspace..."</text>
-  <text x="212" y="148" class="mono-sm" fill="#64748b">  ))</text>
+  <!-- Top Bar -->
+  <rect x="24" y="20" width="700" height="38" rx="10" fill="#18202c"/>
+  <rect x="24" y="46" width="700" height="12" fill="#18202c"/>
+  <rect x="36" y="28" width="92" height="22" rx="4" fill="#38bdf8"/>
+  <text x="46" y="43" class="mono" fill="#0d1117" font-weight="700">◐ hello</text>
+  <text x="138" y="43" class="mono-sm" fill="#38bdf8" font-weight="700">working</text>
+  <text x="192" y="43" class="mono-sm" fill="#64748b">· 1/2</text>
 
-  <rect x="510" y="74" width="300" height="128" rx="5" fill="#161c28"/>
-  <text x="522" y="94" class="mono-sm" fill="#94a3b8">NEW — crates/orbit-core/src/root.rs</text>
-  <rect x="516" y="106" width="288" height="24" rx="3" fill="#132e24"/>
-  <text x="522" y="122" class="mono-sm" fill="#34d399">+ "...run 'orbit init' first..."</text>
-  <text x="522" y="148" class="mono-sm" fill="#64748b">  ))</text>
+  <text x="454" y="43" class="mono" fill="#64748b">Board</text>
+  <text x="518" y="43" class="mono" fill="#64748b">Live</text>
+  <text x="574" y="43" class="mono" fill="#64748b">Files</text>
+  <text x="638" y="43" class="mono" fill="#38bdf8" font-weight="700">Diff</text>
+  <rect x="638" y="53" width="32" height="2.5" rx="1" fill="#38bdf8"/>
+  <line x1="24" y1="58" x2="724" y2="58" stroke="#263042" stroke-width="1"/>
 
-  <rect x="0" y="210" width="820" height="30" rx="8" fill="#18202c"/>
-  <text x="16" y="229" class="mono-sm" fill="#94a3b8">Diff · Side-by-Side</text>
-  <text x="456" y="229" class="mono-sm" fill="#64748b">v side/unified · ]c/[c hunks · z context · H history</text>
+  <!-- 6-Layer Bar (Callout 1 target) -->
+  <rect x="34" y="66" width="680" height="30" rx="5" fill="#18202c" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="42" y="71" width="78" height="20" rx="4" fill="#1e3a5f"/>
+  <text x="52" y="85" class="mono-sm" fill="#38bdf8" font-weight="700">Unstaged</text>
+  <text x="136" y="85" class="mono-sm" fill="#94a3b8">Staged</text>
+  <text x="200" y="85" class="mono-sm" fill="#94a3b8">Local</text>
+  <text x="256" y="85" class="mono-sm" fill="#94a3b8">Unpushed</text>
+  <text x="336" y="85" class="mono-sm" fill="#94a3b8">Branch</text>
+  <text x="402" y="85" class="mono-sm" fill="#94a3b8">History [H]</text>
+  <text x="598" y="85" class="mono-sm" fill="#64748b">Side-by-Side [v]</text>
+
+  <!-- Left Changed Files (Callout 2 target) -->
+  <rect x="34" y="106" width="166" height="232" rx="6" fill="#161c28" stroke="#a78bfa" stroke-width="1.2"/>
+  <text x="44" y="126" class="mono-sm" fill="#a78bfa" font-weight="700">Changed (3)</text>
+  <rect x="40" y="136" width="154" height="24" rx="4" fill="#1e3a5f"/>
+  <text x="48" y="152" class="mono-sm" fill="#f8fafc" font-weight="700">M  root.rs   +1/-1</text>
+  <text x="48" y="176" class="mono-sm" fill="#94a3b8">M  main.rs  +42/-9</text>
+  <text x="48" y="198" class="mono-sm" fill="#34d399">A  update.sh +74/-4</text>
+  <text x="44" y="320" class="mono-sm" fill="#64748b">↑/↓ select file</text>
+
+  <!-- Side-by-Side Panes (Callout 3 target) -->
+  <rect x="208" y="106" width="506" height="178" rx="6" fill="#161c28" stroke="#34d399" stroke-width="1.2"/>
+  <line x1="461" y1="106" x2="461" y2="284" stroke="#263042" stroke-width="1"/>
+  <text x="218" y="126" class="mono-sm" fill="#94a3b8" font-weight="700">OLD — crates/orbit-core/src/root.rs</text>
+  <text x="472" y="126" class="mono-sm" fill="#94a3b8" font-weight="700">NEW — crates/orbit-core/src/root.rs</text>
+
+  <text x="218" y="150" class="mono-sm" fill="#64748b">41  return Err(OrbitError::invalid(</text>
+  <text x="472" y="150" class="mono-sm" fill="#64748b">41  return Err(OrbitError::invalid(</text>
+
+  <rect x="214" y="160" width="242" height="26" rx="3" fill="#311b20"/>
+  <text x="218" y="177" class="mono-sm" fill="#f87171">- "not inside an Orbit workspace"</text>
+
+  <rect x="468" y="160" width="240" height="26" rx="3" fill="#132e24"/>
+  <text x="472" y="177" class="mono-sm" fill="#34d399">+ "...run 'orbit init' first"</text>
+
+  <text x="218" y="206" class="mono-sm" fill="#64748b">43  ));</text>
+  <text x="472" y="206" class="mono-sm" fill="#64748b">43  ));</text>
+
+  <rect x="218" y="232" width="486" height="24" rx="4" fill="#1b2230"/>
+  <text x="228" y="248" class="mono-sm" fill="#64748b">··· 28 unchanged lines folded (press z to expand context) ···</text>
+
+  <!-- Hunk Nav & Review Bar (Callout 4 target) -->
+  <rect x="208" y="294" width="506" height="44" rx="6" fill="#2c2416" stroke="#fbbf24" stroke-width="1.2"/>
+  <text x="220" y="313" class="mono-sm" fill="#fbbf24" font-weight="700">Hunk 1/3 · ]c next hunk · [c prev hunk · z fold context</text>
+  <text x="220" y="329" class="mono-sm" fill="#fde68a">v toggle Side-by-Side / Unified · H browse commit history</text>
+
+  <!-- Status Bar -->
+  <rect x="24" y="346" width="700" height="34" rx="8" fill="#18202c"/>
+  <text x="40" y="367" class="mono-sm" fill="#94a3b8">Diff · Unstaged · Side-by-Side</text>
+  <text x="412" y="367" class="mono-sm" fill="#64748b">v view · ]c/[c hunks · z context · H log</text>
+
+  <!-- Callout 1: 6-Layer Scope Bar -->
+  <rect x="744" y="20" width="196" height="78" rx="8" fill="#0f2942" stroke="#38bdf8" stroke-width="1.5"/>
+  <circle cx="764" cy="40" r="10" fill="#38bdf8"/>
+  <text x="760.5" y="44" class="sans" fill="#0d1117">1</text>
+  <text x="782" y="44" class="sans" fill="#e0f2fe">6-Layer Git Scope</text>
+  <text x="758" y="64" class="sans-sm" fill="#bae6fd">Unstaged, Staged, Local,</text>
+  <text x="758" y="80" class="sans-sm" fill="#93c5fd">Unpushed, Branch &amp; History</text>
+  <path d="M 714 80 L 744 62" stroke="#38bdf8" stroke-width="1.5" fill="none"/>
+
+  <!-- Callout 2: Changed Files -->
+  <rect x="744" y="110" width="196" height="72" rx="8" fill="#201938" stroke="#a78bfa" stroke-width="1.5"/>
+  <circle cx="764" cy="130" r="10" fill="#a78bfa"/>
+  <text x="760.5" y="134" class="sans" fill="#0d1117">2</text>
+  <text x="782" y="134" class="sans" fill="#ede9fe">Changed File List</text>
+  <text x="758" y="154" class="sans-sm" fill="#ddd6fe">Live +added / -removed stats</text>
+  <text x="758" y="170" class="sans-sm" fill="#c4b5fd">Click or arrow across files</text>
+  <path d="M 744 146 L 724 146" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+
+  <!-- Callout 3: Side-by-Side Diff -->
+  <rect x="744" y="194" width="196" height="78" rx="8" fill="#0f2a27" stroke="#34d399" stroke-width="1.5"/>
+  <circle cx="764" cy="214" r="10" fill="#34d399"/>
+  <text x="760.5" y="218" class="sans" fill="#0d1117">3</text>
+  <text x="782" y="218" class="sans" fill="#d1fae5">Side-by-Side / Unified</text>
+  <text x="758" y="238" class="sans-sm" fill="#a7f3d0">Audit agent edits live before</text>
+  <text x="758" y="254" class="sans-sm" fill="#6ee7b7">accepting or committing (v)</text>
+  <path d="M 714 214 L 744 226" stroke="#34d399" stroke-width="1.5" fill="none"/>
+
+  <!-- Callout 4: Hunk & History -->
+  <rect x="744" y="284" width="196" height="82" rx="8" fill="#2c2212" stroke="#fbbf24" stroke-width="1.5"/>
+  <circle cx="764" cy="304" r="10" fill="#fbbf24"/>
+  <text x="760.5" y="308" class="sans" fill="#0d1117">4</text>
+  <text x="782" y="308" class="sans" fill="#fef3c7">Hunks &amp; History</text>
+  <text x="758" y="328" class="sans-sm" fill="#fde68a">]c / [c jump hunks, z folds</text>
+  <text x="758" y="344" class="sans-sm" fill="#fde68a">context, H inspects commit</text>
+  <text x="758" y="358" class="sans-sm" fill="#fcd34d">history without leaving TUI</text>
+  <path d="M 714 316 L 744 322" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
 </svg>

@@ -46,7 +46,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 - When Executor finishes and runs `orbit handoff --state review --next "Planner: ..."`, `orbitd` wakes **Pane A** automatically for skeptical diff & log verification.
 - In **`orbit tui`**, the Left Rail shows an animated `◐ working` spinner while a role runs, and **automatically flips to amber `→ review` under `NEEDS YOU`** whenever an agent pauses for command authorization (e.g. unsandboxed scripts) or a user choice.
 
-![Live Rex multi-agent workspace with orbit tui, Pi Executor, and Antigravity Planner](../assets/display-case01.png)
+![Guided multi-agent workspace in Rex with orbit tui, Pi Executor, Antigravity Planner, and orbitd auto-wake](../assets/display-case01-guided.png)
 
 *Real-world example in Rex: `orbit tui` tracking 4 parallel tasks with `always-on` + `rex_block` seats alongside Pi (top-right) and Antigravity (bottom-right).*
 

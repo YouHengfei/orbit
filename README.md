@@ -21,19 +21,22 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](docs/assets/tui-board-annotated.svg)
 
-## Try Orbit in 4 steps
+## Try Orbit in 5 steps
 
-Works in any Git repository **or** plain empty folder. Full walkthrough, TUI guide, ACP setup, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
+Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongside your coding-agent CLIs** (Antigravity / Pi / Codex / Claude Code) — it does **not** replace their native TUIs. Full walkthrough, TUI guide, wake transports, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.4
-# ↑ installs binary + launches guided EN/ZH setup (re-run anytime via `orbit install --global`)
-cd /path/to/your-repo && orbit init                         # 1-second init (Git repo, worktree, or plain folder)
+# 1. Installs binary + launches guided EN/ZH setup (re-run anytime via `orbit install --global`)
+
+cd /path/to/your-repo && orbit init                         # 2. Creates ORBIT.md & .orbit/ (Git repo, worktree, or plain folder)
+# 3. Create & bind your first task inside your agent chat via `/create-task` (or CLI fallback):
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit tui                                                   # see `hello` live on Board (works alongside agy/pi/codex/claude)
+orbit trust add --root . && orbit daemon start --background # 4. Enable `always-on` role-to-role wake-ups (`orbitd`)
+orbit tui                                                   # 5. Open the companion cockpit in a side pane
 ```
 
-> **Trust boundary:** `orbit init` never enables auto-execution. `always-on` ACP wake and `.orbit/hooks/*` require explicit `orbit trust add` (an **input-loading consent gate, not an OS kernel sandbox**; see [SECURITY.md](SECURITY.md)).
+> **Wake transports & trust boundary:** `orbit init` never enables auto-execution — `always-on` wake-ups require explicit `orbit trust add` (an **automation consent gate, not an OS kernel sandbox**; see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Rex (`rex_block`), Herdr (`herdr_pane`), or tmux (`tmux_pane`)** with **real-time watching** in your open panes, or headlessly via **ACP v1** *(ACP does not currently support real-time terminal pane watching — observe turns in `orbit tui` `Live` and resume the agent CLI to chat directly)*.
 
 ## Positioning: Orbit vs. Native Subagents
 
@@ -118,9 +121,9 @@ Remove only installed Orbit router blocks, skills, prompts, helper and workflow;
 
 ## Orbit in action
 
-![Orbit live multi-agent workspace in Rex: orbit tui side pane alongside Antigravity Planner and Pi Executor](assets/display-case01.png)
+![Guided multi-agent workspace in Rex showing orbit tui side pane, Pi Executor CLI, Antigravity Planner CLI, and orbitd auto-wake loop](assets/display-case01-guided.png)
 
-*Live Orbit workspace in Rex: `orbit tui` monitoring 4 parallel tasks (`NEEDS YOU` / `ACTIVE`, live `orbitd · always-on`, `rex_block` seats) alongside a Pi Executor (top-right) and Antigravity Planner (bottom-right).*
+*Guided live workspace in Rex: `orbit tui` (left) runs alongside your native Pi Executor (top-right) and Antigravity Planner (bottom-right) — `orbitd` automatically wakes Planner ↔ Executor on handoff over `rex_block` with real-time watching.*
 
 ## Repository links & local validation
 

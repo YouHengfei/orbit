@@ -21,19 +21,22 @@
 
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](docs/assets/tui-board-annotated.svg)
 
-## 4 步快速体验
+## 5 步快速体验
 
-支持任意 Git 仓库**或**普通空目录。完整上手指南、TUI 手册、ACP 自动唤醒、技能详解与配置文件说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
+支持任意 Git 仓库**或**普通空目录。**`orbit tui` 是配合编程 Agent CLI（Antigravity / Pi / Codex / Claude Code）使用的伴随驾驶舱**，并不替代它们原生的终端界面。完整上手指南、TUI 手册、唤醒协议、技能详解与配置文件说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.4
-# ↑ 自动下载二进制并启动交互式中英文向导（之后随时可用 `orbit install --global` 重配）
-cd /path/to/your-repo && orbit init                         # 1 秒初始化（Git 仓库、worktree 或普通目录）
+# 1. 下载二进制并启动交互式中英文向导（之后随时可用 `orbit install --global` 重配）
+
+cd /path/to/your-repo && orbit init                         # 2. 创建 ORBIT.md 与 .orbit/（Git 仓库、worktree 或普通目录）
+# 3. 在 Agent 对话中运行 `/create-task` 创建并绑定首个任务（或直接用 CLI）：
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit tui                                                   # 在看板立即看到 hello（与 agy/pi/codex/claude 配合使用）
+orbit trust add --root . && orbit daemon start --background # 4. 信任仓库并启动 `orbitd` 开启 `always-on` 自动唤醒
+orbit tui                                                   # 5. 在侧栏窗格打开伴随式终端驾驶舱
 ```
 
-> **安全边界说明：** `orbit init` 默认绝不开启自动执行；`always-on` ACP 唤醒与 `.orbit/hooks/*` 必须经 `orbit trust add` 显式授权（属于**输入加载与授权开关，而非 OS 内核沙箱**，详见 [SECURITY.md](SECURITY.md)）。
+> **唤醒传输协议与安全边界：** `orbit init` 默认绝不开启自动执行，`always-on` 自动唤醒必须经 `orbit trust add` 显式授权（属于**自动化授权开关，而非 OS 内核沙箱**，详见 [SECURITY.md](SECURITY.md)）。同一任务内的角色可通过 **Rex（`rex_block`）、Herdr（`herdr_pane`）或 tmux（`tmux_pane`）** 在已打开的终端窗格中互相唤醒并**实时观看**，亦可通过 **ACP v1** 在后台无头唤醒*（ACP 暂不支持终端实时观看，需在 `orbit tui` `实时` 标签观察进度并在需要对话时恢复对应 Agent 会话）*。
 
 ## 定位：Orbit 与原生 Subagent 的边界
 
@@ -120,9 +123,9 @@ orbit tui                                                   # 在看板立即看
 
 ## 真实开发实拍
 
-![Orbit 在 Rex 中的真实多 Agent 协同界面：左侧 orbit tui 实时看板配合右上 Pi Executor 与右下 Antigravity Planner](assets/display-case01.png)
+![Rex 多 Agent 协同引导图：左侧 orbit tui 伴随驾驶舱、右上 Pi Executor、右下 Antigravity Planner 与 orbitd 自动唤醒闭环](assets/display-case01-guided.png)
 
-*真实开发环境实拍（Rex）：左侧 `orbit tui` 实时监控 4 个并行任务（`NEEDS YOU` / `ACTIVE`、`orbitd · always-on`、`rex_block` 席位），右侧同时运行 Pi Executor（上）与 Antigravity Planner（下）。*
+*真实开发环境引导图（Rex）：左侧 `orbit tui` 伴随驾驶舱配合右上 Pi Executor 与右下 Antigravity Planner，借助 `orbitd` + `rex_block` 在交接时实现角色自动互唤醒与实时观看。*
 
 ## 仓库资源与本地验证
 

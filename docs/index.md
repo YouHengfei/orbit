@@ -2,15 +2,17 @@
 
 **Keep agents in orbit around a single shared board.**
 
-Run these 4 commands to create your first task and see it live in `orbit tui` — works in any Git repository **or** plain empty folder.
+Orbit is a lightweight local-first coordination layer that runs **alongside** your existing coding-agent CLIs (**Antigravity, Pi, Codex CLI, Claude Code**) — letting multiple roles inside one task share state, hand off work cleanly, and automatically wake each other without replacing your agent's native TUI.
+
+Run these 5 steps to create your first task, start automatic wake-ups, and see it live in `orbit tui` — works in any Git repository **or** plain empty folder.
 
 ---
 
-## Try Orbit in 4 steps
+## Try Orbit in 5 steps
 
 ### 1. Install `orbit` & run guided setup
 
-Downloads the SHA-256 verified single binary (`orbit` + native `orbit tui`) into `~/.local/bin/orbit` and automatically launches the interactive EN/ZH setup wizard (pass `--no-setup` to skip, or re-run `orbit install --global` anytime).
+Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the companion `orbit tui` cockpit, the `orbitd` wake daemon, and agent skills) into `~/.local/bin/orbit`, then launches the interactive EN/ZH setup wizard so you can pick your harnesses and wake transport.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.4
@@ -20,9 +22,10 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 
 *Upgrading or removing Orbit later?* See [Update & Uninstall](getting-started/update-uninstall.md) (`orbit update` / `orbit uninstall` or `scripts/update.sh` / `scripts/uninstall.sh`).
 
-### 2. Initialize a workspace
+### 2. Initialize a workspace (`orbit init`)
 
-Creates `ORBIT.md` and `.orbit/` in your project root (works in a regular Git repo, linked worktree, **or** plain non-Git directory).
+**Why:** Orbit needs a canonical root folder to store shared task boards so all roles (and any linked Git worktrees) read and write the exact same source of truth.
+**What happens:** Creates `ORBIT.md` (project index) and `.orbit/` (task storage, automatically excluded from Git) in ~1 second — works in a Git repo, linked worktree, **or** plain non-Git directory.
 
 ```bash
 cd /path/to/your-repo && orbit init
@@ -30,9 +33,12 @@ cd /path/to/your-repo && orbit init
 
 *What you should see:* `✓ Orbit workspace initialized (/path/to/your-repo)` with `ORBIT.md` and `.orbit/` created.
 
-### 3. Create & bind your first task
+### 3. Create & bind your first `task`
 
-Start a fresh chat in your coding agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and use **`/create-task`** to create a task and bind your current session in one guided step.
+**Why:** A **`task`** (`.orbit/tasks/<id>/`) is Orbit's working unit — one isolated folder that holds the task's `state.md` board, decisions, and handoffs so one agent (`solo`) or multiple roles (`cowork`: Planner / Executor / Reviewer) collaborate without polluting sibling tasks.
+**What happens:** Creates `.orbit/tasks/<task_id>/state.md` (defaulting to **`always-on`** wake mode) and binds your current agent session to a role **seat** (`planner`, `executor`, or `solo`).
+
+Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and run **`/create-task`**:
 
 === "Agent skills (Recommended)"
 
@@ -54,15 +60,28 @@ Start a fresh chat in your coding agent CLI (**Antigravity, Pi, Codex CLI, or Cl
 
     *What you should see:* Confirmation that task `hello` was created with `state: ready` and `execution_mode: always_on`.
 
-### 4. Open the Board
+### 4. Trust the repo & start `orbitd` (for `always-on` role wake-ups)
 
-Launches the built-in Ratatui terminal cockpit showing your new `hello` task immediately.
+**Why:** New tasks default to **`always-on`**, meaning when one role finishes and runs `orbit handoff`, the lightweight background daemon **`orbitd`** automatically wakes the next bound role in the same task. Because `orbit init` never enables automation silently, you first opt in once per repo with **`orbit trust add`** (an explicit automation consent gate, not an OS sandbox).
+**What happens:** Marks this repo trusted in `~/.config/orbit/trust.json` and starts `orbitd` in the background to watch handoffs and deliver wakes *(skip this step if you only want `manual` mode)*.
+
+```bash
+orbit trust add --root .
+orbit daemon start --background --root .
+```
+
+*What you should see:* Confirmation that the repo is trusted and `orbitd` is running in the background.
+
+### 5. Open the companion cockpit (`orbit tui`)
+
+**Why:** **`orbit tui`** is a pure-Rust mission-control cockpit that runs in a side terminal pane **alongside** your coding-agent CLIs — it does **not** replace Antigravity, Pi, Codex, or Claude Code's own interactive TUI. Keep chatting and coding directly in your agent CLI while `orbit tui` gives you one shared live view of all tasks, role seats, files, and diffs.
+**What happens:** Opens the 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) synced live with `.orbit/` and `orbitd`.
 
 ```bash
 orbit tui
 ```
 
-*What you should see:* **`hello`** listed under `ACTIVE (1)` on the left rail, with its **State**, **Next**, and **Role** shown on the right:
+*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), with its **Role Seat Roster**, live **State**, and **Next** action on the right:
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](assets/tui-board-annotated.svg)
 
@@ -72,13 +91,28 @@ Press `q` to quit `orbit tui` anytime.
 
 ---
 
+## How `orbit tui` works alongside your Agent CLIs
+
+**`orbit tui` is a companion cockpit, not a replacement for your agent's TUI.**
+
+- **What your Agent CLI keeps owning:** Your normal interactive chat, prompt box, model/thinking controls, and coding experience inside **Antigravity, Pi, Codex CLI, or Claude Code**.
+- **What Orbit provides:** Shared per-task truth (`.orbit/tasks/<id>/`), role-seat binding, automatic cross-role wake-ups (`orbitd`), live `working` / `review` triage (including automatic alerts when an agent pauses for command authorization), workspace `Files`, 6-layer Git `Diff`, and HITL Decision Cards.
+- **How to run them together:** Open a terminal multiplexer (**Rex**, **Herdr**, or **tmux**) — place **`orbit tui`** in one side pane and your **Planner** / **Executor** agent CLIs in the other panes:
+
+![Guided multi-agent workspace in Rex showing orbit tui side pane, Pi Executor CLI, Antigravity Planner CLI, and orbitd auto-wake loop](assets/display-case01-guided.png)
+
+### Automatic role-to-role wake-ups (`orbitd`)
+
+Inside a single task, roles (**Planner ↔ Executor ↔ Reviewer**) can **wake each other automatically on `orbit handoff`** — no manual copy-pasting between terminals. Orbit supports four wake transports:
+
+| Transport | How wake-ups work | Real-time watching? |
+|---|---|---|
+| **`rex`** (`rex_block`)<br>**`herdr`** (`herdr_pane`)<br>**`tmux`** (`tmux_pane`) *(Recommended)* | `orbitd` injects the wake prompt directly into your already-open interactive agent pane (with streaming & unsent-draft guards). | **Yes — real-time watching** inside your native agent TUI, plus instant human takeover in the exact same chat. |
+| **`acp`** *(ACP v1 JSON-RPC)* | `orbitd` runs the woken turn headlessly in the background over JSON-RPC stdio (no multiplexer required). | **No live terminal pane watching yet** — monitor turns & approve `[PERM]` gates in `orbit tui` Tab `2` (`Live`), and resume the agent's CLI session to converse directly. |
+
+---
+
 ## Already tried it? Dive deeper
-
-### Orbit in action (live multi-agent workspace in Rex)
-
-![Orbit live multi-agent workspace in Rex: orbit tui side pane alongside Antigravity Planner and Pi Executor](assets/display-case01.png)
-
-*Real development session inside Rex: `orbit tui` on the left tracking 4 parallel tasks (`orbitd · always-on`, `rex_block` seats, stage badges) alongside a Pi Executor (top-right) and Antigravity Planner (bottom-right).*
 
 ### How Orbit works: one `task` as the working unit
 

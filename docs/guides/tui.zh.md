@@ -5,7 +5,7 @@
 !!! info "与你的 Agent CLI 配合协作，而非替代它们"
     `orbit tui` 是共享任务驾驶舱，**不是**新的 AI 对话客户端。请继续在你常用的编码 Agent CLI（如 **Antigravity (`agy`)**、**Pi (`pi`)**、**Codex CLI** 或 **Claude Code**）中正常对话和写代码，同时在旁边的终端窗格打开 `orbit tui` 实时观察任务板、Live 执行流、文件与 Diff。
 
-![orbit tui 在 Rex 中作为侧边驾驶舱配合 Pi 与 Antigravity 协同开发](../assets/display-case01.png)
+![Rex 多 Agent 协同引导图：左侧 orbit tui 伴随驾驶舱、右上 Pi Executor、右下 Antigravity Planner 与 orbitd 自动唤醒闭环](../assets/display-case01-guided.png)
 
 ---
 
@@ -47,7 +47,7 @@ ORBIT_LANG=zh orbit tui          # 临时切换中文界面（或在 orbit insta
 
 ### `2` 实时（Live）— ACP 实时执行流
 
-![Orbit TUI Live 实时标签预览](../assets/tui-live-preview.svg)
+![Orbit TUI 实时（Live）标签四要素标注：角色席位树、流与工具折叠、行内 PERM 审批与 ACP 观察边界](../assets/tui-live-preview.svg)
 
 任意 ACP 角色运行时，`Live` 标签会亮起小圆点提示（不打断当前焦点）：
 
@@ -59,14 +59,14 @@ ORBIT_LANG=zh orbit tui          # 临时切换中文界面（或在 orbit insta
 
 ### `3` 文件（Files）— 项目文件树与 Markdown 预览
 
-![Orbit TUI Files 文件标签预览](../assets/tui-files-preview.svg)
+![Orbit TUI 文件（Files）标签四要素标注：折叠 Git 文件树、模糊找与全文搜、Markdown 渲染与行引用交接](../assets/tui-files-preview.svg)
 
 - 默认折叠、带 Git 状态徽章的工作区文件树 + 渲染 Markdown / `syntect` 代码高亮预览（按 **`r`** 切换源码与渲染态）。
 - 按 **`f`** 模糊找文件、**`F`** 全文搜索、**`V` 选行后按 `h`** 直接将代码行范围引用进交接弹窗。
 
 ### `4` 差异（Diff）— 6 层并排 Git 审计
 
-![Orbit TUI Diff 差异标签预览](../assets/tui-diff-preview.svg)
+![Orbit TUI 差异（Diff）标签四要素标注：6 层 Git 范围栏、改动文件清单、并排差异与 Hunk 导航](../assets/tui-diff-preview.svg)
 
 - 宽终端（`>=88` 列）默认并排 Diff（按 **`v`** 切换统一/并排），顶部提供可点击的 **6 层视图栏**（`Unstaged` / `Staged` / `Local` / `Unpushed` / `Branch` / `History`，`g` 切换、`H` 选提交历史），`]c` / `[c` 跳 hunk，`z` 切换全文上下文，`V` 后按 `h` 引用 diff 行到交接中。
 

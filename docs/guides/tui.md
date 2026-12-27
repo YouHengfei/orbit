@@ -5,7 +5,7 @@
 !!! info "Works alongside your Agent CLI — does not replace it"
     `orbit tui` is a shared mission-control cockpit, **not** an LLM chat client. Keep chatting and coding in your agent CLI (**Antigravity (`agy`)**, **Pi (`pi`)**, **Codex CLI**, or **Claude Code**) as usual, and run `orbit tui` in a side terminal pane to monitor tasks, live ACP streams, files, and diffs.
 
-![orbit tui running alongside Pi and Antigravity inside Rex](../assets/display-case01.png)
+![Guided multi-agent workspace in Rex: orbit tui side pane alongside Pi Executor and Antigravity Planner with orbitd auto-wake](../assets/display-case01-guided.png)
 
 ---
 
@@ -57,7 +57,7 @@ Switch tabs anytime with **`1`**, **`2`**, **`3`**, **`4`** (or click the top ta
 
 ### `2` Live — Real-Time ACP Execution Stream
 
-![Orbit TUI Live tab preview](../assets/tui-live-preview.svg)
+![Orbit TUI Live tab annotated with Role Tree, Stream Controls, Inline PERM Gate, and ACP Watch Scope](../assets/tui-live-preview.svg)
 
 When any ACP role is running, a live dot indicator appears on the `Live` tab without stealing focus.
 
@@ -76,7 +76,7 @@ When any ACP role is running, a live dot indicator appears on the `Live` tab wit
 
 ### `3` Files — Workspace Explorer & Rendered Markdown
 
-![Orbit TUI Files tab preview](../assets/tui-files-preview.svg)
+![Orbit TUI Files tab annotated with Folded Git Tree, Jump and Grep, Rendered Markdown, and Quote to Handoff](../assets/tui-files-preview.svg)
 
 - Default-folded, Git-status-badged workspace file tree on the left (keeps attention clean on large repos).
 - Rendered Markdown preview with `syntect` syntax highlighting for code files; press **`r`** to toggle raw source vs. rendered Markdown.
@@ -84,7 +84,7 @@ When any ACP role is running, a live dot indicator appears on the `Live` tab wit
 
 ### `4` Diff — Side-by-Side 6-Layer Git Audit
 
-![Orbit TUI Diff tab preview](../assets/tui-diff-preview.svg)
+![Orbit TUI Diff tab annotated with 6-Layer Git Scope, Changed File List, Side-by-Side Diff, and Hunks](../assets/tui-diff-preview.svg)
 
 - Side-by-Side diff by default on wide terminals (`>=88` cols; press **`v`** to toggle unified vs. side-by-side).
 - **Clickable 6-layer diff bar** at the top: `Unstaged` · `Staged` · `Local` · `Unpushed` · `Branch` · `History` (`g` cycles layers; `H` opens commit history picker).
