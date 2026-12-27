@@ -44,10 +44,11 @@ use orbit_core::v5::migrate::{MigrationOptions, migrate_v4_to_v5};
 use orbit_core::v5::policy::{is_root_trusted, load_trust_registry, trust_root, untrust_root};
 use orbit_core::v5::schema::{
     AcpPermissionPolicy, CardOption, CardStatus, DecisionCardKind, DepEdge, DepKind, ExecutionMode,
-    SliceOutcome, TaskMode, WorkState,
+    LivenessState, SliceOutcome, TaskMode, WorkState,
 };
 use orbit_core::v5::sessions::{
     BindRoleRequest, TransportKind, UnbindRoleRequest, bind_role, list_sessions, unbind_role,
+    write_scopes_overlap,
 };
 use orbit_core::{OrbitError, guide, resolve_root};
 use serde_json::{Value, json};
@@ -127,6 +128,18 @@ enum Commands {
         /// Dependency edge `<task_id>` or `<task_id>:<blocks|discovered-from|parent-child>`
         #[arg(long = "depends-on")]
         depends_on: Vec<String>,
+        /// Declared file/path write scope for collision warnings (e.g. `crates/orbitd/**`)
+        #[arg(long = "write-scope")]
+        write_scope: Option<String>,
+        /// Create a linked Git worktree and bind the task workspace to it
+        #[arg(long)]
+        worktree: Option<PathBuf>,
+        /// Branch for `--worktree` (defaults to `task/<task_id>`)
+        #[arg(long)]
+        branch: Option<String>,
+        /// Base ref for `--worktree`
+        #[arg(long)]
+        from: Option<String>,
     },
     /// Record an atomic handoff (native v5 JsonlDir or v4 CoordBridge)
     Handoff {
@@ -720,6 +733,12 @@ enum WorktreeCommands {
         branch: Option<String>,
         #[arg(long)]
         from: Option<String>,
+        /// Bind an existing v5 task workspace to the new worktree
+        #[arg(long)]
+        task: Option<String>,
+        /// Actor recorded for task workspace update
+        #[arg(long, default_value = "planner")]
+        by: String,
     },
     /// Remove a linked Git worktree
     Remove {
@@ -1918,6 +1937,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             workspace,
             next,
             depends_on,
+            write_scope,
+            worktree,
+            branch,
+            from,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let mut rw =
@@ -1927,6 +1950,30 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             req.execution_mode = ExecutionMode::parse_str(&execution)?;
             req.stage = stage;
             req.workspace = workspace;
+            if let Some(ws) = write_scope {
+                req.write_scope = ws;
+            }
+            if let Some(wt_path) = worktree {
+                orbit_core::v4::reader::check_task(&task)?;
+                if rw.get_task(&task).is_ok() {
+                    return Err(OrbitError::conflict(format!(
+                        "task '{task}' already exists"
+                    )));
+                }
+                let br = branch.unwrap_or_else(|| format!("task/{task}"));
+                let wt = add_worktree(
+                    &root,
+                    &wt_path,
+                    Some(&br),
+                    from.as_deref(),
+                    None,
+                    &by,
+                    lock_timeout,
+                )?;
+                if let Some(p) = wt.get("path").and_then(|v| v.as_str()) {
+                    req.workspace = p.to_string();
+                }
+            }
             if req.mode == TaskMode::Solo {
                 req.owner = by.clone();
                 req.planner.clear();
@@ -1938,6 +1985,42 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 .iter()
                 .map(|raw| parse_dep_edge(raw))
                 .collect::<Result<Vec<_>, _>>()?;
+
+            let existing = rw.list_tasks(false)?;
+            let req_ws = orbit_core::v4::resolve_workspace(&root, &req.workspace);
+            let req_ws_canon = canonical_path_string(Path::new(&req_ws.path));
+            let occupied: Vec<String> = existing
+                .iter()
+                .filter(|other| other.task_id != task)
+                .filter(|other| {
+                    let ws = orbit_core::v4::resolve_workspace(&root, &other.workspace);
+                    ws.warning.is_none()
+                        && canonical_path_string(Path::new(&ws.path)) == req_ws_canon
+                })
+                .map(|other| other.task_id.clone())
+                .collect();
+            if !occupied.is_empty() {
+                eprintln!(
+                    "WARN: workspace {} is already occupied by non-terminal task(s): {}; consider isolating parallel tasks with --worktree <path>",
+                    req_ws_canon,
+                    occupied.join(", ")
+                );
+            }
+            if !req.write_scope.trim().is_empty() {
+                for other in &existing {
+                    if other.task_id == task {
+                        continue;
+                    }
+                    if !write_scopes_overlap(&req.write_scope, &other.write_scope).is_empty() {
+                        eprintln!(
+                            "WARN: write_scope '{}' overlaps non-terminal task '{}' write_scope '{}'; use disjoint --write-scope or isolate with --worktree <path>",
+                            req.write_scope.trim(),
+                            other.task_id,
+                            other.write_scope.trim()
+                        );
+                    }
+                }
+            }
             let created = rw.create_task(req)?;
             print_json(&created)?;
             Ok(0)
@@ -2495,12 +2578,32 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                     e.path,
                                     e.branch.as_deref().unwrap_or("detached")
                                 );
+                                if !e.tasks.is_empty() {
+                                    println!("  tasks: {}", e.tasks.join(", "));
+                                }
+                                if !e.seats.is_empty() {
+                                    println!("  seats: {}", e.seats.join(", "));
+                                }
                             }
                         }
                     }
                 }
-                WorktreeCommands::Add { path, branch, from } => {
-                    let res = add_worktree(&root, &path, branch.as_deref(), from.as_deref())?;
+                WorktreeCommands::Add {
+                    path,
+                    branch,
+                    from,
+                    task,
+                    by,
+                } => {
+                    let res = add_worktree(
+                        &root,
+                        &path,
+                        branch.as_deref(),
+                        from.as_deref(),
+                        task.as_deref(),
+                        &by,
+                        lock_timeout,
+                    )?;
                     print_json(&res)?;
                 }
                 WorktreeCommands::Remove { path, force } => {
@@ -2585,6 +2688,11 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     "--latest and --new-session require --transport acp",
                 ));
             }
+            let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;
+            let task_state = ro.get_task(&task)?;
+            let task_ws = orbit_core::v4::resolve_workspace(&root, &task_state.workspace);
+            let task_ws_path =
+                fs::canonicalize(&task_ws.path).unwrap_or_else(|_| PathBuf::from(&task_ws.path));
             let bind_cwd = resolve_bind_cwd(&root, &task, cwd.as_deref())?;
             #[cfg(feature = "daemon")]
             let bind_transport_cfg = orbitd::TransportConfig::for_root(Some(&root));
@@ -2712,22 +2820,61 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     new_session,
                     acp_timeout,
                 )?
+            } else if cwd.is_some() {
+                (acp_session, Some(bind_cwd.display().to_string()))
+            } else if task_ws.is_worktree {
+                if let Some(ref dcwd) = detected_terminal_cwd {
+                    let dcanon = fs::canonicalize(dcwd).unwrap_or_else(|_| PathBuf::from(dcwd));
+                    if dcanon != task_ws_path {
+                        eprintln!(
+                            "WARN: detected terminal cwd {} differs from task '{}' workspace {}; binding seat to task Workspace: {}",
+                            dcanon.display(),
+                            task,
+                            task_ws.path,
+                            task_ws.path
+                        );
+                    }
+                }
+                (acp_session, Some(task_ws_path.display().to_string()))
+            } else if let Some(dcwd) = detected_terminal_cwd {
+                (acp_session, Some(dcwd))
+            } else if parsed_transport == TransportKind::Acp {
+                (acp_session, Some(bind_cwd.display().to_string()))
             } else {
-                let stored_cwd = if let Some(ref c) = cwd {
-                    Some(
-                        resolve_bind_cwd(&root, &task, Some(c.as_path()))?
-                            .display()
-                            .to_string(),
-                    )
-                } else if let Some(dcwd) = detected_terminal_cwd {
-                    Some(dcwd)
-                } else if parsed_transport == TransportKind::Acp {
-                    Some(bind_cwd.display().to_string())
-                } else {
-                    None
-                };
-                (acp_session, stored_cwd)
+                (acp_session, None)
             };
+            if let Some(ref eff_cwd) = effective_cwd {
+                let eff_canon = canonical_path_string(Path::new(eff_cwd));
+                let nonterminal_ids: Vec<String> = ro
+                    .list_tasks(false)?
+                    .into_iter()
+                    .map(|t| t.task_id)
+                    .collect();
+                let mut collisions = Vec::new();
+                for seat in list_sessions(&root, None).unwrap_or_default() {
+                    if seat.task_id == task || seat.liveness != LivenessState::Live {
+                        continue;
+                    }
+                    if !nonterminal_ids.iter().any(|id| id == &seat.task_id) {
+                        continue;
+                    }
+                    if let Some(scwd) = seat.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty())
+                        && canonical_path_string(Path::new(scwd)) == eff_canon
+                    {
+                        collisions.push(format!(
+                            "{}/{} ({})",
+                            seat.task_id, seat.role, seat.session_id
+                        ));
+                    }
+                }
+                if !collisions.is_empty() {
+                    eprintln!(
+                        "WARN: cwd {} is shared with live seat(s) on another non-terminal task: {}; use one worktree + branch per task",
+                        eff_canon,
+                        collisions.join(", ")
+                    );
+                }
+            }
             let canonical_harness = if parsed_transport == TransportKind::Acp {
                 harness.map(|raw| {
                     find_acp_harness(&raw, Some(&root))
@@ -2761,6 +2908,22 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 },
                 lock_timeout,
             )?;
+            if matches!(
+                parsed_transport,
+                TransportKind::RexBlock | TransportKind::HerdrPane | TransportKind::TmuxPane
+            ) && record
+                .handle
+                .as_deref()
+                .is_some_and(|h| !h.trim().is_empty() && !h.starts_with("remote:"))
+                && record.liveness == LivenessState::Unverifiable
+                && resolved_pid.is_none()
+            {
+                eprintln!(
+                    "WARN: local {} handle '{}' bound with liveness=unverifiable because multiplexer metadata (pid/cwd) could not be probed (e.g. sandboxed shell); always-on wakes will fail closed until rebound outside the sandbox or with --pid <PID>",
+                    record.transport.as_str(),
+                    record.handle.as_deref().unwrap_or("")
+                );
+            }
             print_json(&record)?;
             Ok(0)
         }
@@ -4977,11 +5140,23 @@ fn acp_cwd_matches(session_cwd: Option<&str>, target: &std::path::Path) -> bool 
     canon == target_canon
 }
 
+fn canonical_path_string(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn resolve_bind_cwd(
     root: &std::path::Path,
     task: &str,
     explicit_cwd: Option<&std::path::Path>,
 ) -> Result<PathBuf, OrbitError> {
+    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
+    let state = ro.get_task(task)?;
+    let task_ws = orbit_core::v4::resolve_workspace(root, &state.workspace);
+    let task_ws_canon =
+        fs::canonicalize(&task_ws.path).unwrap_or_else(|_| PathBuf::from(&task_ws.path));
     if let Some(p) = explicit_cwd {
         let abs = if p.is_absolute() {
             p.to_path_buf()
@@ -4990,7 +5165,31 @@ fn resolve_bind_cwd(
                 .unwrap_or_else(|_| root.to_path_buf())
                 .join(p)
         };
-        return Ok(fs::canonicalize(&abs).unwrap_or(abs));
+        let resolved = fs::canonicalize(&abs).unwrap_or(abs);
+        if task_ws.is_worktree && resolved != task_ws_canon {
+            eprintln!(
+                "WARN: explicit --cwd {} differs from task '{}' workspace {}; binding seat to --cwd",
+                resolved.display(),
+                task,
+                task_ws.path
+            );
+        }
+        return Ok(resolved);
+    }
+    if task_ws.is_worktree {
+        if let Ok(cur) = std::env::current_dir() {
+            let cur_canon = fs::canonicalize(&cur).unwrap_or(cur);
+            if cur_canon != task_ws_canon {
+                eprintln!(
+                    "WARN: current directory {} does not match task '{}' workspace {}; binding seat to task Workspace: {}",
+                    cur_canon.display(),
+                    task,
+                    task_ws.path,
+                    task_ws.path
+                );
+            }
+        }
+        return Ok(task_ws_canon);
     }
     // If invoked from inside a linked Git worktree belonging to `root`, prefer that worktree cwd!
     if let Ok(cur) = std::env::current_dir() {
@@ -5001,11 +5200,7 @@ fn resolve_bind_cwd(
             return Ok(cur_canon);
         }
     }
-    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
-    let state = ro.get_task(task)?;
-    let ws = orbit_core::v4::resolve_workspace(root, &state.workspace);
-    let path = PathBuf::from(ws.path);
-    Ok(fs::canonicalize(&path).unwrap_or(path))
+    Ok(task_ws_canon)
 }
 
 fn resolve_bind_acp_session(

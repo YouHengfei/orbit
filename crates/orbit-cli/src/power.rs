@@ -10,7 +10,8 @@ use orbit_core::root::{ROOT_INDEX, STATE_DIR, safe_relative_path};
 use orbit_core::storage::{JsonlDirStorage, OpenMode, Storage};
 use orbit_core::v4::reader::{check_task, is_valid_task_id, read_global_status, read_task_status};
 use orbit_core::v4::resolve_workspace;
-use orbit_core::v5::schema::{OrbitEvent, V5_EVENTS_FILE, V5_STATE_FILE};
+use orbit_core::v5::schema::{LivenessState, OrbitEvent, V5_EVENTS_FILE, V5_STATE_FILE};
+use orbit_core::v5::sessions::{list_sessions, set_task_workspace};
 use orbit_core::v5::{evaluate_claim_liveness, now_rfc3339};
 use serde::{Deserialize, Serialize};
 
@@ -208,6 +209,17 @@ pub struct WorktreeEntry {
     pub branch: Option<String>,
     pub bare: bool,
     pub detached: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seats: Vec<String>,
+}
+
+fn canonical_path_string(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn list_worktrees(root: &Path) -> Result<Vec<WorktreeEntry>, OrbitError> {
@@ -245,6 +257,8 @@ pub fn list_worktrees(root: &Path) -> Result<Vec<WorktreeEntry>, OrbitError> {
                 branch: None,
                 bare: false,
                 detached: false,
+                tasks: Vec::new(),
+                seats: Vec::new(),
             });
         } else if let Some(entry) = cur.as_mut() {
             if let Some(head) = trimmed.strip_prefix("HEAD ") {
@@ -266,7 +280,69 @@ pub fn list_worktrees(root: &Path) -> Result<Vec<WorktreeEntry>, OrbitError> {
     if let Some(entry) = cur {
         entries.push(entry);
     }
+
+    let tasks = JsonlDirStorage::open(root, OpenMode::ReadOnly)
+        .ok()
+        .and_then(|ro| ro.list_tasks(false).ok())
+        .unwrap_or_default();
+    let sessions = list_sessions(root, None).unwrap_or_default();
+    for entry in &mut entries {
+        let entry_canon = canonical_path_string(Path::new(&entry.path));
+        for task in &tasks {
+            let ws = resolve_workspace(root, &task.workspace);
+            if ws.warning.is_none()
+                && canonical_path_string(Path::new(&ws.path)) == entry_canon
+                && !entry.tasks.iter().any(|t| t == &task.task_id)
+            {
+                entry.tasks.push(task.task_id.clone());
+            }
+        }
+        for seat in &sessions {
+            if let Some(cwd) = seat.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty())
+                && canonical_path_string(Path::new(cwd)) == entry_canon
+            {
+                let label = format!("{}/{} ({})", seat.task_id, seat.role, seat.session_id);
+                if !entry.seats.contains(&label) {
+                    entry.seats.push(label);
+                }
+            }
+        }
+        entry.tasks.sort();
+        entry.seats.sort();
+    }
     Ok(entries)
+}
+
+fn sync_router_files(root: &Path, wt: &Path) -> Result<Vec<String>, OrbitError> {
+    let mut synced = Vec::new();
+    for (rel, require_marker) in [
+        ("AGENTS.md", false),
+        (".claude/rules/orbit.md", false),
+        ("CLAUDE.md", true),
+    ] {
+        let src = root.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = wt.join(rel);
+        if dst.exists() {
+            continue;
+        }
+        if require_marker {
+            let Ok(content) = fs::read_to_string(&src) else {
+                continue;
+            };
+            if !content.contains("orbit:router:start") {
+                continue;
+            }
+        }
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&src, &dst)?;
+        synced.push(rel.to_string());
+    }
+    Ok(synced)
 }
 
 pub fn add_worktree(
@@ -274,7 +350,18 @@ pub fn add_worktree(
     path: &Path,
     branch: Option<&str>,
     from_ref: Option<&str>,
+    task_id: Option<&str>,
+    actor: &str,
+    lock_timeout: f64,
 ) -> Result<serde_json::Value, OrbitError> {
+    if let Some(tid) = task_id {
+        let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
+        ro.get_task(tid).map_err(|e| {
+            OrbitError::invalid(format!(
+                "task '{tid}' must exist before adding a worktree: {e}"
+            ))
+        })?;
+    }
     let target = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -298,12 +385,57 @@ pub fn add_worktree(
         ));
     }
     let canonical_wt = fs::canonicalize(&target).unwrap_or(target);
-    Ok(serde_json::json!({
+    let canonical_wt_str = canonical_wt.to_string_lossy().into_owned();
+    let synced = sync_router_files(root, &canonical_wt)?;
+    let mut payload = serde_json::json!({
         "action": "add",
-        "path": canonical_wt.to_string_lossy(),
+        "path": canonical_wt_str,
         "branch": branch,
         "canonical_root": root.to_string_lossy(),
-    }))
+        "synced_router_files": synced,
+    });
+    if let Some(tid) = task_id {
+        set_task_workspace(
+            root,
+            tid,
+            actor,
+            Some(&canonical_wt_str),
+            None,
+            lock_timeout,
+        )?;
+        payload["task_id"] = serde_json::json!(tid);
+    }
+    Ok(payload)
+}
+
+fn cleanup_synced_router_files(root: &Path, wt: &Path) {
+    for rel in ["AGENTS.md", ".claude/rules/orbit.md", "CLAUDE.md"] {
+        let src = root.join(rel);
+        let dst = wt.join(rel);
+        if !src.is_file() || !dst.is_file() {
+            continue;
+        }
+        let tracked = Command::new("git")
+            .arg("-C")
+            .arg(wt)
+            .args(["ls-files", "--error-unmatch", "--", rel])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if tracked {
+            continue;
+        }
+        let same = match (fs::read(&src), fs::read(&dst)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if same {
+            let _ = fs::remove_file(&dst);
+        }
+    }
+    for dir in [".claude/rules", ".claude"] {
+        let _ = fs::remove_dir(wt.join(dir));
+    }
 }
 
 pub fn remove_worktree(
@@ -317,6 +449,83 @@ pub fn remove_worktree(
         root.join(path)
     };
     let resolved_path = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+    if !force {
+        let resolved_str = resolved_path.to_string_lossy().into_owned();
+        let mut blocker_tasks = Vec::new();
+        let mut blocker_seats = Vec::new();
+        let mut blocker_claims = Vec::new();
+        if let Ok(ro) = JsonlDirStorage::open(root, OpenMode::ReadOnly) {
+            let all_tasks = ro.list_tasks(true).unwrap_or_default();
+            for task in &all_tasks {
+                if task.state.is_terminal() {
+                    continue;
+                }
+                let ws = resolve_workspace(root, &task.workspace);
+                if ws.warning.is_none()
+                    && canonical_path_string(Path::new(&ws.path)) == resolved_str
+                {
+                    blocker_tasks.push(task.task_id.clone());
+                }
+            }
+            for claim in ro.list_claims().unwrap_or_default() {
+                let (_, stale_hints) = evaluate_claim_liveness(&claim);
+                if !stale_hints.is_empty() {
+                    continue;
+                }
+                let task_ws_matches = all_tasks
+                    .iter()
+                    .find(|t| t.task_id == claim.task)
+                    .is_some_and(|t| {
+                        let ws = resolve_workspace(root, &t.workspace);
+                        ws.warning.is_none()
+                            && canonical_path_string(Path::new(&ws.path)) == resolved_str
+                    });
+                let references_path = claim.resources.iter().any(|r| r.contains(&resolved_str))
+                    || claim.job.contains(&resolved_str);
+                if task_ws_matches || references_path {
+                    blocker_claims.push(claim.claim_id.clone());
+                }
+            }
+        }
+        for seat in list_sessions(root, None).unwrap_or_default() {
+            if seat.liveness != LivenessState::Live {
+                continue;
+            }
+            if let Some(cwd) = seat.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty())
+                && canonical_path_string(Path::new(cwd)) == resolved_str
+            {
+                blocker_seats.push(format!("{}/{}", seat.task_id, seat.role));
+            }
+        }
+        blocker_tasks.sort();
+        blocker_tasks.dedup();
+        blocker_seats.sort();
+        blocker_seats.dedup();
+        blocker_claims.sort();
+        blocker_claims.dedup();
+        if !blocker_tasks.is_empty() || !blocker_seats.is_empty() || !blocker_claims.is_empty() {
+            let mut parts = Vec::new();
+            if !blocker_tasks.is_empty() {
+                parts.push(format!(
+                    "non-terminal task(s): {}",
+                    blocker_tasks.join(", ")
+                ));
+            }
+            if !blocker_seats.is_empty() {
+                parts.push(format!("live seat(s): {}", blocker_seats.join(", ")));
+            }
+            if !blocker_claims.is_empty() {
+                parts.push(format!("active claim(s): {}", blocker_claims.join(", ")));
+            }
+            return Err(OrbitError::conflict(format!(
+                "cannot remove worktree {} — still referenced by {}",
+                resolved_path.display(),
+                parts.join("; ")
+            )));
+        }
+        // Only clean identical untracked router copies AFTER all safety guards pass!
+        cleanup_synced_router_files(root, &resolved_path);
+    }
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(root).args(["worktree", "remove"]);
     if force {

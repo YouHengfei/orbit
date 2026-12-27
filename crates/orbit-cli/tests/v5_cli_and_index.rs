@@ -1686,3 +1686,438 @@ fn scenario_13_exec_uses_task_workspace_and_fails_closed_when_missing() {
         "must not execute command or write run log when workspace is missing"
     );
 }
+
+#[test]
+fn scenario_14_worktree_task_binding_router_sync_ownership_and_safe_remove() {
+    let area = &TempArea::new("wt_task_bind");
+    let root = area.root();
+    init_git_repo(root);
+    write_file(root, ".gitignore", "/.orbit/\n/ORBIT.md\n");
+    write_file(root, "README.md", "baseline\n");
+    commit_all(root, "baseline");
+
+    // Untracked Orbit router files in main checkout should sync into linked worktrees.
+    write_file(
+        root,
+        "AGENTS.md",
+        "<!-- orbit:router:start -->\n# Task-local collaboration\n<!-- orbit:router:end -->\n",
+    );
+    write_file(
+        root,
+        ".claude/rules/orbit.md",
+        "<!-- orbit:router:start -->\n# Orbit rules\n<!-- orbit:router:end -->\n",
+    );
+
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "wt_bound_task",
+            "--goal",
+            "Bind worktree to task",
+            "--by",
+            "planner/p1",
+        ],
+    ));
+
+    let wt_dir = area.base().join("wt_bound");
+    let wt_arg = wt_dir.to_string_lossy().into_owned();
+    let added = success_json(&orbit_root(
+        area,
+        &[
+            "worktree",
+            "add",
+            &wt_arg,
+            "--branch",
+            "task/wt_bound_task",
+            "--task",
+            "wt_bound_task",
+            "--by",
+            "planner/p1",
+        ],
+    ));
+    let wt_canon = fs::canonicalize(&wt_dir).expect("canonical wt_dir");
+    assert_eq!(added["task_id"], "wt_bound_task");
+    assert_eq!(
+        added["path"].as_str(),
+        Some(wt_canon.to_string_lossy().as_ref())
+    );
+    // Untracked router files synced cleanly into linked worktree
+    assert!(
+        wt_canon.join("AGENTS.md").is_file(),
+        "untracked AGENTS.md must be synced into new worktree"
+    );
+    assert!(
+        wt_canon.join(".claude/rules/orbit.md").is_file(),
+        "untracked .claude/rules/orbit.md must be synced into new worktree"
+    );
+    let synced = added["synced_router_files"]
+        .as_array()
+        .expect("synced_router_files array");
+    assert!(synced.iter().any(|v| v == "AGENTS.md"));
+    assert!(synced.iter().any(|v| v == ".claude/rules/orbit.md"));
+
+    // Task state.workspace is updated atomically to canonical worktree path
+    let task_status = success_json(&orbit_root(
+        area,
+        &["status", "--task", "wt_bound_task", "--format", "json"],
+    ));
+    assert_eq!(
+        task_status["workspace"].as_str(),
+        Some(wt_canon.to_string_lossy().as_ref())
+    );
+
+    // Bind a live seat in this worktree and verify `worktree list` shows both task & seat ownership
+    let live_pid = std::process::id().to_string();
+    success_json(&orbit_root(
+        area,
+        &[
+            "bind",
+            "--task",
+            "wt_bound_task",
+            "--role",
+            "executor",
+            "--session",
+            "executor/wt1",
+            "--transport",
+            "tmux_pane",
+            "--handle",
+            "%99",
+            "--pid",
+            &live_pid,
+            "--cwd",
+            &wt_canon.to_string_lossy(),
+        ],
+    ));
+    let listed = success_json(&orbit_root(area, &["worktree", "list", "--format", "json"]));
+    let entry = listed
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|e| Path::new(e["path"].as_str().unwrap_or_default()) == wt_canon.as_path())
+        .expect("wt_bound entry");
+    assert!(
+        entry["tasks"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|v| v == "wt_bound_task")),
+        "worktree list must report owning task: {entry}"
+    );
+    assert!(
+        entry["seats"].as_array().is_some_and(|s| s
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("wt_bound_task/executor"))),
+        "worktree list must report bound seat: {entry}"
+    );
+
+    // Safe remove guard 1: refuses removal while active task & live seat reference worktree
+    let blocked_remove = orbit_root(area, &["worktree", "remove", &wt_arg]);
+    assert_exit(&blocked_remove, 3);
+    let err_stderr = String::from_utf8_lossy(&blocked_remove.stderr);
+    assert!(
+        err_stderr.contains("wt_bound_task"),
+        "remove refusal should name active task/seat: {err_stderr}"
+    );
+    assert!(
+        wt_canon.is_dir(),
+        "worktree must not be removed when guarded"
+    );
+    assert!(
+        wt_canon.join("AGENTS.md").is_file() && wt_canon.join(".claude/rules/orbit.md").is_file(),
+        "refused worktree remove must NOT delete synced router files from active worktree"
+    );
+
+    // Acquire an active claim on wt_bound_task, close task & unbind seat, and confirm active claim STILL guards removal
+    let claim = success_json(&orbit_root(
+        area,
+        &[
+            "claim",
+            "--task",
+            "wt_bound_task",
+            "--session",
+            "executor/wt1",
+            "--resource",
+            &format!("worktree:{}", wt_canon.display()),
+            "--pid",
+            &live_pid,
+            "--ttl",
+            "3600",
+        ],
+    ));
+    let claim_id = claim["claim_id"].as_str().expect("claim_id").to_string();
+    success_json(&orbit_root(
+        area,
+        &[
+            "unbind",
+            "--task",
+            "wt_bound_task",
+            "--role",
+            "executor",
+            "--session",
+            "executor/wt1",
+        ],
+    ));
+    success_json(&orbit_root(
+        area,
+        &[
+            "set-state",
+            "--task",
+            "wt_bound_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "done",
+            "--msg",
+            "finished",
+        ],
+    ));
+    let blocked_by_claim = orbit_root(area, &["worktree", "remove", &wt_arg]);
+    assert_exit(&blocked_by_claim, 3);
+    assert!(
+        wt_canon.is_dir(),
+        "active claim must still block worktree remove"
+    );
+
+    // Release claim -> clean remove succeeds!
+    success_json(&orbit_root(
+        area,
+        &[
+            "release",
+            "--task",
+            "wt_bound_task",
+            "--session",
+            "executor/wt1",
+            "--claim",
+            &claim_id,
+        ],
+    ));
+    let removed = success_json(&orbit_root(area, &["worktree", "remove", &wt_arg]));
+    assert_eq!(removed["action"], "remove");
+    assert!(!wt_canon.exists());
+}
+
+#[test]
+fn scenario_15_init_task_worktree_write_scope_and_collision_warnings() {
+    let area = &TempArea::new("init_wt_scope");
+    let root = area.root();
+    init_git_repo(root);
+    write_file(root, ".gitignore", "/.orbit/\n/ORBIT.md\n");
+    write_file(root, "README.md", "baseline\n");
+    commit_all(root, "baseline");
+    write_file(
+        root,
+        "AGENTS.md",
+        "<!-- orbit:router:start -->\n# Router\n<!-- orbit:router:end -->\n",
+    );
+
+    // 1. First task in default checkout with write_scope
+    let t1 = success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "task_alpha",
+            "--goal",
+            "Alpha work",
+            "--by",
+            "planner/p1",
+            "--write-scope",
+            "crates/orbitd/**",
+        ],
+    ));
+    assert_eq!(t1["write_scope"], "crates/orbitd/**");
+
+    // 2. Second task sharing same default checkout AND overlapping write_scope -> emits warnings on stderr
+    let t2_out = orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "task_beta",
+            "--goal",
+            "Beta work",
+            "--by",
+            "planner/p1",
+            "--write-scope",
+            "crates/orbitd/src/lanes.rs",
+        ],
+    );
+    assert_exit(&t2_out, 0);
+    let t2_stderr = String::from_utf8_lossy(&t2_out.stderr);
+    assert!(
+        t2_stderr.contains("task_alpha") && t2_stderr.contains("--worktree"),
+        "expected occupied-checkout warning mentioning task_alpha and --worktree: {t2_stderr}"
+    );
+    assert!(
+        t2_stderr.contains("write_scope") && t2_stderr.contains("task_alpha"),
+        "expected overlapping write_scope warning: {t2_stderr}"
+    );
+
+    // 3. Third task created with `--worktree` + disjoint `--write-scope` -> creates worktree, sets workspace, zero collision warnings
+    let wt_gamma = area.base().join("wt_gamma");
+    let wt_gamma_arg = wt_gamma.to_string_lossy().into_owned();
+    let t3_out = orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "task_gamma",
+            "--goal",
+            "Gamma isolated work",
+            "--by",
+            "planner/p1",
+            "--worktree",
+            &wt_gamma_arg,
+            "--write-scope",
+            "crates/orbit-tui/**",
+        ],
+    );
+    assert_exit(&t3_out, 0);
+    let t3_json = stdout_json(&t3_out);
+    let wt_gamma_canon = fs::canonicalize(&wt_gamma).expect("canonical wt_gamma");
+    assert_eq!(
+        t3_json["workspace"].as_str(),
+        Some(wt_gamma_canon.to_string_lossy().as_ref())
+    );
+    assert_eq!(t3_json["write_scope"], "crates/orbit-tui/**");
+    assert!(wt_gamma_canon.join("AGENTS.md").is_file());
+    let t3_stderr = String::from_utf8_lossy(&t3_out.stderr);
+    assert!(
+        !t3_stderr.contains("WARN:"),
+        "isolated worktree with disjoint write_scope must emit no collision warning: {t3_stderr}"
+    );
+}
+
+#[test]
+fn scenario_16_bind_honors_task_workspace_warns_shared_cwd_and_unverifiable_probe() {
+    let area = &TempArea::new("bind_ws_enforce");
+    let root = area.root();
+    init_git_repo(root);
+    write_file(root, ".gitignore", "/.orbit/\n/ORBIT.md\n");
+    write_file(root, "README.md", "baseline\n");
+    commit_all(root, "baseline");
+
+    let wt_dir = area.base().join("wt_task_a");
+    let wt_arg = wt_dir.to_string_lossy().into_owned();
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "task_a",
+            "--goal",
+            "Task A in worktree",
+            "--by",
+            "planner/p1",
+            "--worktree",
+            &wt_arg,
+        ],
+    ));
+    let wt_canon = fs::canonicalize(&wt_dir).expect("canonical wt_dir");
+
+    // 1. Running `orbit bind` from MAIN checkout (root) for task_a (whose state.workspace is wt_task_a)
+    //    MUST bind seat cwd to wt_task_a AND warn about mismatch with current dir!
+    let live_pid = std::process::id().to_string();
+    let bind_a = orbit(
+        area,
+        Some(root),
+        Some(root),
+        &[
+            "bind",
+            "--task",
+            "task_a",
+            "--role",
+            "executor",
+            "--session",
+            "executor/a",
+            "--transport",
+            "tmux_pane",
+            "--handle",
+            "%50",
+            "--pid",
+            &live_pid,
+        ],
+    );
+    assert_exit(&bind_a, 0);
+    let bind_a_json = stdout_json(&bind_a);
+    assert_eq!(
+        bind_a_json["cwd"].as_str(),
+        Some(wt_canon.to_string_lossy().as_ref()),
+        "bind must honor explicit task state.workspace even when invoked from main checkout: {bind_a_json}"
+    );
+    let bind_a_stderr = String::from_utf8_lossy(&bind_a.stderr);
+    assert!(
+        bind_a_stderr.contains("WARN:") && bind_a_stderr.contains("workspace"),
+        "bind from mismatched directory must warn: {bind_a_stderr}"
+    );
+
+    // 2. Second active task binding a live seat onto the SAME cwd -> warns about shared cwd across active tasks
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "task_b",
+            "--goal",
+            "Task B colliding cwd",
+            "--by",
+            "planner/p1",
+        ],
+    ));
+    let bind_b = orbit(
+        area,
+        Some(root),
+        Some(root),
+        &[
+            "bind",
+            "--task",
+            "task_b",
+            "--role",
+            "executor",
+            "--session",
+            "executor/b",
+            "--transport",
+            "tmux_pane",
+            "--handle",
+            "%51",
+            "--pid",
+            &live_pid,
+            "--cwd",
+            &wt_canon.to_string_lossy(),
+        ],
+    );
+    assert_exit(&bind_b, 0);
+    let bind_b_stderr = String::from_utf8_lossy(&bind_b.stderr);
+    assert!(
+        bind_b_stderr.contains("WARN:") && bind_b_stderr.contains("task_a"),
+        "bind onto cwd already held by live seat on task_a must warn: {bind_b_stderr}"
+    );
+
+    // 3. Local multiplexer bind whose metadata probe fails (no PID -> liveness=unverifiable) -> loud warning!
+    let bind_unverifiable = orbit(
+        area,
+        Some(root),
+        Some(root),
+        &[
+            "bind",
+            "--task",
+            "task_b",
+            "--role",
+            "planner",
+            "--session",
+            "planner/b-sandbox",
+            "--transport",
+            "rex_block",
+            "--handle",
+            "rex://block:00000000-0000-0000-0000-000000000000",
+        ],
+    );
+    assert_exit(&bind_unverifiable, 0);
+    let bind_u_json = stdout_json(&bind_unverifiable);
+    assert_eq!(bind_u_json["liveness"], "unverifiable");
+    let bind_u_stderr = String::from_utf8_lossy(&bind_unverifiable.stderr);
+    assert!(
+        bind_u_stderr.contains("WARN:") && bind_u_stderr.contains("unverifiable"),
+        "sandboxed/unprobed local multiplexer bind must loudly warn about unverifiable liveness: {bind_u_stderr}"
+    );
+}
