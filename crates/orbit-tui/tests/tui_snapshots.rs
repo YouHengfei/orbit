@@ -277,13 +277,13 @@ fn scenario_01_responsive_breakpoints_and_ascii_fallback() {
 
     let non_ascii = fx.app(Some("needs_ok"), false, false, 100, 30);
     let non_ascii_screen = render_screen(&non_ascii, 100, 30);
-    let banned = ['▸', '●', '○', '…', '━'];
-    for glyph in banned {
+    for glyph in ['▸', '▾', '●', '…', '━'] {
         assert!(
             non_ascii_screen.contains(glyph),
             "non-ASCII snapshot should contain {glyph}"
         );
     }
+    let banned = ['▸', '▾', '●', '○', '…', '━'];
     let ascii = fx.app(Some("needs_ok"), false, true, 100, 30);
     let ascii_screen = render_screen(&ascii, 100, 30);
     for glyph in banned {

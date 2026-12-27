@@ -286,23 +286,136 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
     let sym = SymbolSet::for_ascii(state.ascii);
     let two_rows = area.height >= 2;
 
-    // Row 0: clean bracketless task tabs on left + `Board   Files   Diff` on right
-    let mut left_spans = vec![Span::styled(" ", theme.bar_style())];
-    if state.open_tabs.is_empty() {
-        left_spans.push(Span::styled(
-            "Orbit",
-            Style::default()
-                .fg(theme.accent)
-                .bg(theme.bar_bg)
-                .add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        for (i, tid) in state.open_tabs.iter().enumerate() {
-            if i > 0 {
-                left_spans.push(Span::styled("   ", theme.bar_style()));
+    // Paint clean top-bar background across the full row 0 before rendering disjoint left/right zones.
+    frame.render_widget(
+        Block::default().style(theme.bar_style()),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+
+    // Left zone: ONLY the currently focused task as a high-contrast accent pill + live state & index.
+    let left_area = Rect::new(ui.top_bar_left.x, area.y, ui.top_bar_left.width, 1);
+    if left_area.width > 0 {
+        let avail_w = left_area.width as usize;
+        let focused_tid = state
+            .selected_task
+            .as_deref()
+            .or_else(|| state.open_tabs.first().map(String::as_str));
+        let mut left_spans = vec![Span::styled(" ", theme.bar_style())];
+        let mut used = 1usize;
+
+        if let Some(tid) = focused_tid {
+            let t = state.status.tasks.iter().find(|t| t.task == tid);
+            let raw_state = t.map(|t| t.state.as_str()).unwrap_or("ready");
+            let closed = matches!(
+                raw_state.trim().to_ascii_lowercase().as_str(),
+                "done" | "cancelled" | "archived"
+            );
+            let task_live = state.task_live.get(tid);
+            let is_waiting = !closed
+                && (task_live.is_some_and(|s| s.is_waiting_user())
+                    || state.live_runtime.is_any_role_waiting_user());
+            let is_working = !closed
+                && !is_waiting
+                && (task_live.is_some_and(|s| s.is_working())
+                    || state.live_runtime.is_any_role_working());
+            let display_state = if is_waiting {
+                "review"
+            } else if is_working {
+                "working"
+            } else {
+                raw_state
+            };
+            let icon = if is_working {
+                sym.working_spinner(state.anim_frame)
+            } else {
+                sym.state_icon(display_state)
+            };
+            let state_color = if closed {
+                theme.muted
+            } else if is_waiting {
+                theme.warning
+            } else if is_working {
+                theme.accent
+            } else {
+                theme.state_color(raw_state)
+            };
+
+            let counter = if state.open_tabs.len() > 1 {
+                let idx = state
+                    .open_tabs
+                    .iter()
+                    .position(|id| id == tid)
+                    .map(|i| i + 1)
+                    .unwrap_or(1);
+                let sep = if state.ascii { " | " } else { " · " };
+                format!("{sep}{idx}/{}", state.open_tabs.len())
+            } else {
+                String::new()
+            };
+            let state_badge = format!("  {display_state}");
+            let state_w = UnicodeWidthStr::width(state_badge.as_str());
+            let counter_w = UnicodeWidthStr::width(counter.as_str());
+            let icon_w = UnicodeWidthStr::width(icon);
+            // Pill format: " {icon} {name} " => chrome width = icon_w + 3
+            let pill_chrome = icon_w + 3;
+            let remaining = avail_w.saturating_sub(used);
+
+            // Decide how much suffix fits while keeping at least 6 cols for the task name.
+            let min_pill_w = pill_chrome + 6;
+            let show_state = remaining >= min_pill_w + state_w;
+            let show_counter = !counter.is_empty()
+                && remaining >= min_pill_w + (if show_state { state_w } else { 0 }) + counter_w;
+            let suffix_w =
+                (if show_state { state_w } else { 0 }) + (if show_counter { counter_w } else { 0 });
+            let name_budget = remaining.saturating_sub(pill_chrome + suffix_w).max(1);
+            let name = truncate_display(tid, name_budget, state.ascii);
+            let pill_text = format!(" {icon} {name} ");
+            let pill_w = UnicodeWidthStr::width(pill_text.as_str());
+            if used + pill_w <= avail_w {
+                left_spans.push(Span::styled(pill_text, theme.accent_pill_style()));
+                used += pill_w;
             }
-            let active = state.selected_task.as_deref() == Some(tid.as_str());
-            let dot = if active { sym.dot_on } else { sym.dot_off };
+            if show_state && used + state_w <= avail_w {
+                let mut st = Style::default().fg(state_color).bg(theme.bar_bg);
+                if is_working || is_waiting {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+                left_spans.push(Span::styled(state_badge, st));
+                used += state_w;
+            }
+            if show_counter && used + counter_w <= avail_w {
+                left_spans.push(Span::styled(
+                    counter,
+                    Style::default().fg(theme.muted).bg(theme.bar_bg),
+                ));
+            }
+        } else {
+            left_spans.push(Span::styled(" Orbit ", theme.accent_pill_style()));
+        }
+
+        frame.render_widget(
+            Paragraph::new(Line::from(left_spans)).style(theme.bar_style()),
+            left_area,
+        );
+    }
+
+    // Right zone: `Board   Live   Files   Diff` rendered inside strictly disjoint `top_bar_right`.
+    let right_area = Rect::new(ui.top_bar_right.x, area.y, ui.top_bar_right.width, 1);
+    if right_area.width > 0 {
+        let live_has_running = state.live.has_running_role();
+        let modes = [
+            (ViewMode::Board, state.lang.tab_board()),
+            (ViewMode::Live, state.lang.tab_live()),
+            (ViewMode::Files, state.lang.tab_files()),
+            (ViewMode::Diff, state.lang.tab_diff()),
+        ];
+        let gap_str = " ".repeat(ui.top_bar_mode_gap as usize);
+        let mut right_spans = Vec::new();
+        for (idx, (mode, label)) in modes.iter().enumerate() {
+            if idx > 0 {
+                right_spans.push(Span::styled(gap_str.clone(), theme.bar_style()));
+            }
+            let active = state.active_mode == *mode;
             let style = if active {
                 let mut st = Style::default()
                     .fg(theme.accent)
@@ -315,66 +428,26 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
             } else {
                 Style::default().fg(theme.muted).bg(theme.bar_bg)
             };
-            left_spans.push(Span::styled(format!("{dot} {tid}"), style));
-        }
-    }
-
-    let live_has_running = state.live.has_running_role();
-    let modes = [
-        (ViewMode::Board, state.lang.tab_board()),
-        (ViewMode::Live, state.lang.tab_live()),
-        (ViewMode::Files, state.lang.tab_files()),
-        (ViewMode::Diff, state.lang.tab_diff()),
-    ];
-    let mut right_spans = Vec::new();
-    for (idx, (mode, label)) in modes.iter().enumerate() {
-        if idx > 0 {
-            right_spans.push(Span::styled("   ", theme.bar_style()));
-        }
-        let active = state.active_mode == *mode;
-        let style = if active {
-            let mut st = Style::default()
-                .fg(theme.accent)
-                .bg(theme.bar_bg)
-                .add_modifier(Modifier::BOLD);
-            if !two_rows {
-                st = st.add_modifier(Modifier::UNDERLINED);
+            right_spans.push(Span::styled(*label, style));
+            if *mode == ViewMode::Live && live_has_running {
+                right_spans.push(Span::styled(
+                    format!(" {}", sym.dot_on),
+                    Style::default()
+                        .fg(theme.accent)
+                        .bg(theme.bar_bg)
+                        .add_modifier(Modifier::BOLD),
+                ));
             }
-            st
-        } else {
-            Style::default().fg(theme.muted).bg(theme.bar_bg)
-        };
-        right_spans.push(Span::styled(*label, style));
-        if *mode == ViewMode::Live && live_has_running {
-            right_spans.push(Span::styled(
-                format!(" {}", sym.dot_on),
-                Style::default()
-                    .fg(theme.accent)
-                    .bg(theme.bar_bg)
-                    .add_modifier(Modifier::BOLD),
-            ));
         }
+        right_spans.push(Span::styled(" ", theme.bar_style()));
+
+        frame.render_widget(
+            Paragraph::new(Line::from(right_spans)).style(theme.bar_style()),
+            right_area,
+        );
     }
-    right_spans.push(Span::styled(" ", theme.bar_style()));
 
-    let left_w: usize = left_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let right_w: usize = right_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let pad = (area.width as usize).saturating_sub(left_w + right_w);
-    left_spans.push(Span::styled(" ".repeat(pad), theme.bar_style()));
-    left_spans.extend(right_spans);
-
-    frame.render_widget(
-        Paragraph::new(Line::from(left_spans)).style(theme.bar_style()),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-
-    // Row 1 (when height >= 16): crisp accent `━` underline under active task tab & active mode tab
+    // Row 1 (when height >= 16): crisp accent `━` underline under active mode tab
     // (with a subtle `─` hairline baseline on flat-background themes like Terminal).
     if two_rows {
         let baseline = if theme.bar_bg == theme.bg {
@@ -386,19 +459,6 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
             (" ", Style::default().bg(theme.bar_bg))
         };
         let mut under = vec![baseline; area.width as usize];
-        // Active task underline
-        for (rect, tid) in &ui.task_tabs {
-            if state.selected_task.as_deref() == Some(tid.as_str()) {
-                let start = rect.x.saturating_sub(area.x) as usize;
-                let end = (start + rect.width as usize).min(area.width as usize);
-                for cell in &mut under[start..end] {
-                    *cell = (
-                        sym.tab_underline,
-                        Style::default().fg(theme.accent).bg(theme.bar_bg),
-                    );
-                }
-            }
-        }
         // Active mode underline
         for (rect, mode) in &ui.mode_pills {
             if *mode == state.active_mode {

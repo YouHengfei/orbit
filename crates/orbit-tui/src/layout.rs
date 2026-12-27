@@ -156,6 +156,9 @@ pub struct UiLayout {
     pub area: Rect,
     pub bordered: bool,
     pub top_bar: Rect,
+    pub top_bar_left: Rect,
+    pub top_bar_right: Rect,
+    pub top_bar_mode_gap: u16,
     pub task_tabs: Vec<(Rect, String)>,
     pub mode_pills: Vec<(Rect, ViewMode)>,
     pub rail_area: Option<Rect>,
@@ -234,21 +237,8 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
     ui.top_bar = vertical[0];
     ui.status_bar = vertical[2];
 
-    // Top bar task tabs (left, bracketless clean labels, clickable across top_h rows)
-    let mut x = ui.top_bar.x.saturating_add(1);
-    for tid in &state.open_tabs {
-        let active = state.selected_task.as_deref() == Some(tid.as_str());
-        let dot = if active { sym.dot_on } else { sym.dot_off };
-        let label = format!("{dot} {tid}");
-        let w = UnicodeWidthStr::width(label.as_str()) as u16;
-        if x.saturating_add(w) <= ui.top_bar.right() {
-            ui.task_tabs
-                .push((Rect::new(x, ui.top_bar.y, w, top_h), tid.clone()));
-        }
-        x = x.saturating_add(w).saturating_add(3);
-    }
-
-    // Top bar view mode tabs (right, bracketless: `Board   Live   Files   Diff`)
+    // Reserve top-bar view mode tabs on the right FIRST (`Board   Live   Files   Diff`)
+    // so they never clip or collide with the focused task chip on the left.
     let live_base = state.lang.tab_live();
     let live_label = if state.live.has_running_role() {
         format!("{live_base} {}", sym.dot_on)
@@ -261,14 +251,25 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
         (ViewMode::Files, state.lang.tab_files()),
         (ViewMode::Diff, state.lang.tab_diff()),
     ];
-    let gap: u16 = 3;
+    let gap: u16 = if ui.top_bar.width < 88 {
+        1
+    } else if ui.top_bar.width < 105 {
+        2
+    } else {
+        3
+    };
+    ui.top_bar_mode_gap = gap;
     let total_modes_w: u16 = modes
         .iter()
         .map(|(_, l)| UnicodeWidthStr::width(*l) as u16)
         .sum::<u16>()
         .saturating_add(gap * (modes.len() as u16 - 1))
         .saturating_add(1);
-    let mut px = ui.top_bar.right().saturating_sub(total_modes_w);
+    let right_w = total_modes_w.min(ui.top_bar.width);
+    let right_x = ui.top_bar.right().saturating_sub(right_w);
+    ui.top_bar_right = Rect::new(right_x, ui.top_bar.y, right_w, top_h);
+
+    let mut px = right_x;
     for (mode, label) in modes {
         let w = UnicodeWidthStr::width(label) as u16;
         if px < ui.top_bar.right() {
@@ -278,6 +279,40 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
             ));
         }
         px = px.saturating_add(w).saturating_add(gap);
+    }
+
+    // Disjoint left zone strictly ends at least 2 columns left of `top_bar_right`,
+    // displaying ONLY the currently focused task pill (zero overlap at any width).
+    let left_w = right_x
+        .saturating_sub(ui.top_bar.x)
+        .saturating_sub(if right_w > 0 { 2 } else { 0 });
+    ui.top_bar_left = Rect::new(ui.top_bar.x, ui.top_bar.y, left_w, top_h);
+
+    let focused_tid = state
+        .selected_task
+        .as_deref()
+        .or_else(|| state.open_tabs.first().map(String::as_str));
+    if let Some(tid) = focused_tid
+        && left_w >= 4
+    {
+        let start_x = ui.top_bar_left.x.saturating_add(1);
+        let avail_w = ui.top_bar_left.right().saturating_sub(start_x);
+        // Clickable target spans the focused task chip (pill + optional state/counter),
+        // strictly bounded inside `top_bar_left`.
+        let pill_w = (UnicodeWidthStr::width(tid) as u16)
+            .saturating_add(4)
+            .min(avail_w);
+        if pill_w > 0 {
+            ui.task_tabs.push((
+                Rect::new(
+                    start_x,
+                    ui.top_bar.y,
+                    avail_w.min(pill_w.saturating_add(18)),
+                    top_h,
+                ),
+                tid.to_string(),
+            ));
+        }
     }
 
     // Single-sidebar architecture: Orbit Tasks Rail is shown ONLY in Board mode.

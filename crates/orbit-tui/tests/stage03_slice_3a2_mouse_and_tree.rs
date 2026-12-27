@@ -182,13 +182,21 @@ fn top_bar_task_and_mode_clicks_plus_rail_and_doc_tab_clicks() {
 
     let mut state = fx.app("alpha_task", 140, 40);
     let ui = ui_for(&state);
-    assert!(ui.task_tabs.len() >= 2, "task tabs: {:?}", ui.task_tabs);
-    let beta_tab = ui
-        .task_tabs
-        .iter()
-        .find(|(_, tid)| tid == "beta_task")
-        .expect("beta tab");
-    assert!(click(&mut state, beta_tab.0.x + 1, beta_tab.0.y).is_empty());
+    assert_eq!(
+        ui.task_tabs.len(),
+        1,
+        "top bar displays only the focused task chip: {:?}",
+        ui.task_tabs
+    );
+    let focused_chip = &ui.task_tabs[0];
+    assert_eq!(focused_chip.1, "alpha_task");
+    assert!(
+        focused_chip.0.right() <= ui.top_bar_left.right()
+            && ui.top_bar_left.right() + 2 <= ui.top_bar_right.x,
+        "focused task chip must stay strictly disjoint from mode pills"
+    );
+    // Clicking the focused task chip cycles to the next open task (`beta_task`).
+    assert!(click(&mut state, focused_chip.0.x + 1, focused_chip.0.y).is_empty());
     assert_eq!(state.selected_task.as_deref(), Some("beta_task"));
 
     // Mode pills switch views and focus Main.

@@ -142,7 +142,7 @@ fn theme_dark_light_terminal_cycle_and_focus_colors() {
     assert_eq!(state.theme.kind, ThemeKind::Terminal);
     let term_buf = render_buffer(&state, 120, 32);
     assert_eq!(term_buf[(60, 0)].bg, Theme::terminal().bar_bg);
-    assert_eq!(term_buf[(1, 1)].fg, Theme::terminal().accent);
+    assert_eq!(term_buf[(1, 0)].bg, Theme::terminal().accent);
     assert_eq!(term_buf[(34, 2)].symbol(), "│");
     assert_eq!(term_buf[(35, 2)].symbol(), "▎");
     assert_eq!(term_buf[(35, 2)].fg, Theme::terminal().accent);

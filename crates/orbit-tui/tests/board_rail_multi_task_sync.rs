@@ -1204,3 +1204,97 @@ fn scene11_bypass_sandbox_authorization_syncs_review_and_unverif_rex_seat_tracks
         }
     }
 }
+
+#[test]
+fn scene12_top_bar_focused_task_pill_never_overlaps_and_rail_aligns_parallel_tasks() {
+    let repo = TempRepo::new("scene12");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    for tid in [
+        "orbit_bug_fix",
+        "orbit_ci_workflow_asset",
+        "orbit_opt",
+        "orbit_transport_opt",
+    ] {
+        let mut req = CreateTaskRequest::simple(tid, format!("Goal for {tid}"), "planner/p1");
+        req.workspace = repo.dir.display().to_string();
+        rw.create_task(req).unwrap();
+    }
+    drop(rw);
+
+    let status = load_status_auto(&repo.dir).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("orbit_transport_opt".into()),
+        false,
+        false,
+        (74, 30),
+    );
+    // Collapse all tasks to verify sibling spacing and right-aligned status column.
+    app.expanded_tasks.clear();
+
+    // 1. Left Rail inserts 1-row Spacer between every sibling task even when collapsed.
+    let rows = app.build_rail_rows();
+    let active_task_indices: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            matches!(r, orbit_tui::app::RailRow::Task { closed: false, .. }).then_some(i)
+        })
+        .collect();
+    assert_eq!(active_task_indices.len(), 4);
+    for pair in active_task_indices.windows(2) {
+        assert_eq!(
+            pair[1] - pair[0],
+            2,
+            "collapsed parallel tasks should have a 1-row spacer between them: {rows:?}"
+        );
+        assert!(matches!(rows[pair[0] + 1], orbit_tui::app::RailRow::Spacer));
+    }
+
+    // 2. Top Bar displays ONLY the focused task (`orbit_transport_opt`), NEVER overlaps mode tabs
+    //    at narrow 74-col width, and keeps Board/Live/Files/Diff fully intact.
+    for width in [60u16, 74, 96, 130] {
+        let area = ratatui::layout::Rect::new(0, 0, width, 30);
+        let ui = orbit_tui::layout::compute_layout(&app, area);
+        assert_eq!(ui.task_tabs.len(), 1);
+        assert_eq!(ui.task_tabs[0].1, "orbit_transport_opt");
+        let first_mode_x = ui.mode_pills[0].0.x;
+        assert!(
+            ui.task_tabs[0].0.right() + 2 <= first_mode_x,
+            "width={width}: task chip ({:?}) must stay >=2 cols left of mode tabs ({first_mode_x})",
+            ui.task_tabs[0].0
+        );
+
+        let screen = render_text(&app, width, 30);
+        let row0 = screen.lines().next().expect("top bar row 0");
+        assert!(
+            row0.contains("Board")
+                && row0.contains("Live")
+                && row0.contains("Files")
+                && row0.contains("Diff"),
+            "width={width}: all 4 mode tabs must stay visible in top bar, got: {row0:?}"
+        );
+        assert!(
+            !row0.contains("orbit_bug_fix") && !row0.contains("orbit_ci_workflow_asset"),
+            "width={width}: non-focused sibling tasks must not clutter top bar, got: {row0:?}"
+        );
+    }
+
+    // 3. Left Rail task row renders bold task names and flush right-aligned state against divider.
+    app.reduce(AppEvent::Resize(120, 30));
+    let screen_wide = render_text(&app, 120, 30);
+    let bugfix_row = screen_wide
+        .lines()
+        .skip(3)
+        .find(|l| l.contains("orbit_bug_fix"))
+        .expect("orbit_bug_fix rail row");
+    assert!(
+        bugfix_row.contains(" ready│"),
+        "task state must be right-aligned flush against left rail divider, got: {bugfix_row:?}"
+    );
+    assert!(
+        !bugfix_row.contains("· ready"),
+        "inline `· state` separator should be replaced by clean right-aligned column, got: {bugfix_row:?}"
+    );
+}

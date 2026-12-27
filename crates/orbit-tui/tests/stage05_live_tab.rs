@@ -1752,9 +1752,14 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
         "Planner must flip to Working while unfocused when task is Running with Next=Planner"
     );
     let unfocused_screen = render_text(&app, 120, 36);
+    let sync_rail_row = unfocused_screen
+        .lines()
+        .skip(3)
+        .find(|l| l.contains("sync_task"))
+        .expect("sync_task rail row");
     assert!(
-        unfocused_screen.contains("sync_task · working"),
-        "Rail must update task state to live working while unfocused:\n{unfocused_screen}"
+        sync_rail_row.contains(" working│"),
+        "Rail must update task state to live right-aligned working while unfocused:\n{unfocused_screen}"
     );
     assert!(
         unfocused_screen.contains("planner") && unfocused_screen.contains("working"),

@@ -112,36 +112,38 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let fold_prefix = format!(" {fold_ic} ");
                     let state_prefix = format!("{icon} ");
-                    let sep = if state.ascii {
-                        if content_w < 22 { " " } else { " | " }
-                    } else if content_w < 22 {
-                        " "
-                    } else {
-                        " · "
-                    };
-                    let state_suffix = format!("{sep}{display_state}");
+                    let right_state = format!(" {display_state}");
                     let lead_w = UnicodeWidthStr::width(fold_prefix.as_str())
                         + UnicodeWidthStr::width(state_prefix.as_str());
-                    let suffix_w = UnicodeWidthStr::width(state_suffix.as_str());
-                    let name_budget = content_w.saturating_sub(lead_w + suffix_w).max(1);
+                    let right_w = UnicodeWidthStr::width(right_state.as_str());
+                    let name_budget = content_w.saturating_sub(lead_w + right_w).max(1);
                     let name = truncate_display(task_id, name_budget, state.ascii);
+                    let name_w = UnicodeWidthStr::width(name.as_str());
+                    let pad = content_w.saturating_sub(lead_w + name_w + right_w);
 
-                    let mut name_st =
-                        Style::default().fg(if *closed { theme.muted } else { theme.fg });
-                    if is_selected_task {
-                        name_st = name_st.add_modifier(Modifier::BOLD);
-                    }
+                    let name_st = if *closed {
+                        Style::default().fg(theme.muted)
+                    } else if is_selected_task {
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
+                    };
                     let mut state_st = Style::default().fg(state_color);
                     if task_working || task_waiting_user {
                         state_st = state_st.add_modifier(Modifier::BOLD);
                     }
-                    ListItem::new(Line::from(vec![
+                    let mut spans = vec![
                         Span::styled(fold_prefix, Style::default().fg(fold_color)),
                         Span::styled(state_prefix, state_st),
                         Span::styled(name, name_st),
-                        Span::styled(sep, Style::default().fg(theme.muted)),
-                        Span::styled(display_state.to_string(), state_st),
-                    ]))
+                    ];
+                    if pad > 0 {
+                        spans.push(Span::raw(" ".repeat(pad)));
+                    }
+                    spans.push(Span::styled(right_state, state_st));
+                    ListItem::new(Line::from(spans))
                 }
                 RailRow::TaskDoc {
                     task_id,
@@ -172,10 +174,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let left = format!("   {ic} stages/");
                     let count_str = format!(" ({count})");
                     ListItem::new(Line::from(vec![
-                        Span::styled(
-                            left,
-                            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-                        ),
+                        Span::styled(left, Style::default().fg(theme.muted)),
                         Span::styled(count_str, Style::default().fg(theme.muted)),
                     ]))
                 }
@@ -201,12 +200,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         state.ascii,
                     );
                     ListItem::new(Line::from(vec![
-                        Span::styled(
-                            left,
-                            Style::default()
-                                .fg(theme.warning)
-                                .add_modifier(Modifier::BOLD),
-                        ),
+                        Span::styled(left, Style::default().fg(theme.muted)),
                         Span::styled(count_str, Style::default().fg(theme.muted)),
                     ]))
                 }

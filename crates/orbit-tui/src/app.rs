@@ -986,9 +986,9 @@ impl AppState {
                 });
                 if self.expanded_tasks.contains(&t.task) {
                     self.push_task_doc_rows(&mut rows, t);
-                    if idx + 1 < attention.len() {
-                        rows.push(RailRow::Spacer);
-                    }
+                }
+                if idx + 1 < attention.len() {
+                    rows.push(RailRow::Spacer);
                 }
             }
             rows.push(RailRow::Spacer);
@@ -1003,9 +1003,9 @@ impl AppState {
             });
             if self.expanded_tasks.contains(&t.task) {
                 self.push_task_doc_rows(&mut rows, t);
-                if idx + 1 < active.len() {
-                    rows.push(RailRow::Spacer);
-                }
+            }
+            if idx + 1 < active.len() {
+                rows.push(RailRow::Spacer);
             }
         }
 
@@ -2399,11 +2399,23 @@ impl AppState {
             self.apply_scrollbar_at(pane, row, ui);
             return Vec::new();
         }
-        // Top bar task tabs and view mode pills.
+        // Top bar focused task chip (clicks cycle to the next open task when >1 exists)
+        // and view mode pills.
         for (rect, task_id) in &ui.task_tabs {
             if rect_contains(*rect, col, row) {
-                let tid = task_id.clone();
-                self.select_task(tid);
+                if self.selected_task.as_deref() == Some(task_id.as_str())
+                    && self.open_tabs.len() > 1
+                {
+                    let cur = self
+                        .open_tabs
+                        .iter()
+                        .position(|t| t == task_id)
+                        .unwrap_or(0);
+                    let next_id = self.open_tabs[(cur + 1) % self.open_tabs.len()].clone();
+                    self.select_task(next_id);
+                } else {
+                    self.select_task(task_id.clone());
+                }
                 return Vec::new();
             }
         }
