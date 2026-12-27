@@ -2007,6 +2007,11 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), OrbitError> {
 }
 
 fn copy_binary_atomic(src: &Path, dest: &Path) -> Result<(), OrbitError> {
+    if let (Ok(src_canon), Ok(dest_canon)) = (fs::canonicalize(src), fs::canonicalize(dest))
+        && src_canon == dest_canon
+    {
+        return Ok(());
+    }
     let bytes = fs::read(src)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;

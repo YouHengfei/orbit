@@ -453,6 +453,127 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(purged.returncode, 0, purged.stderr)
             self.assertFalse(cfg.exists())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX update.sh refresh & up-to-date E2E")
+    def test_update_sh_refreshes_skills_via_new_binary_and_short_circuits_when_up_to_date(self):
+        hlp = subprocess.run(["sh", str(UPDATE_SH), "--help"], capture_output=True, text=True)
+        self.assertEqual(hlp.returncode, 0, hlp.stderr)
+        self.assertIn("--force", hlp.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp = Path(tmp_raw)
+            home = tmp / "home"
+            prefix = home / ".local/bin"
+            cfg = home / ".config/orbit"
+            prefix.mkdir(parents=True)
+            cfg.mkdir(parents=True)
+            (cfg / "settings.json").write_text('{"orbit_version":"0.3.3"}\n', encoding="utf-8")
+            log_file = tmp / "invocations.log"
+            bin_path = prefix / "orbit"
+
+            # Mock v0.3.3 binary: `update` atomically replaces itself with a mock v0.3.4 binary
+            # whose `install --global --refresh` records that the NEW binary handled skill refresh.
+            mock_v033 = f"""#!/bin/sh
+set -eu
+echo "v0.3.3 $*" >> "{log_file}"
+case "${{1:-}}" in
+  --version)
+    echo "orbit 0.3.3"
+    exit 0
+    ;;
+  update)
+    if [ "${{2:-}}" = "--help" ]; then
+      echo "usage: orbit update"
+      exit 0
+    fi
+    for arg in "$@"; do
+      if [ "$arg" = "--dry-run" ]; then
+        echo "Orbit update (dry-run): 0.3.3 -> 0.3.4"
+        exit 0
+      fi
+    done
+    cat > "{bin_path}.new" <<'EOFNEW'
+#!/bin/sh
+set -eu
+echo "v0.3.4 $*" >> "{log_file}"
+case "${{1:-}}" in
+  --version)
+    echo "orbit 0.3.4"
+    exit 0
+    ;;
+  install)
+    printf '{{"skills":["create-task","bind-task","fork-task","task-cleaner"]}}\\n'
+    exit 0
+    ;;
+  update)
+    echo "Orbit update (applied): 0.3.4 -> 0.3.4"
+    exit 0
+    ;;
+esac
+EOFNEW
+    chmod 0755 "{bin_path}.new"
+    mv -f "{bin_path}.new" "{bin_path}"
+    echo "Orbit update (applied): 0.3.3 -> 0.3.4"
+    exit 0
+    ;;
+esac
+"""
+            bin_path.write_text(mock_v033, encoding="utf-8")
+            bin_path.chmod(0o755)
+
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(home),
+                "ORBIT_PREFIX": str(prefix),
+                "ORBIT_CONFIG_DIR": str(cfg),
+            }
+
+            # 1. --dry-run must NOT call refresh or mutate binary.
+            dry = subprocess.run(
+                ["sh", str(UPDATE_SH), "--version", "v0.3.4", "--dry-run"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("dry-run", dry.stdout)
+            self.assertNotIn("install --global --refresh", log_file.read_text(encoding="utf-8"))
+
+            # 2. --yes upgrades 0.3.3 -> 0.3.4 and invokes the NEW 0.3.4 binary's --refresh.
+            applied = subprocess.run(
+                ["sh", str(UPDATE_SH), "--version", "v0.3.4", "--yes"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertIn("Refreshed global skills & templates using orbit 0.3.4", applied.stdout)
+            invocations = log_file.read_text(encoding="utf-8")
+            self.assertIn("v0.3.4 install --global --refresh", invocations)
+
+            # 3. Re-running without --force short-circuits as already up to date (no update call).
+            log_before_noop = invocations
+            noop = subprocess.run(
+                ["sh", str(UPDATE_SH), "--version", "v0.3.4", "--yes"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(noop.returncode, 0, noop.stderr)
+            self.assertIn("already up to date (v0.3.4)", noop.stdout)
+            self.assertNotIn("v0.3.4 update", log_file.read_text(encoding="utf-8")[len(log_before_noop):])
+
+            # 4. --force overrides short-circuit and runs update + refresh.
+            forced = subprocess.run(
+                ["sh", str(UPDATE_SH), "--version", "v0.3.4", "--yes", "--force"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            tail = log_file.read_text(encoding="utf-8")[len(log_before_noop):]
+            self.assertIn("v0.3.4 update", tail)
+            self.assertIn("v0.3.4 install --global --refresh", tail)
+
 
 class ReleaseContractTests(unittest.TestCase):
     def test_release_workflow_yaml_triggers_five_targets_and_assets(self):

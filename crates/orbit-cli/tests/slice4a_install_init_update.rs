@@ -1714,3 +1714,81 @@ fn scenario_07_uninstall_global_and_repo_safe_defaults_and_purge() {
     assert!(!repo.join(".orbit").exists());
     assert!(!repo.join("ORBIT.md").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn scenario_08_update_delegates_skill_refresh_to_newly_installed_binary_and_supports_force() {
+    let area = TempArea::new("update-new-bin-refresh");
+
+    // 1. `--help` exposes `--force`.
+    let help = orbit_in(&area, &area.home, &["update", "--help"]);
+    assert_exit(&help, 0);
+    assert!(
+        String::from_utf8_lossy(&help.stdout).contains("--force"),
+        "orbit update --help should advertise --force"
+    );
+
+    // 2. Establish baseline global install.
+    success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--harnesses",
+            "pi",
+            "--skills",
+            "fork-task",
+            "--format",
+            "json",
+        ],
+    ));
+
+    // 3. Stage an executable mock "next release" binary that responds to
+    //    `install --global --refresh --format json` with a brand-new skill list
+    //    and leaves a marker file proving the NEW binary (not the old process) ran refresh.
+    let marker = area.base.join("new_binary_refreshed.txt");
+    let staging = area.base.join("release-0.9.0");
+    fs::create_dir_all(&staging).expect("create staging dir");
+    let candidate_script = format!(
+        "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" > \"{}\"\nprintf '{{\"skills\":[\"create-task\",\"bind-task\",\"future-skill\"]}}\\n'\n",
+        marker.display()
+    );
+    let candidate_bytes = candidate_script.into_bytes();
+    fs::write(staging.join("orbit"), &candidate_bytes).expect("write mock candidate");
+    let candidate_hash = sha256_hex_bytes(&candidate_bytes);
+    fs::write(
+        staging.join("SHA256SUMS"),
+        format!("{candidate_hash}  orbit\n"),
+    )
+    .expect("write SHA256SUMS");
+
+    let staging_arg = staging.to_string_lossy().into_owned();
+    let applied = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "update",
+            "--apply",
+            "--source-dir",
+            &staging_arg,
+            "--target-version",
+            "0.9.0",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["target_version"], "0.9.0");
+    assert_eq!(
+        applied["refreshed_skills"],
+        json!(["create-task", "bind-task", "future-skill"]),
+        "orbit update must report skills refreshed by the newly installed binary"
+    );
+    let invoked_args = fs::read_to_string(&marker).expect("new binary refresh marker");
+    assert!(
+        invoked_args.contains("install --global --refresh --format json"),
+        "expected new binary to receive install --global --refresh --format json, got: {invoked_args}"
+    );
+}

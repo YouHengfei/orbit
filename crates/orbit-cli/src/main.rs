@@ -531,6 +531,9 @@ enum Commands {
         /// Non-interactive apply (equivalent to --apply)
         #[arg(long, conflicts_with = "dry_run")]
         yes: bool,
+        /// Force re-download and reinstall even if already on the target version
+        #[arg(long)]
+        force: bool,
         /// Release tag to fetch online (e.g. v0.3.4; defaults to latest when --source-dir is omitted)
         #[arg(long)]
         version: Option<String>,
@@ -1486,7 +1489,6 @@ impl Drop for CliSpinner {
 struct OnlineUpdateStaging {
     root: PathBuf,
     dir: PathBuf,
-    version: String,
 }
 
 impl Drop for OnlineUpdateStaging {
@@ -1560,19 +1562,22 @@ fn resolve_latest_release_tag(repo: &str) -> Result<String, OrbitError> {
     )))
 }
 
+fn resolve_online_target_tag(repo: &str, requested_version: &str) -> Result<String, OrbitError> {
+    if requested_version.eq_ignore_ascii_case("latest") {
+        resolve_latest_release_tag(repo)
+    } else if requested_version.starts_with('v') {
+        Ok(requested_version.to_string())
+    } else {
+        Ok(format!("v{requested_version}"))
+    }
+}
+
 fn fetch_online_update_staging(
     repo: &str,
-    requested_version: &str,
+    tag: &str,
     bin_name: &str,
 ) -> Result<OnlineUpdateStaging, OrbitError> {
     let target = current_release_target()?;
-    let tag = if requested_version.eq_ignore_ascii_case("latest") {
-        resolve_latest_release_tag(repo)?
-    } else if requested_version.starts_with('v') {
-        requested_version.to_string()
-    } else {
-        format!("v{requested_version}")
-    };
     let ext = if target.contains("windows") {
         "zip"
     } else {
@@ -1686,7 +1691,6 @@ fn fetch_online_update_staging(
     Ok(OnlineUpdateStaging {
         root,
         dir: extract_dir,
-        version: tag.trim_start_matches('v').to_string(),
     })
 }
 
@@ -3357,6 +3361,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             dry_run,
             apply,
             yes,
+            force,
             version,
             repo,
             source_dir,
@@ -3402,16 +3407,68 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     let spinner = CliSpinner::start(
                         effective_format == OutputFormat::Text,
                         if is_zh {
-                            "正在从 GitHub Releases 获取并校验最新版本..."
+                            "正在检查 GitHub Releases 最新版本..."
+                        } else {
+                            "Checking latest Orbit release on GitHub..."
+                        },
+                    );
+                    let resolved_tag = resolve_online_target_tag(&repo_slug, &requested);
+                    spinner.clear();
+                    let resolved_tag = resolved_tag?;
+                    let ver = target_version
+                        .unwrap_or_else(|| resolved_tag.trim_start_matches('v').to_string());
+
+                    // Short-circuit before downloading the archive when already on the target version
+                    // (applies to both interactive and --yes/--apply unless --force is specified).
+                    let global_paths = OrbitGlobalPaths::resolve(bin_dir.as_deref());
+                    let current_ver = load_global_settings()
+                        .map(|s| s.orbit_version)
+                        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+                    if !force
+                        && !dry_run
+                        && current_ver.trim_start_matches('v') == ver.trim_start_matches('v')
+                    {
+                        match effective_format {
+                            OutputFormat::Text => {
+                                if is_zh {
+                                    println!("✓ Orbit 已是最新版本（v{ver}）");
+                                } else {
+                                    println!("✓ Orbit is already up to date (v{ver})");
+                                }
+                            }
+                            OutputFormat::Json => {
+                                let noop = orbit_core::install::UpdateGlobalReport {
+                                    applied: false,
+                                    previous_version: current_ver,
+                                    target_version: ver,
+                                    verified_sha256: String::new(),
+                                    binary_path: global_paths
+                                        .installed_binary_path()
+                                        .display()
+                                        .to_string(),
+                                    refreshed_skills: load_global_settings()
+                                        .map(|s| s.skills)
+                                        .unwrap_or_default(),
+                                    changelog_delta: String::new(),
+                                };
+                                print_json(&noop)?;
+                            }
+                        }
+                        return Ok(0);
+                    }
+
+                    let dl_spinner = CliSpinner::start(
+                        effective_format == OutputFormat::Text,
+                        if is_zh {
+                            "正在从 GitHub Releases 下载并校验版本..."
                         } else {
                             "Fetching and verifying Orbit release from GitHub..."
                         },
                     );
-                    let staged = fetch_online_update_staging(&repo_slug, &requested, &bin_name);
-                    spinner.clear();
+                    let staged = fetch_online_update_staging(&repo_slug, &resolved_tag, &bin_name);
+                    dl_spinner.clear();
                     let staged = staged?;
                     let dir = staged.dir.clone();
-                    let ver = target_version.unwrap_or_else(|| staged.version.clone());
                     _online_guard = Some(staged);
                     (dir, None, None, ver)
                 };
@@ -3435,19 +3492,6 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     target_version: resolved_target_ver.clone(),
                     apply: false,
                 })?;
-                if preview.previous_version.trim_start_matches('v')
-                    == preview.target_version.trim_start_matches('v')
-                {
-                    if is_zh {
-                        println!("✓ Orbit 已是最新版本（v{}）", preview.target_version);
-                    } else {
-                        println!(
-                            "✓ Orbit is already up to date (v{})",
-                            preview.target_version
-                        );
-                    }
-                    return Ok(0);
-                }
                 print_update_text_report(&preview, is_zh);
                 let stdin = io::stdin();
                 let mut reader = io::BufReader::new(stdin.lock());
@@ -3467,15 +3511,40 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 do_apply = true;
             }
 
-            let report = update_global(UpdateGlobalRequest {
+            let mut report = update_global(UpdateGlobalRequest {
                 source_dir: resolved_source_dir,
                 checksums_path: resolved_checksums,
                 changelog_path: resolved_changelog,
-                bin_dir,
+                bin_dir: bin_dir.clone(),
                 binary_name: bin_name,
                 target_version: resolved_target_ver,
                 apply: do_apply,
             })?;
+            // Delegate post-upgrade skill & template refresh to the NEWLY installed binary so
+            // newly added/renamed skills and sunset cleanups come from the target release, not
+            // this older process's compile-time embedded bundle. Falls back gracefully if the
+            // installed binary is a mock stub (e.g. offline tests).
+            if report.applied {
+                let mut refresh_cmd = std::process::Command::new(&report.binary_path);
+                refresh_cmd.args(["install", "--global", "--refresh", "--format", "json"]);
+                if let Some(ref custom_bin_dir) = bin_dir {
+                    refresh_cmd.arg("--bin-dir").arg(custom_bin_dir);
+                }
+                if let Ok(out) = refresh_cmd.output()
+                    && out.status.success()
+                    && let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout)
+                    && let Some(skills_arr) = parsed.get("skills").and_then(Value::as_array)
+                {
+                    let refreshed: Vec<String> = skills_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                    if !refreshed.is_empty() {
+                        report.refreshed_skills = refreshed;
+                    }
+                }
+            }
             match effective_format {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => print_update_text_report(&report, is_zh),
