@@ -86,6 +86,7 @@ plugins:
             Configuration Files: 配置文件说明
             Supported Harnesses: 支持的 Harness
             Trust & Security: 信任与安全
+            Roadmap: 演进路线图
 
 markdown_extensions:
   - admonition
@@ -119,3 +120,4 @@ nav:
       - Configuration Files: reference/configuration.md
       - Supported Harnesses: reference/harnesses.md
       - Trust & Security: reference/security.md
+  - Roadmap: roadmap.md

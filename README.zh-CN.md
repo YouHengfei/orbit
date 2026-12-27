@@ -129,5 +129,5 @@ orbit tui                                                   # 5. 在侧栏窗格
 
 ## 仓库资源与本地验证
 
-- **在线文档：** [orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/) · **实战示例：** [examples/README.md](examples/README.md) · **演进路线图：** [RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) · **扩展协议：** [orbit/PROTOCOL.md](orbit/PROTOCOL.md)
+- **在线文档：** [orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/) · **实战示例：** [examples/README.md](examples/README.md) · **演进路线图：** [RFC 0005（`TUI → ADE → Mobile`）](docs/rfcs/0005-orbit-v04-optimization-roadmap.md)（[RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) · [RFC 0003](docs/rfcs/0003-orbit-app-gpui-document-review.md) · [RFC 0004](docs/rfcs/0004-native-transport-protocol.md)） · **扩展协议：** [orbit/PROTOCOL.md](orbit/PROTOCOL.md)
 - **本地运行测试：** `cargo test --workspace` 与 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`（详见 [tests/README.md](tests/README.md)）。可选 [package.json](package.json) 仅为 Pi 导出 `skills/`。

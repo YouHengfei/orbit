@@ -127,5 +127,5 @@ Remove only installed Orbit router blocks, skills, prompts, helper and workflow;
 
 ## Repository links & local validation
 
-- **Documentation:** [orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/) · **Worked Examples:** [examples/README.md](examples/README.md) · **Roadmap:** [RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) · **Protocol:** [orbit/PROTOCOL.md](orbit/PROTOCOL.md)
+- **Documentation:** [orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/) · **Worked Examples:** [examples/README.md](examples/README.md) · **Roadmap:** [RFC 0005 (`TUI → ADE → Mobile`)](docs/rfcs/0005-orbit-v04-optimization-roadmap.md) ([RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) · [RFC 0003](docs/rfcs/0003-orbit-app-gpui-document-review.md) · [RFC 0004](docs/rfcs/0004-native-transport-protocol.md)) · **Protocol:** [orbit/PROTOCOL.md](orbit/PROTOCOL.md)
 - **Run tests locally:** `cargo test --workspace` and `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v` ([tests/README.md](tests/README.md)). The optional [package.json](package.json) exports only `skills/` for Pi.

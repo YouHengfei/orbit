@@ -1,6 +1,6 @@
 # RFC 0002: Orbit v0.3+ Unified Architecture & Implementation-Ordered Roadmap
 
-- **Status:** Living Directional RFC — Approved Direction; Per-Slice Deep-Dive Before Each Implementation (supersedes [RFC 0001](0001-modular-coord-and-panel.md) §5 Stage 3 and consolidates GitHub Issue #3 `[RFC] Orbit Long-Term Roadmap`)
+- **Status:** Living Directional RFC — v0.3 Core Shipped (`v0.3.4`); Post-v0.3.4 Evolution Tracked in [RFC 0005 (`TUI → ADE → Mobile`)](0005-orbit-v04-optimization-roadmap.md), [RFC 0003 (`Orbit-ADE`)](0003-orbit-app-gpui-document-review.md), and [RFC 0004 (`Native Transport`)](0004-native-transport-protocol.md) (supersedes [RFC 0001](0001-modular-coord-and-panel.md) §5 Stage 3 and consolidates GitHub Issue #3)
 - **Base Release:** `v0.2.0` (`2096c5d`)
 - **Created:** 2026-12-22 · **Unified & Revised:** 2026-12-24
 
