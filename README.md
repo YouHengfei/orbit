@@ -19,7 +19,9 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 
 </div>
 
-![Orbit TUI Board annotated with Task, State, Role, and Next](docs/assets/tui-board-annotated.svg)
+![Orbit live multi-agent workspace in Rex: orbit tui side pane alongside Antigravity Planner and Pi Executor](assets/display-case01.png)
+
+*Live Orbit workspace in Rex: `orbit tui` monitoring 4 parallel tasks (`NEEDS YOU` / `ACTIVE`, live `orbitd · always-on`, `rex_block` seats) alongside a Pi Executor (top-right) and Antigravity Planner (bottom-right).*
 
 ## Try Orbit in 4 steps
 

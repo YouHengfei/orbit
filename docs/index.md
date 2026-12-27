@@ -58,6 +58,12 @@ Press `q` to quit `orbit tui` anytime.
 
 ## Already tried it? Dive deeper
 
+### Orbit in action (live multi-agent workspace in Rex)
+
+![Orbit live multi-agent workspace in Rex: orbit tui side pane alongside Antigravity Planner and Pi Executor](assets/display-case01.png)
+
+*Real development session inside Rex: `orbit tui` on the left tracking 4 parallel tasks (`orbitd · always-on`, `rex_block` seats, stage badges) alongside a Pi Executor (top-right) and Antigravity Planner (bottom-right).*
+
 ### How Orbit works: one `task` as the working unit
 
 Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is a self-contained working unit that can be owned by:

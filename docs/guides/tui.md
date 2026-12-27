@@ -5,6 +5,8 @@
 !!! info "Works alongside your Agent CLI — does not replace it"
     `orbit tui` is a shared mission-control cockpit, **not** an LLM chat client. Keep chatting and coding in your agent CLI (**Antigravity (`agy`)**, **Pi (`pi`)**, **Codex CLI**, or **Claude Code**) as usual, and run `orbit tui` in a side terminal pane to monitor tasks, live ACP streams, files, and diffs.
 
+![orbit tui running alongside Pi and Antigravity inside Rex](../assets/display-case01.png)
+
 ---
 
 ## Launching `orbit tui`

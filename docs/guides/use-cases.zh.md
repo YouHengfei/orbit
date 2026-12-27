@@ -46,6 +46,10 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 - Executor 跑通测试执行 `orbit handoff --state review --next "Planner: ..."` 后，`orbitd` 自动唤醒 **窗格 A** 做真实 diff 与日志复核。
 - 在 **`orbit tui`** 中，左侧任务栏会用动态旋转图标 `◐ working` 显示正在工作的任务；当 Agent 停下请求授权脚本或让你做选择时，会自动切为琥珀色 `→ review` 并移入 **`NEEDS YOU`**。
 
+![Rex 真实多 Agent 协同工作区：orbit tui 配合 Pi Executor 与 Antigravity Planner](../assets/display-case01.png)
+
+*Rex 真实开发示例：左侧 `orbit tui` 监控 4 个并行任务（`always-on` + `rex_block` 席位），右侧并行运行 Pi（上）与 Antigravity（下）。*
+
 ---
 
 ## 3. 多任务并行与多 Executor — Linked Worktree + 资源锁

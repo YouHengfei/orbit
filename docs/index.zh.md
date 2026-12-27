@@ -58,6 +58,12 @@ orbit tui
 
 ## 已用过再看：深入了解 Orbit
 
+### 真实开发实拍（Rex 多 Agent 协同工作区）
+
+![Orbit 在 Rex 中的真实多 Agent 协同界面：左侧 orbit tui 实时看板配合右上 Pi Executor 与右下 Antigravity Planner](assets/display-case01.png)
+
+*Rex 真实开发工作区：左侧 `orbit tui` 同步监控 4 个并行任务（`orbitd · always-on`、`rex_block` 席位与阶段进度），右侧同时运行 Pi Executor（上）与 Antigravity Planner（下）。*
+
 ### 核心工作单元：以一个 `task` 为中心（单 Agent 或多 Agent 协同）
 
 Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个任务既可以由单个 Agent 独立完成，也可以由多个 Agent 协同完成：
