@@ -2,27 +2,26 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.zh-CN.md) | [安装手册](INSTALL.md) | [TUI 指南](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [实战示例](examples/README.md)
 
-5 分钟跑通 **Orbit v0.3.3**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同，以及可选的 ACP `always-on` 自动唤醒。
+5 分钟跑通 **Orbit v0.3.3**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同，以及基于 **Herdr / Rex / tmux**（实时同会话）或 **ACP v1**（无头后台）的 **`always-on`** 自动唤醒。
 
 ---
 
 ## 第 1 步 — 安装并初始化仓库（1 分钟）
 
 ```bash
-# 1. 安装单二进制 orbit CLI（macOS / Linux，自动校验 SHA256SUMS）：
+# 1. 安装单二进制 orbit CLI（校验 SHA256SUMS）并自动启动中英文引导安装向导：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 # 或：brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+# 之后随时可重跑向导：orbit install --global
 
-# 2. 运行交互式中英文安装向导（语言选择 -> 档位/多选技能 -> 自动探测 Harness -> UI 模式）：
-orbit install --global
-# 无人值守快捷命令：orbit install --global --yes --profile full
-
-# 3. 在目标仓库中 1 秒初始化（自动识别 Git worktree）：
+# 2. 在目标目录 1 秒初始化（Git 仓库、worktree 或普通文件夹均可）：
 cd /path/to/your-repo
 orbit init                           # 如需纯 Python 兜底，可附加 --vendor
 ```
 
-按 Harness 重载规则与技能（**Pi：** `/reload` + `/trust`；**Antigravity：** `/skills reload`；**Codex CLI / Claude Code：** 新开会话），然后**新开一个会话**开展正式开发，避免安装对话污染上下文。
+按 Harness 重载技能（**Pi：** `/reload` + `/trust`；**Antigravity：** `/skills reload`；**Codex CLI / Claude Code：** 新开会话），然后**新开一个会话**用 **`/create-task`** / **`/bind-task`** 一键冷启动。
+
+> **唤醒传输协议（默认 `always-on`）：** 推荐优先选择 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 在已打开的交互终端内同会话实时唤醒（配合 `orbit trust add --root . && orbit daemon start --background --root .`）。**`acp`** 唤醒在后台无头运行（在 `orbit tui` `Live` 监控），**不支持热加载到已打开的交互式 Agent 会话**，如需后续对话请重新进入该 Agent 自身会话。
 
 ---
 

@@ -2,27 +2,26 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.md) | [Install](INSTALL.md) | [TUI Guide](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [Worked Examples](examples/README.md)
 
-A 5-minute walkthrough to go from zero to running **Orbit v0.3.3** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and optional ACP `always-on` wake-ups.
+A 5-minute walkthrough to go from zero to running **Orbit v0.3.3** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and **`always-on`** wake-ups over **Herdr / Rex / tmux** (live same-session) or **ACP v1** (headless).
 
 ---
 
 ## Step 1 — Install & Initialize (1 minute)
 
 ```bash
-# 1. Install the SHA256SUMS-verified single binary (macOS / Linux):
+# 1. Install the SHA256SUMS-verified binary AND launch the guided EN/ZH setup wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 # Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+# Re-run setup anytime: orbit install --global
 
-# 2. Run the guided EN/ZH interactive installer (Language -> Profile/Skills -> Harnesses -> UI):
-orbit install --global
-# Non-interactive shortcut: orbit install --global --yes --profile full
-
-# 3. Initialize your project repository (~1 second, worktree-aware):
+# 2. Initialize your project repository (~1 second, Git repo, worktree, or plain folder):
 cd /path/to/your-repo
 orbit init                           # add --vendor if you also want standalone Python coord.py
 ```
 
-Reload rules/skills in your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** start a **fresh session**), then open a **fresh session** so setup chatter stays out of your working context.
+Reload skills in your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** start a **fresh session**), then open a **fresh session** and use **`/create-task`** / **`/bind-task`** to cold-start.
+
+> **Wake transports (`always-on` is default):** Choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (Recommended) for live same-session wakes inside your open terminal panes (`orbit trust add --root . && orbit daemon start --background --root .`). **`acp`** wakes run headlessly in `orbit tui` `Live` and **do not hot-load into an already-open interactive agent session** (resume the agent session to chat directly afterwards).
 
 ---
 

@@ -12,27 +12,21 @@ human-reviewed merges.
 For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embedded skills/templates, ACP v1 diagnostics, and optional `orbitd`):
 
 ```bash
-# 1. Install the binary (all channels verify SHA256SUMS before writing):
+# 1. Install the binary (SHA256SUMS-verified) AND launch the bilingual EN/ZH guided wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 # Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
+# Re-run wizard anytime: orbit install --global (non-interactive: --yes --profile full --lang en)
 
-# 2. Run the bilingual EN/ZH interactive guided installer:
-orbit install --global
-# Non-interactive examples:
-orbit install --global --yes --profile full --lang en
-orbit install --global --yes --profile core --lang zh --harnesses antigravity,pi
-
-# 3. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
+# 2. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
 orbit init                          # add --vendor to also drop standalone .orbit/tools/coord.py
 
-# 4. Optional: verify ACP v1 adapters & start the background wake daemon:
-orbit acp use antigravity pi --format text
-orbit acp doctor --format text
+# 3. Enable always-on wake-ups (live via herdr_pane/rex_block/tmux_pane, or headless via acp):
+orbit transport doctor --format text
 orbit trust add --root .            # explicit opt-in for always-on wake & hooks
 orbit daemon start --background --root .
 
-# 5. Update safely with SHA256SUMS + CHANGELOG.md delta:
+# 4. Update safely with SHA256SUMS + CHANGELOG.md delta:
 orbit update --dry-run && orbit update --apply
 ```
 

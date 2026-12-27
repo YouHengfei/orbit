@@ -54,7 +54,7 @@ orbit install --global
 
 On an interactive terminal, Orbit first **scans for an existing installation**:
 
-- If `~/.config/orbit/settings.json` already exists, you get a 1-step prompt to **Keep existing config & refresh** (fast, 1 keypress) or **Reconfigure** via the full 5-step wizard. Likewise, `install.sh` automatically skips redundant re-downloads if the exact release version is already installed (pass `--force` to reinstall, or `orbit install --global --refresh` to refresh skills non-interactively).
+- If `~/.config/orbit/settings.json` already exists, you get a 1-step prompt to **Keep existing config & refresh** (fast, 1 keypress) or **Reconfigure** via the full 6-step wizard. Likewise, `install.sh` automatically skips redundant re-downloads if the exact release version is already installed (pass `--force` to reinstall, or `orbit install --global --refresh` to refresh skills non-interactively).
 - On a fresh machine, Orbit launches the **single-choice / multi-choice TTY wizard** (supports `--ascii` and piped non-TTY fallback):
 
 1. **Language *(single-choice)*:** `English` or `中文 (Chinese)` — sets the language for the rest of the wizard and persists `language` in `~/.config/orbit/settings.json` so `orbit tui` displays English or Chinese UI chrome (while keeping machine-parsed `state.md` keys English for cross-language compatibility).
@@ -64,8 +64,9 @@ On an interactive terminal, Orbit first **scans for an existing installation**:
    - **`Minimal`** — CLI + router only.
    - **`Custom`** — opens a **multi-choice skill picker** showing a concise description of every skill.
 3. **Harnesses *(multi-choice)*:** auto-detects installed harnesses (`antigravity`, `pi`, `codex`, `claude-code`), installs their skill/prompt adapters, and saves selected harnesses as your default `orbit acp doctor` allowlist.
-4. **UI / TUI *(single-choice)*:** `Native orbit tui` *(recommended)*, `Native orbit tui + tmux popup shortcut`, or `CLI only`.
-5. **Confirm:** `Install`, `Dry-run` preview, `Back`, or `Cancel`.
+4. **Wake Transport *(single-choice)*:** auto-detects installed terminal multiplexers (`herdr`, `rex`, `tmux`) and lets you choose `Auto` *(recommended)*, `herdr_pane`, `rex_block`, `tmux_pane` (live same-session wake), `acp` (headless JSON-RPC), or `external_card` (manual). Change anytime via `orbit transport use <backend>` or `orbit install --global --transport <backend>`.
+5. **UI / TUI *(single-choice)*:** `Native orbit tui` *(recommended)*, `Native orbit tui + tmux popup shortcut`, or `CLI only`.
+6. **Confirm:** `Install`, `Dry-run` preview, `Back`, or `Cancel`.
 
 ### Non-interactive install examples
 

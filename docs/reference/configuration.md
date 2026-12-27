@@ -61,7 +61,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
   "live_show_thoughts": true,
   "skills": [
     "create-task", "bind-task", "fork-task", "task-cleaner",
-    "learn-from-target", "dream-reflect", "report-issue"
+    "learn-from-target", "dream-reflect", "report-issue", "pre-pr-review"
   ],
   "enable_tui_popup": false,
   "enable_global_router": true,

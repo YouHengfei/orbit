@@ -26,7 +26,7 @@
 | 命令 | 作用说明 | 示例 |
 |---|---|---|
 | `orbit status` | 只读查看全局或单任务（`--task <id>`）状态与 `[STALE?]` 提示 | `orbit status --format text` |
-| `orbit init-task` | 创建任务工作单元（`.orbit/tasks/<id>/`，支持 `solo` / `cowork`） | `orbit init-task --task hello --goal "修复超时" --by planner --mode solo` |
+| `orbit init-task` | 创建任务工作单元（`.orbit/tasks/<id>/`，支持 `cowork` / `solo`，默认 `--execution always-on`，传 `--execution manual` 切回手动） | `orbit init-task --task hello --goal "修复超时" --by planner --mode solo` |
 | `orbit handoff` | CAS 原子提交交接，更新 `State` 与 `Next`（`--no-wake` / `--wake`） | `orbit handoff --task hello --by planner --state ready --next "Executor: 跑测试" --msg "已就绪"` |
 | `orbit decide` | 原子记录决策（`--kind correction` 标记纠偏供反思复盘） | `orbit decide --task hello --by planner --msg "采用 SQLite 缓存"` |
 | `orbit set-state` | 切换任务状态（`ready`、`running`、`blocked`、`review`、`done`、`cancelled`） | `orbit set-state --task hello --state done --by planner` |
@@ -48,10 +48,14 @@
 
 ---
 
-## ACP Always-On、席位与守护进程
+## 唤醒传输协议、ACP Always-On、席位与守护进程
 
 | 命令 | 作用说明 |
 |---|---|
+| `orbit transport doctor` | 诊断本机可用的唤醒传输协议（`herdr_pane`、`rex_block`、`tmux_pane`、`acp`、`external_card`）并解释当前选择 |
+| `orbit transport use <backend>` | 保存首选默认唤醒传输（`auto`、`herdr_pane`、`rex_block`、`tmux_pane`、`acp`、`external_card`），支持全局或 `--local` |
+| `orbit transport config` | 配置回退优先级（`--fallback`）或后端二进制/socket 路径（`--bin`、`--socket`） |
+| `orbit watch --task <id> --role <r>` | 聚焦或附着到交互式终端席位（`herdr_pane`、`rex_block`、`tmux_pane`）实现同会话实时观察 |
 | `orbit acp list` | 查看全部 14 个 ACP v1 Harness 及本机可用状态 |
 | `orbit acp use <harnesses...>` | 保存默认探测的 ACP Harness（全局或 `--local` 仓库） |
 | `orbit acp doctor` | 实时探测已配置（或 `--all` / `--harness`）的 ACP 适配器（零 Token） |
@@ -59,8 +63,8 @@
 | `orbit acp models --harness <h>` | 实时发现适配器支持的模型与思考档位（零 Token） |
 | `orbit acp config` | 查看/设置默认模型、思考档位及 Live 面板显示参数 |
 | `orbit acp logs --task <id>` | 输出合并后的 ACP 实时日志（`acp_events.jsonl`） |
-| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位 |
-| `orbit mode` | 设置 `manual` / `always_on`、`--acp-permissions`、`--max-hops`、`--reset-hops` |
+| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`） |
+| `orbit mode` | 设置 `always_on`（默认）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops` |
 | `orbit trust` | 管理项目信任白名单（`~/.config/orbit/trust.json`） |
 | `orbit daemon start\|status\|stop\|tick` | 管理后台唤醒守护进程 `orbitd` |
 | `orbit run` | 托管运行会话（启动自动绑定、退出自动解绑） |

@@ -8,11 +8,11 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 
 当同一配置项在多处出现时，按以下顺序覆盖：
 
-1. **CLI 命令行参数**（如 `orbit tui --theme dark --ascii`、`orbit install --lang zh`、`orbit bind --model ...`）
-2. **环境变量**（`ORBIT_THEME`、`ORBIT_LANG`、`ORBIT_ASCII`、`ORBIT_LIVE_SHOW_THOUGHTS`、`ORBIT_LIVE_HISTORY_LINES`、`ORBIT_CONFIG_DIR`、`ORBIT_HOME`、`ORBIT_TRUST_FILE`、`ORBIT_TARGET_ROOT`）
+1. **CLI 命令行参数**（如 `orbit tui --theme dark --ascii`、`orbit install --lang zh --transport rex_block`、`orbit bind --transport ... --model ...`）
+2. **环境变量**（`ORBIT_TRANSPORT`、`ORBIT_HERDR_BIN`、`ORBIT_REX_BIN`、`ORBIT_TMUX_BIN`、`ORBIT_TERMD_SOCKET`、`ORBIT_THEME`、`ORBIT_LANG`、`ORBIT_ASCII`、`ORBIT_LIVE_SHOW_THOUGHTS`、`ORBIT_LIVE_HISTORY_LINES`、`ORBIT_CONFIG_DIR`、`ORBIT_HOME`、`ORBIT_TRUST_FILE`、`ORBIT_TARGET_ROOT`）
 3. **仓库级覆盖**（`<repo>/.orbit/settings.json`、`<repo>/.orbit/acp-registry.json`）
 4. **用户全局配置**（`~/.config/orbit/settings.json`、`~/.config/orbit/acp-registry.json`）
-5. **内置默认值**（`language: "en"`、`tui_theme: "terminal"`、`live_history_lines: 500`、`live_show_thoughts: true`）
+5. **内置默认值**（`transport.default: "auto"`、`transport.fallback_order: ["native_termd", "herdr_pane", "rex_block", "tmux_pane", "acp", "external_card"]`、`language: "en"`、`tui_theme: "terminal"`、`live_history_lines: 500`、`live_show_thoughts: true`）
 
 ---
 
@@ -22,7 +22,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 
 | 文件 | 管理方式 | 用途 |
 |---|---|---|
-| **`settings.json`** | `orbit install --global`、`orbit acp use`、`orbit acp config` | 主全局配置：版本、界面语言、已装 Harness/技能、默认 ACP 列表与模型档位、Live 面板设置 |
+| **`settings.json`** | `orbit install --global`、`orbit transport use\|config`、`orbit acp use\|config` | 主全局配置：版本、界面语言、已装 Harness/技能、唤醒传输默认与回退顺序、ACP 列表与模型档位、Live 面板设置 |
 | **`trust.json`** | `orbit trust add\|remove\|list` | 显式信任的仓库白名单（仅白名单仓库可开启 `always-on` 唤醒与 `.orbit/hooks/*`） |
 | **`repos.json`** | `orbit init` | 本机已初始化 Orbit 的仓库索引 |
 | **`acp-registry.json`** *（可选）* | 手动编写 | 自定义或覆盖 14 个内置 ACP v1 适配器命令 |
@@ -42,11 +42,26 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
     "antigravity": { "model": "Gemini 3.1 Pro", "thinking": "high" },
     "pi": { "thinking": "medium" }
   },
+  "transport": {
+    "default": "auto",
+    "fallback_order": [
+      "native_termd",
+      "herdr_pane",
+      "rex_block",
+      "tmux_pane",
+      "acp",
+      "external_card"
+    ],
+    "backends": {
+      "rex_block": { "enabled": true },
+      "herdr_pane": { "enabled": true }
+    }
+  },
   "live_history_lines": 500,
   "live_show_thoughts": true,
   "skills": [
     "create-task", "bind-task", "fork-task", "task-cleaner",
-    "learn-from-target", "dream-reflect", "report-issue"
+    "learn-from-target", "dream-reflect", "report-issue", "pre-pr-review"
   ],
   "enable_tui_popup": false,
   "enable_global_router": true,
@@ -60,6 +75,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 - **`language`**：`"en"` 或 `"zh"` —— 控制 `orbit install`、`orbit init`、无参数 `orbit` 与 `orbit tui` 的界面语言（`state.md` 内部机器解析字段始终保持英文）。
 - **`acp_harnesses`**：`orbit acp doctor` 默认扫描的 Harness 列表（用 `orbit acp use antigravity pi` 配置）。
 - **`acp_profiles`**：各 Harness 在 ACP 唤醒时自动应用的默认模型与思考档位。
+- **`transport`**：唤醒传输协议配置（`default`、`fallback_order` 以及各后端 `backends.<name>.{enabled, bin, socket}`）。可在安装向导配置（`orbit install --global --transport <backend>`），或随时通过 `orbit transport use` / `orbit transport config` / `orbit transport doctor` 管理。交互式终端席位（`herdr_pane`、`rex_block`、`tmux_pane`）支持 `orbit watch` 同会话实时观察；无头 ACP 席位（`acp`）通过 stdio JSON-RPC 运行并在 `orbit tui` `Live` 监控。
 - **`live_history_lines` / `live_show_thoughts`**：`orbit tui` Live 标签内存保留行数（`50..=10000`，默认 `500`）与默认是否展开 `[THOUGHT]`。
 - **`enable_global_router`**：安装 ~28 词条件全局路由，仅在存在 `ORBIT.md` 的仓库中生效。
 
@@ -71,9 +87,9 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 
 | 路径 | 用途 |
 |---|---|
-| **`.orbit/settings.json`** *（可选）* | 仓库级覆盖：`skills` 增删差量（如 `["-dream-reflect", "+fork-task"]`）、`acp_harnesses`、`acp_profiles`、`live_history_lines`、`live_show_thoughts` |
+| **`.orbit/settings.json`** *（可选）* | 仓库级覆盖：`skills` 增删差量（如 `["-dream-reflect", "+fork-task"]`）、`transport`、`acp_harnesses`、`acp_profiles`、`live_history_lines`、`live_show_thoughts`（`orbit transport` / `orbit acp` 加 `--local`） |
 | **`.orbit/acp-registry.json`** *（可选）* | 仓库级自定义 ACP 适配器 |
-| **`.orbit/sessions.json`** | 角色席位绑定表（`planner`/`executor`/`reviewer`、传输方式、`acp_session_id`、`cwd`、席位级模型/思考覆盖） |
+| **`.orbit/sessions.json`** | 角色席位绑定表（`planner`/`executor`/`reviewer`、传输方式 `native_termd`/`herdr_pane`/`rex_block`/`tmux_pane`/`acp`/`external_card`、`handle`、`acp_session_id`、`cwd`、席位级模型/思考覆盖） |
 | **`.orbit/install-manifest.json`** | Schema v3 仓库安装清单 |
 | **`.orbit/project-profile.md`** *（可选）* | 仓库画像与 `<!-- orbit:learned:start/end -->` 块（升级时完整保留） |
 | **`.orbit/daemon/`** | `orbitd` 运行时的 `pid.json`、`daemon.log`、`effects.jsonl` |

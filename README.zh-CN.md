@@ -51,8 +51,8 @@ orbit tui                                                   # 在看板立即看
 ## 核心特性
 
 - **以单个 `task` 为工作单元（分档模型协同与 Solo）：** 每个任务收拢在 `.orbit/tasks/<id>/`（`state.md`、`README.md`、`stages/`、`assets/`、`runs/`）。单会话用 `solo`，复杂任务用 `cowork` 让高推理 **Planner** 与低成本 **Executor** 跨工具接力，绝不串读兄弟任务。
-- **原生 4 标签终端驾驶舱（`orbit tui`）：** `1 看板`（任务、阶段进度、实时角色席位、决策卡）、`2 实时`（ACP 实时执行流、`Single`/`Merged`、`v` 思考过程开关、行内 `[PERM]` `a/y/n` 审批）、`3 文件`（折叠 Git 树 + Markdown 渲染）、`4 差异`（并排 + 6 层视图栏），支持多主题、鼠标、`--ascii` 与中英文界面。
-- **ACP 优先的 Always-On 唤醒（`orbit acp` + `orbitd`）：** 覆盖 14 个 ACP v1 Harness（无需 `tmux`），支持 `orbit acp models` 发现模型/思考档位，以及 `supervised` / `workspace_auto` 权限桥接与 `max_hops` 熔断器。
+- **原生 4 标签终端驾驶舱（`orbit tui`）：** `1 看板`（顶部聚焦任务胶囊、`NEEDS YOU`/`ACTIVE` 实时 `working` 动画与审批自动切 `review`、阶段进度、实时角色席位、决策卡）、`2 实时`（ACP 实时执行流、`Single`/`Merged`、`v` 思考过程开关、行内 `[PERM]` `a/y/n` 审批）、`3 文件`（折叠 Git 树 + Markdown 渲染）、`4 差异`（并排 + 6 层视图栏），支持多主题、鼠标、`--ascii` 与中英文界面。
+- **实时终端与 ACP Always-On 自动唤醒（`orbitd` + `orbit transport`）：** 新建任务默认启用 `always-on`（仍由 `orbit trust add` 显式授权把关）。推荐通过 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 直接在已打开的交互终端内同会话唤醒（配合 `orbit watch` / `orbit transport doctor`），亦支持覆盖 14 个 **ACP v1** Harness 的无头后台唤醒（`orbit acp models`、`supervised`/`workspace_auto` 与 `max_hops` 熔断器）。
 - **显式按需技能：** `create-task`、`bind-task`、`fork-task`、`task-cleaner`、`learn-from-target`、`dream-reflect`、`report-issue`、`pre-pr-review`，支持自然语言灵活调用，绝不静默触发。
 
 ## 模块化架构 — 按需选用，轻装上阵

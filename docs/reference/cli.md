@@ -26,7 +26,7 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | Command | What it does | Example |
 |---|---|---|
 | `orbit status` | Read-only global or single-task (`--task <id>`) status with `[STALE?]` hints | `orbit status --format text` |
-| `orbit init-task` | Create a new task folder (`.orbit/tasks/<id>/`) as a `solo` or `cowork` working unit | `orbit init-task --task hello --goal "fix bug" --by planner --mode solo` |
+| `orbit init-task` | Create a new task folder (`.orbit/tasks/<id>/`) as a `cowork` or `solo` working unit (defaults to `--execution always-on`; pass `--execution manual` to opt out) | `orbit init-task --task hello --goal "fix bug" --by planner --mode solo` |
 | `orbit handoff` | Record an atomic CAS-checked handoff updating `State` and `Next` | `orbit handoff --task hello --by planner --state ready --next "Executor: run tests" --msg "Ready"` |
 | `orbit decide` | Record an atomic decision (`--kind correction` for retrospective lessons) | `orbit decide --task hello --by planner --msg "Use SQLite cache"` |
 | `orbit set-state` | Transition workflow state (`ready`, `running`, `blocked`, `review`, `done`, `cancelled`) | `orbit set-state --task hello --state done --by planner` |
@@ -48,10 +48,14 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 
 ---
 
-## ACP Always-On, Seats & Daemon
+## Wake Transports, ACP Always-On, Seats & Daemon
 
 | Command | Purpose |
 |---|---|
+| `orbit transport doctor` | Inspect available wake transports (`herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`) and explain active selection |
+| `orbit transport use <backend>` | Persist your preferred default wake transport (`auto`, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`) globally or `--local` |
+| `orbit transport config` | Configure fallback priority (`--fallback`) or explicit backend binary/socket paths (`--bin`, `--socket`) |
+| `orbit watch --task <id> --role <r>` | Focus or attach to a live interactive terminal seat (`herdr_pane`, `rex_block`, `tmux_pane`) for same-session watching |
 | `orbit acp list` | Show all 14 ACP v1 harnesses (availability, tier, command) |
 | `orbit acp use <harnesses...>` | Persist your default ACP harnesses in global (or `--local`) `settings.json` |
 | `orbit acp doctor` | Live-probe configured (or `--all` / `--harness`) ACP adapters via `initialize` (zero LLM spend) |
@@ -59,8 +63,8 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | `orbit acp models --harness <h>` | Live-discover available models and thinking levels (zero LLM spend) |
 | `orbit acp config` | View/set default ACP model/thinking profiles and Live tab settings (`--live-thoughts`, `--live-history`) |
 | `orbit acp logs --task <id>` | Print coalesced ACP live transcript blocks from `acp_events.jsonl` |
-| `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--transport acp`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`) |
-| `orbit mode` | Configure `manual` vs `always_on`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` |
+| `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`) |
+| `orbit mode` | Configure `always_on` (default) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` |
 | `orbit trust` | Manage explicit project trust allowlist (`~/.config/orbit/trust.json`) |
 | `orbit daemon start\|status\|stop\|tick` | Manage the optional background `orbitd` wake daemon (`start --background`) |
 | `orbit run` | Run a wrapped persistent session (binds seat on start, auto-unbinds on exit) |

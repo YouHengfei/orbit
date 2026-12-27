@@ -531,7 +531,7 @@ enum Commands {
         /// Non-interactive apply (equivalent to --apply)
         #[arg(long, conflicts_with = "dry_run")]
         yes: bool,
-        /// Release tag to fetch online (e.g. v0.3.2; defaults to latest when --source-dir is omitted)
+        /// Release tag to fetch online (e.g. v0.3.3; defaults to latest when --source-dir is omitted)
         #[arg(long)]
         version: Option<String>,
         /// GitHub repository for online release downloads (defaults to ORBIT_RELEASE_REPO or orbit-harness/orbit)
