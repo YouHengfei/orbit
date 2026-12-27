@@ -19,9 +19,7 @@
 
 </div>
 
-![Orbit 在 Rex 中的真实多 Agent 协同界面：左侧 orbit tui 实时看板配合右上 Pi Executor 与右下 Antigravity Planner](assets/display-case01.png)
-
-*真实开发环境实拍（Rex）：左侧 `orbit tui` 实时监控 4 个并行任务（`NEEDS YOU` / `ACTIVE`、`orbitd · always-on`、`rex_block` 席位），右侧同时运行 Pi Executor（上）与 Antigravity Planner（下）。*
+![Orbit TUI 看板四要素标注：Task、State、Role、Next](docs/assets/tui-board-annotated.svg)
 
 ## 4 步快速体验
 
@@ -119,6 +117,12 @@ orbit tui                                                   # 在看板立即看
 ```
 
 </details>
+
+## 真实开发实拍
+
+![Orbit 在 Rex 中的真实多 Agent 协同界面：左侧 orbit tui 实时看板配合右上 Pi Executor 与右下 Antigravity Planner](assets/display-case01.png)
+
+*真实开发环境实拍（Rex）：左侧 `orbit tui` 实时监控 4 个并行任务（`NEEDS YOU` / `ACTIVE`、`orbitd · always-on`、`rex_block` 席位），右侧同时运行 Pi Executor（上）与 Antigravity Planner（下）。*
 
 ## 仓库资源与本地验证
 
