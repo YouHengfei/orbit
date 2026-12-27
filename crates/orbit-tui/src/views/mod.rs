@@ -356,17 +356,100 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
             let state_w = UnicodeWidthStr::width(state_badge.as_str());
             let counter_w = UnicodeWidthStr::width(counter.as_str());
             let icon_w = UnicodeWidthStr::width(icon);
+
+            // Optional compact worktree/branch & collision/missing-workspace badges (width-budgeted).
+            let missing_ws = state.task_workspace_missing(tid);
+            let shared_peers = if missing_ws {
+                Vec::new()
+            } else {
+                state.shared_checkout_peers(tid)
+            };
+            let alert_badge: Option<(String, Style)> = if missing_ws {
+                let txt = if state.ascii {
+                    "  ! missing ws".to_string()
+                } else {
+                    "  ⚠ missing ws".to_string()
+                };
+                Some((
+                    txt,
+                    Style::default()
+                        .fg(theme.error)
+                        .bg(theme.bar_bg)
+                        .add_modifier(Modifier::BOLD),
+                ))
+            } else if !shared_peers.is_empty() {
+                let txt = if state.ascii {
+                    "  ! shared".to_string()
+                } else {
+                    "  ⚠ shared".to_string()
+                };
+                Some((
+                    txt,
+                    Style::default()
+                        .fg(theme.warning)
+                        .bg(theme.bar_bg)
+                        .add_modifier(Modifier::BOLD),
+                ))
+            } else {
+                None
+            };
+            let branch_badge: Option<(String, Style)> = if missing_ws {
+                None
+            } else {
+                state.task_worktree_summary(tid).map(|wt| {
+                    let raw_br = wt.branch.as_deref().unwrap_or(if wt.detached {
+                        "detached"
+                    } else {
+                        wt.display_name.as_str()
+                    });
+                    let short_br = truncate_display(raw_br, 24, state.ascii);
+                    let txt = if state.ascii {
+                        format!("  @{short_br}")
+                    } else {
+                        format!("  ⎇ {short_br}")
+                    };
+                    let fg = if !wt.is_main && shared_peers.is_empty() {
+                        theme.success
+                    } else {
+                        theme.muted
+                    };
+                    (txt, Style::default().fg(fg).bg(theme.bar_bg))
+                })
+            };
+
+            let alert_w = alert_badge
+                .as_ref()
+                .map(|(s, _)| UnicodeWidthStr::width(s.as_str()))
+                .unwrap_or(0);
+            let branch_w = branch_badge
+                .as_ref()
+                .map(|(s, _)| UnicodeWidthStr::width(s.as_str()))
+                .unwrap_or(0);
+
             // Pill format: " {icon} {name} " => chrome width = icon_w + 3
             let pill_chrome = icon_w + 3;
             let remaining = avail_w.saturating_sub(used);
 
             // Decide how much suffix fits while keeping at least 6 cols for the task name.
             let min_pill_w = pill_chrome + 6;
+            let mut suffix_w = 0usize;
             let show_state = remaining >= min_pill_w + state_w;
-            let show_counter = !counter.is_empty()
-                && remaining >= min_pill_w + (if show_state { state_w } else { 0 }) + counter_w;
-            let suffix_w =
-                (if show_state { state_w } else { 0 }) + (if show_counter { counter_w } else { 0 });
+            if show_state {
+                suffix_w += state_w;
+            }
+            let show_counter =
+                !counter.is_empty() && remaining >= min_pill_w + suffix_w + counter_w;
+            if show_counter {
+                suffix_w += counter_w;
+            }
+            let show_alert = alert_w > 0 && remaining >= min_pill_w + suffix_w + alert_w;
+            if show_alert {
+                suffix_w += alert_w;
+            }
+            let show_branch = branch_w > 0 && remaining >= min_pill_w + suffix_w + branch_w;
+            if show_branch {
+                suffix_w += branch_w;
+            }
             let name_budget = remaining.saturating_sub(pill_chrome + suffix_w).max(1);
             let name = truncate_display(tid, name_budget, state.ascii);
             let pill_text = format!(" {icon} {name} ");
@@ -382,6 +465,20 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
                 }
                 left_spans.push(Span::styled(state_badge, st));
                 used += state_w;
+            }
+            if show_branch
+                && let Some((br_txt, br_style)) = branch_badge
+                && used + branch_w <= avail_w
+            {
+                left_spans.push(Span::styled(br_txt, br_style));
+                used += branch_w;
+            }
+            if show_alert
+                && let Some((al_txt, al_style)) = alert_badge
+                && used + alert_w <= avail_w
+            {
+                left_spans.push(Span::styled(al_txt, al_style));
+                used += alert_w;
             }
             if show_counter && used + counter_w <= avail_w {
                 left_spans.push(Span::styled(

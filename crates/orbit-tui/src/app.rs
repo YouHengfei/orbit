@@ -128,8 +128,22 @@ pub enum RailRow {
         is_active_stage: bool,
     },
     ClosedToggle,
+    WorktreesToggle,
+    WorktreeRow(usize),
     ClaimsToggle,
     ClaimRow(usize),
+}
+
+/// Strictly read-only summary of a Git worktree and the non-terminal tasks mapped to it.
+/// Derived live from `git worktree list --porcelain` + `TaskSummary.workspace` (never stored in `claims.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeSummary {
+    pub path: String,
+    pub display_name: String,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub is_main: bool,
+    pub active_tasks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,7 +482,9 @@ pub struct AppState {
     pub logs_divider: Divider,
     pub dragging_scrollbar: Option<ScrollbarPane>,
     pub show_closed: bool,
+    pub show_worktrees: bool,
     pub show_claims: bool,
+    pub worktrees: Vec<WorktreeSummary>,
     pub expanded_tasks: HashSet<String>,
     pub expanded_stages: HashSet<String>,
     pub expanded_task_dirs: HashSet<String>,
@@ -515,6 +531,7 @@ impl AppState {
         let v5_active = is_v5_repo(&root);
         let repo_trusted = load_repo_trusted(&root);
         let lang = crate::i18n::UiLang::resolve(Some(&root));
+        let worktrees = load_worktree_summaries(&root, &status.tasks);
         let mut app = Self {
             root,
             status,
@@ -542,7 +559,9 @@ impl AppState {
             logs_divider: Divider::default(),
             dragging_scrollbar: None,
             show_closed: false,
+            show_worktrees: false,
             show_claims: false,
+            worktrees,
             expanded_tasks: HashSet::new(),
             expanded_stages: HashSet::new(),
             expanded_task_dirs: HashSet::new(),
@@ -1021,6 +1040,16 @@ impl AppState {
             }
         }
 
+        if !self.worktrees.is_empty() {
+            rows.push(RailRow::Spacer);
+            rows.push(RailRow::WorktreesToggle);
+            if self.show_worktrees {
+                for idx in 0..self.worktrees.len() {
+                    rows.push(RailRow::WorktreeRow(idx));
+                }
+            }
+        }
+
         rows.push(RailRow::Spacer);
         rows.push(RailRow::ClaimsToggle);
         if self.show_claims {
@@ -1195,6 +1224,55 @@ impl AppState {
             self.open_tabs.remove(0);
         }
         self.open_tabs.push(tid.to_string());
+    }
+
+    pub fn task_workspace_missing(&self, task_id: &str) -> bool {
+        self.status
+            .tasks
+            .iter()
+            .find(|t| t.task == task_id)
+            .is_some_and(|t| {
+                orbit_core::v4::resolve_workspace(&self.root, &t.workspace)
+                    .warning
+                    .is_some()
+            })
+    }
+
+    pub fn task_worktree_summary(&self, task_id: &str) -> Option<&WorktreeSummary> {
+        let task = self.status.tasks.iter().find(|t| t.task == task_id)?;
+        let ws = orbit_core::v4::resolve_workspace(&self.root, &task.workspace);
+        if ws.warning.is_some() {
+            return None;
+        }
+        let canon = canonical_ws_key(Path::new(&ws.path));
+        self.worktrees.iter().find(|w| w.path == canon)
+    }
+
+    pub fn shared_checkout_peers(&self, task_id: &str) -> Vec<String> {
+        let Some(task) = self.status.tasks.iter().find(|t| t.task == task_id) else {
+            return Vec::new();
+        };
+        if is_terminal_task_state(&task.state) {
+            return Vec::new();
+        }
+        let ws = orbit_core::v4::resolve_workspace(&self.root, &task.workspace);
+        if ws.warning.is_some() {
+            return Vec::new();
+        }
+        let target_canon = canonical_ws_key(Path::new(&ws.path));
+        let mut peers: Vec<String> = self
+            .status
+            .tasks
+            .iter()
+            .filter(|other| other.task != task_id && !is_terminal_task_state(&other.state))
+            .filter(|other| {
+                let ows = orbit_core::v4::resolve_workspace(&self.root, &other.workspace);
+                ows.warning.is_none() && canonical_ws_key(Path::new(&ows.path)) == target_canon
+            })
+            .map(|other| other.task.clone())
+            .collect();
+        peers.sort();
+        peers
     }
 
     pub fn active_workspace_dir(&self) -> PathBuf {
@@ -1984,6 +2062,7 @@ impl AppState {
             AppEvent::RefreshDone(Ok(fresh)) => {
                 self.dirty = true;
                 self.status = fresh;
+                self.worktrees = load_worktree_summaries(&self.root, &self.status.tasks);
                 self.v5_active = is_v5_repo(&self.root);
                 self.sync_all_tasks_live_state();
                 if self.selected_task.is_none()
@@ -4044,6 +4123,20 @@ impl AppState {
         };
         match row {
             RailRow::ClosedToggle => self.show_closed = !self.show_closed,
+            RailRow::WorktreesToggle => self.show_worktrees = !self.show_worktrees,
+            RailRow::WorktreeRow(idx) => {
+                if let Some(wt) = self.worktrees.get(idx).cloned() {
+                    if let Some(tid) = wt.active_tasks.first().cloned() {
+                        self.select_task(tid);
+                    } else {
+                        let br = wt.branch.as_deref().unwrap_or("detached");
+                        self.set_toast(
+                            ToastLevel::Info,
+                            format!("worktree {} [{br}] (no active tasks)", wt.display_name),
+                        );
+                    }
+                }
+            }
             RailRow::ClaimsToggle => self.show_claims = !self.show_claims,
             RailRow::Task { task_id, .. } => {
                 if self.selected_task.as_deref() == Some(task_id.as_str()) {
@@ -5428,6 +5521,103 @@ fn dedupe_v5_board_markdown(raw: &str) -> String {
         flush_handoffs(&mut out, &mut handoff_lines);
     }
     out.join("\n")
+}
+
+fn canonical_ws_key(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn is_terminal_task_state(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "done" | "cancelled" | "archived"
+    )
+}
+
+fn load_worktree_summaries(root: &Path, tasks: &[TaskSummary]) -> Vec<WorktreeSummary> {
+    let Ok(output) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    let root_canon = canonical_ws_key(root);
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut entries: Vec<WorktreeSummary> = Vec::new();
+    let mut cur: Option<WorktreeSummary> = None;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if let Some(e) = cur.take() {
+                entries.push(e);
+            }
+            continue;
+        }
+        if let Some(raw_path) = trimmed.strip_prefix("worktree ") {
+            if let Some(e) = cur.take() {
+                entries.push(e);
+            }
+            let canon = canonical_ws_key(Path::new(raw_path));
+            let display_name = Path::new(&canon)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| canon.clone());
+            cur = Some(WorktreeSummary {
+                is_main: canon == root_canon,
+                path: canon,
+                display_name,
+                branch: None,
+                detached: false,
+                active_tasks: Vec::new(),
+            });
+        } else if let Some(entry) = cur.as_mut() {
+            if let Some(branch) = trimmed.strip_prefix("branch ") {
+                entry.branch = Some(
+                    branch
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(branch)
+                        .to_string(),
+                );
+            } else if trimmed == "detached" {
+                entry.detached = true;
+            }
+        }
+    }
+    if let Some(e) = cur {
+        entries.push(e);
+    }
+
+    for task in tasks {
+        if is_terminal_task_state(&task.state) {
+            continue;
+        }
+        let ws = orbit_core::v4::resolve_workspace(root, &task.workspace);
+        if ws.warning.is_some() {
+            continue;
+        }
+        let canon = canonical_ws_key(Path::new(&ws.path));
+        if let Some(entry) = entries.iter_mut().find(|e| e.path == canon)
+            && !entry.active_tasks.iter().any(|t| t == &task.task)
+        {
+            entry.active_tasks.push(task.task.clone());
+        }
+    }
+    for entry in &mut entries {
+        entry.active_tasks.sort();
+    }
+    entries
 }
 
 #[cfg(test)]

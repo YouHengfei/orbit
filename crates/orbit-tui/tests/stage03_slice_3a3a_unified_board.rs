@@ -848,3 +848,157 @@ fn multi_task_rail_keeps_stage_badges_header_ratios_and_assets_count() {
         "active stage without slices should show task state ready, got: {b01_line:?}"
     );
 }
+
+#[test]
+fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
+    use std::process::Command;
+
+    let tmp = TempRoot::new("tui_worktree_vis");
+    let root = tmp.path();
+
+    // Initialize a real Git repo with one linked worktree (`wt_isolated` on `fix/isolated`).
+    let run_git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(root, &["init", "-b", "main"]);
+    run_git(root, &["config", "user.email", "test@orbit.local"]);
+    run_git(root, &["config", "user.name", "Orbit Test"]);
+    fs::write(root.join(".gitignore"), "/.orbit/\n/ORBIT.md\n").unwrap();
+    fs::write(root.join("README.md"), "wt tui test\n").unwrap();
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-m", "baseline"]);
+
+    let wt_dir = root.parent().unwrap().join(format!(
+        "{}-wt-iso",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    run_git(
+        root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "fix/isolated",
+            wt_dir.to_str().unwrap(),
+        ],
+    );
+    let wt_canon = fs::canonicalize(&wt_dir).unwrap();
+
+    // Seed 3 active tasks:
+    // - `task_wt` isolated in `wt_isolated` with `write_scope`
+    // - `task_m1` and `task_m2` sharing `main` checkout
+    // - `task_missing` pointing to a nonexistent explicit workspace
+    let mut storage = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+    let mut r_wt = CreateTaskRequest::simple("task_wt", "Isolated worktree task", "planner");
+    r_wt.workspace = wt_canon.to_string_lossy().to_string();
+    r_wt.write_scope = "crates/orbit-tui/**".to_string();
+    storage.create_task(r_wt).unwrap();
+
+    let mut r_m1 = CreateTaskRequest::simple("task_m1", "Shared main 1", "planner");
+    r_m1.workspace = "(current workspace)".to_string();
+    storage.create_task(r_m1).unwrap();
+
+    let mut r_m2 = CreateTaskRequest::simple("task_m2", "Shared main 2", "planner");
+    r_m2.workspace = "(current workspace)".to_string();
+    storage.create_task(r_m2).unwrap();
+
+    let missing_path = root.parent().unwrap().join("does-not-exist-tui-wt");
+    let mut r_miss = CreateTaskRequest::simple("task_missing", "Missing ws", "planner");
+    r_miss.workspace = missing_path.to_string_lossy().to_string();
+    storage.create_task(r_miss).unwrap();
+
+    // 1. Focused on `task_wt` (isolated linked worktree):
+    //    - Top Bar shows `fix/isolated` and does NOT warn `shared`
+    //    - Board header shows `fix/isolated` and `scope: crates/orbit-tui/**`
+    //    - Left Rail shows `WORKTREES` (2) while `CLAIMS` stays (0) — zero fake claims!
+    let mut state = new_state(root, "task_wt", false, 160, 44);
+    assert_eq!(
+        state.status.claims.len(),
+        0,
+        "worktrees must NEVER be mirrored into claims"
+    );
+    let screen_wt = buf_text(&render_buf(&state, 160, 44));
+    let top_row_wt = screen_wt.lines().next().unwrap_or("");
+    assert!(
+        top_row_wt.contains("fix/isolated"),
+        "top bar must show active task worktree branch: {top_row_wt:?}"
+    );
+    assert!(
+        !top_row_wt.contains("shared"),
+        "isolated worktree task must NOT show shared warning in top bar: {top_row_wt:?}"
+    );
+    assert!(
+        top_row_wt.contains("Board") && top_row_wt.contains("Diff"),
+        "top bar mode tabs must remain intact and non-overlapping: {top_row_wt:?}"
+    );
+    assert!(
+        screen_wt.contains("scope: crates/orbit-tui/**"),
+        "board header must surface task write_scope: {screen_wt}"
+    );
+    assert!(
+        screen_wt.contains("WORKTREES"),
+        "rail must display read-only collapsible WORKTREES section: {screen_wt}"
+    );
+
+    // Expanding WORKTREES in Rail lists both `main` (with collision tasks) and `fix/isolated` (`task_wt`).
+    state.show_worktrees = true;
+    let screen_expanded = buf_text(&render_buf(&state, 160, 44));
+    assert!(
+        screen_expanded.contains("fix/isolated") && screen_expanded.contains("task_wt"),
+        "expanded WORKTREES rail must show isolated worktree and its task: {screen_expanded}"
+    );
+    assert!(
+        screen_expanded.contains("task_m1")
+            || screen_expanded.contains("shared")
+            || screen_expanded.contains("2 tasks"),
+        "expanded WORKTREES rail must surface shared main worktree ownership: {screen_expanded}"
+    );
+
+    // 2. Focused on `task_m1` (shared `main` checkout with `task_m2`):
+    //    - Top Bar shows `main` AND `shared` warning without colliding with mode tabs
+    //    - Board header shows `shared` warning
+    state.select_task("task_m1".to_string());
+    let screen_shared = buf_text(&render_buf(&state, 160, 44));
+    let top_row_shared = screen_shared.lines().next().unwrap_or("");
+    assert!(
+        top_row_shared.contains("shared") && top_row_shared.contains("Board"),
+        "shared checkout task must show shared warning in top bar alongside intact mode tabs: {top_row_shared:?}"
+    );
+
+    // 3. Focused on `task_missing` (explicit missing workspace):
+    //    - Top Bar shows `missing ws` warning
+    state.select_task("task_missing".to_string());
+    let screen_missing = buf_text(&render_buf(&state, 160, 44));
+    let top_row_missing = screen_missing.lines().next().unwrap_or("");
+    assert!(
+        top_row_missing.contains("missing ws"),
+        "missing workspace task must show missing ws warning in top bar: {top_row_missing:?}"
+    );
+
+    // 4. ASCII mode & narrow 80-col terminal stay strictly ASCII and non-overlapping
+    let state_ascii = new_state(root, "task_m1", true, 80, 32);
+    let screen_ascii = buf_text(&render_buf(&state_ascii, 80, 32));
+    let top_row_ascii = screen_ascii.lines().next().unwrap_or("");
+    assert!(
+        top_row_ascii.is_ascii(),
+        "ASCII mode top bar must contain only ASCII characters: {top_row_ascii:?}"
+    );
+    assert!(
+        top_row_ascii.contains("Board") && top_row_ascii.contains("Diff"),
+        "80-col narrow top bar must keep mode tabs intact: {top_row_ascii:?}"
+    );
+
+    // Clean up external linked worktree directory
+    let _ = fs::remove_dir_all(&wt_dir);
+}
