@@ -1,8 +1,8 @@
 # RFC 0004: Orbit Native Transport & Multi-Client Control Protocol
 
-- **Status:** Proposed — Core Wire & Control Contract under Umbrella Roadmap [#17](https://github.com/orbit-harness/orbit/issues/17)
+- **Status:** In Progress — Spec Merged (PR #21); Phases 1–3 Landed on `main@e435d65`; `termd` Runtime Phase Next under Umbrella Roadmap [#17](https://github.com/orbit-harness/orbit/issues/17)
 - **Tracking Issue:** [#20](https://github.com/orbit-harness/orbit/issues/20)
-- **Base Release:** `v0.3.3` (`c48bfb9`)
+- **Base Release:** `v0.3.3` (`c48bfb9`) · **Last Synced:** 2026-12-27 (`main@e435d65`, CI green)
 - **Created:** 2026-12-26
 - **Related:** [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3+ Unified Architecture) · [Issue #17](https://github.com/orbit-harness/orbit/issues/17) (Long-Term Roadmap & `termd` Umbrella) · [PR #18](https://github.com/orbit-harness/orbit/pull/18) / [Issue #19](https://github.com/orbit-harness/orbit/issues/19) (RFC 0003: `orbit-app` GPUI Document Review PoC) · [orbit/PROTOCOL.md](../../orbit/PROTOCOL.md)
 
@@ -322,16 +322,16 @@ While the internal process architecture of `termd` + `orbit-pty-holder` belongs 
 
 ### 5.1 Pluggable `crates/orbitd/src/transport/` Module & Frozen Trait Contract
 
-Replace the monolithic `crates/orbitd/src/transport.rs` with a modular `crates/orbitd/src/transport/` directory (`mod.rs`, `osc.rs`, `native_termd.rs`, `acp.rs`, `pi_rpc.rs`, `herdr.rs`, `rex.rs`, `tmux.rs`, `orbit_pty.rs`, `cold_resume.rs`, `external_card.rs`).
+Replace the monolithic `crates/orbitd/src/transport.rs` with a modular `crates/orbitd/src/transport/` directory (`mod.rs`, `osc.rs`, `native_termd.rs`, `acp.rs`, `pi_rpc.rs`, `herdr/{README.md,mod.rs}`, `rex/{README.md,mod.rs}`, `tmux.rs`, `orbit_pty.rs`, `cold_resume.rs`, `external_card.rs`) — **landed on `main`**.
 
-1. **Standardized `WatchTarget` Enum (No Free-Form Strings):**
-   Every transport backend exposes how a human can observe the bound seat via a strongly typed enum consumed by CLI, `orbit-tui`, and `orbit-app`:
+1. **Standardized `WatchTarget` Enum & `SeatModel` (No Free-Form Strings):**
+   Every transport backend exposes how a human can observe the bound seat via a strongly typed enum consumed by CLI (`orbit watch`), `orbit-tui`, and `orbit-app`:
    ```rust
    pub enum WatchTarget {
        NativeProtocolEndpoint {
            endpoint: String,       // Unix socket path, Named Pipe, or SSH URI
            term_id: String,
-           role: ClientRole,       // observer | interactive
+           role: WatchClientRole,  // observer | interactive
        },
        ExternalCommand {
            cmd: String,
@@ -343,42 +343,44 @@ Replace the monolithic `crates/orbitd/src/transport.rs` with a modular `crates/o
        },
    }
    ```
-2. **Core `WakeTransport` Capability Surface (Frozen Before Closing Stage 02):**
-   Before Stage 03 (`crates/orbit-protocol`) begins, freeze the core `WakeTransport` method signatures so protocol and `NativeTermdTransport` implementations do not churn the trait:
+2. **Core `WakeTransport` Capability Surface (Frozen Prior to `crates/orbit-protocol`):**
+   Core `WakeTransport` method signatures are frozen so protocol and `NativeTermdTransport` implementations do not churn the trait:
    - `kind(&self) -> TransportKind`
-   - `probe(&self, cfg: &TransportConfig) -> BoxFuture<'_, BackendProbe>` (availability, version, seat model, diagnostic reason)
+   - `probe(&self, cfg: &TransportConfig) -> BoxFuture<'_, BackendProbe>` (availability, version, `SeatModel`, diagnostic reason)
    - `discover_seats(&self, cfg: &TransportConfig) -> BoxFuture<'_, Vec<SeatCandidate>>` (env/server discovery for zero-flag `orbit bind` / `/bind-task`)
-   - `check_readiness(&self, ctx: &WakeContext) -> BoxFuture<'_, ReadinessReport>` (liveness + OSC 7501 rev 0.4 + `draft_wait` / busy state)
-   - `deliver(&self, ctx: &WakeContext) -> BoxFuture<'_, DeliveryReceipt>` (safe, bounded wake injection)
+   - `check_readiness(&self, ctx: &WakeContext) -> BoxFuture<'_, ReadinessReport>` (liveness + bare-shell fail-closed `seat_agent_exited` guard + OSC 7501 rev 0.4 + `draft_wait` / busy state)
+   - `deliver(&self, ctx: &WakeContext) -> BoxFuture<'_, DeliveryReceipt>` (safe, bounded wake injection with handle flag-injection guards)
+   - `deliver_verified(&self, ctx: &WakeContext) -> BoxFuture<'_, DeliveryReceipt>` (default readiness-gated delivery wrapper)
    - `watch_target(&self, seat: &SessionRecord, cfg: &TransportConfig) -> WatchTarget`
 3. **Seat-Model Boundary (Fixed UX Copy):**
-   `orbit install` and `orbit transport doctor` MUST clearly classify backends into two non-overlapping models so users never expect an ACP seat to attach a live terminal window:
-   - **Interactive Terminal seat** (`native_termd`, `herdr`, `rex`, `tmux`): Agent runs inside a live persistent terminal pane/block; `orbitd` wakes that exact session while the user watches/interacts in another window (natively via `orbit-protocol` for `termd`, or via the multiplexer's own client for `herdr`/`rex`/`tmux`).
+   `orbit install`, `orbit watch`, and `orbit transport doctor` MUST clearly classify backends into two non-overlapping models so users never expect an ACP seat to attach a live terminal window:
+   - **Interactive Terminal seat** (`native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`): Agent runs inside a live persistent terminal pane/block; `orbitd` wakes that exact session while the user watches/interacts in another window (natively via `orbit-protocol` for `termd`, or via the multiplexer's own client for `herdr`/`rex`/`tmux`).
    - **Headless ACP seat** (`acp`): Agent executes headless over JSON-RPC stdio; monitored in `orbit tui` `Live` (structured thoughts, foldable tools, inline `[PERM]` cards) and resumed manually via the harness CLI for interactive chat (`WatchTarget::NotSupported`).
 4. **Global & Repo Configuration (`settings.json`) + Default `fallback_order`:**
-   Add an optional `transport` block to `~/.config/orbit/settings.json` (`GlobalSettingsV5`) and `<repo>/.orbit/settings.json` (`RepoSettingsV5`), selectable during `orbit install` and reconfigurable anytime via `orbit transport list | doctor | use <backend> | config`:
+   An optional `transport` block in `~/.config/orbit/settings.json` (`GlobalSettingsV5`) and `<repo>/.orbit/settings.json` (`RepoSettingsV5`), selectable during `orbit install --transport` (and interactive TUI install wizard) and reconfigurable anytime via `orbit transport list | doctor | use <backend> | config`:
    ```json
    "transport": {
      "default": "auto",
      "fallback_order": [
        "native_termd",
-       "herdr",
-       "rex",
-       "tmux",
+       "herdr_pane",
+       "rex_block",
+       "tmux_pane",
        "acp",
        "external_card"
      ],
      "backends": {
-       "native_termd": { "socket": null },
-       "herdr": { "bin": "herdr", "socket": null },
-       "rex": { "bin": "rex" },
-       "tmux": { "bin": "tmux" }
+       "native_termd": { "enabled": true, "socket": null },
+       "herdr_pane": { "enabled": true, "bin": "herdr", "socket": null },
+       "rex_block": { "enabled": true, "bin": "rex" },
+       "tmux_pane": { "enabled": true, "bin": "tmux" }
      }
    }
    ```
-   - Precedence matches Orbit's existing config hierarchy: CLI flags / per-seat `sessions.json` > env > `.orbit/settings.json` > `~/.config/orbit/settings.json` > built-in defaults.
-   - Default `fallback_order` is strictly **`native_termd > herdr > rex > tmux > acp > external_card`**.
-   - `orbit transport doctor` probes each backend in order and **explains why the selected backend won** (e.g., `selected: rex — native_termd: socket absent; herdr: binary not found; rex: server live`).
+   - Precedence matches Orbit's existing config hierarchy: CLI flags / per-seat `sessions.json` > env > `.orbit/settings.json` > `~/.config/orbit/settings.json` > built-in defaults. Short aliases (`herdr`, `rex`, `tmux`, `termd`) are accepted on input and canonicalized on save.
+   - **Trust-gate security boundary:** `backends.*.bin` and `backends.*.socket` overrides in repo-local `.orbit/settings.json` are honored **only** when the repository root is explicitly trusted (`is_root_trusted()`). Untrusted checkouts cannot redirect backend executables or sockets. Malformed settings JSON fails closed without overwriting existing files.
+   - Default `fallback_order` is strictly **`native_termd > herdr_pane > rex_block > tmux_pane > acp > external_card`**.
+   - `orbit transport doctor` probes each backend in order and **explains why the selected backend won** (e.g., `selected: rex_block — native_termd: socket absent; herdr_pane: binary not found; rex_block: server live`).
 5. **`NativeTermdTransport` Semantics (`TransportKind::NativeTermd`):**
    - Extend `TransportKind` in [`crates/orbit-core/src/v5/sessions.rs`](../../crates/orbit-core/src/v5/sessions.rs) with `NativeTermd` (`"native_termd"`, handles `termd://<term_id>` or `termd+ssh://<host>/<term_id>`), `HerdrPane` (`"herdr_pane"` / alias `"herdr"`), and `RexBlock` (`"rex_block"` / alias `"rex"`).
    - `NativeTermdTransport` connects to `termd` with `client_role: "orchestrator"` and maps `session.inject_wake` directly into `DeliveryStatus`:
@@ -406,30 +408,33 @@ To eliminate the current CLI vs. TUI handoff/wake divergence and give `orbit-app
 
 Before locking `crates/orbit-protocol` v2 as stable, CI MUST enforce:
 
-1. **Binary Frame Golden Tests:** Round-trip tests for all 10 frame kinds (`0x01`–`0x0A`), big-endian header boundaries, fragmented TCP/pipe/socket reads, oversized frame (`> 4 MiB`) rejection, and unknown frame kind rejection.
-2. **Fail-Closed Handshake Tests:** Version range mismatch, missing required capability, and `remote_authority_required: true` rejections MUST return `fallback_allowed: false` and close the transport without local execution.
-3. **OSC 7501 rev 0.4 Conformance Tests:** Real payload vectors from Pi `1.1+` and Claude Code `2.1.295+`, base64 UTF-8/CJK decoding, `state=clear`, capability query `OSC 7501 ; ? ST` reply, `4 KiB` sequence cap, and `256`-record cap (plus backward-compat recognition for legacy `v0.3.3` unit tests during transition).
-4. **Multi-Client Arbitration & Backpressure Tests:**
-   - `observer` sending `DATA_IN` or `session.claim_size_leader` is rejected.
+1. **Binary Frame Golden Tests *(Landed & Enforced in CI)*:** Round-trip tests for all 10 frame kinds (`0x01`–`0x0A`), big-endian header boundaries, fragmented TCP/pipe/socket reads, oversized frame (`> 4 MiB`) and bounded decoder cap (`MAX_DECODER_BUFFER_BYTES`) rejection, and unknown frame kind rejection.
+2. **Fail-Closed Handshake Tests *(Landed & Enforced in CI)*:** Version range mismatch, sub-minimum negotiated version, framing mismatch, role-capability mismatch (`observer_mode` / `automatic_input`), missing required capability, and `remote_authority_required: true` (`remote_pty`) rejections MUST return `fallback_allowed: false` and close the transport without local execution.
+3. **OSC 7501 rev 0.4 Conformance Tests *(Landed & Enforced in CI)*:** Real payload vectors from Pi `1.1+` and Claude Code `2.1.295+`, base64 UTF-8/CJK decoding, `state=clear`, capability query `OSC 7501 ; ? ST` reply, `4 KiB` sequence cap, and `256`-record cap (plus backward-compat recognition for legacy `v0.3.3` unit tests during transition).
+4. **Multi-Client Arbitration & Backpressure Tests *(Landed in `orbit-protocol` unit/integration tests; live PTY E2E in Stage 04)*:**
+   - `observer` sending `DATA_IN` or `session.claim_size_leader` is rejected; duplicate `channel_id` is rejected without evicting the active Size Leader; Size Leader ownership tracks `leader_channel_id` rather than `client_id` alone.
    - Non-leader `RESIZE` is ignored without mutating PTY size.
-   - `AUTOMATIC_INPUT` defers (`draft_wait_deferred`) during active `DATA_IN` quiet window or OSC 7577 dirty draft, and never alters `FOCUS` or `last_human_input_ms`.
-   - A stalled `observer` with `0` remaining `CREDIT` does not delay `DATA_OUT` delivery to an active `interactive` leader.
-5. **Action Parity Tests:** `orbit-cli` and `orbit-tui` calling `crates/orbit-actions::handoff` produce identical `.orbit/tasks/<id>/events.jsonl` and `.orbit/inbox/<role>.jsonl` wake tickets under both `manual` and `always-on` modes.
-6. **External Terminal Reliability & `tmux` Wake-Up E2E Tests:**
-   - Pre-Stage-02 spike verifying `rex` / `herdr` socket/CLI behavior across **streaming output**, **idle prompt**, and **unsent human draft** states to validate `draft_wait` accuracy and prevent premature wakes.
-   - Automated `tmux_pane` wake-up E2E test suite verifying live pane wake delivery, `draft_wait` deferral on unsent drafts and busy TUI footers, OSC 7501 rev 0.4 busy deferral, and `seat_unverifiable` / `seat_offline` fail-closed guards.
+   - `AUTOMATIC_INPUT` defers (`draft_wait_deferred`) during active `DATA_IN` quiet window (including backward wall-clock fail-closed handling) or OSC 7577 dirty draft, bounds `op_id` dedup memory FIFO, and never alters `FOCUS` or `last_human_input_ms`.
+   - A stalled `observer` with `0` remaining `CREDIT` does not delay `DATA_OUT` delivery to an active `interactive` leader, and `CREDIT(0)` does not trigger resync amplification.
+5. **Action Parity & Idempotency Tests *(Landed & Enforced in CI)*:** `orbit-cli` and `orbit-tui` calling `crates/orbit-actions::handoff` produce identical `.orbit/tasks/<id>/events.jsonl` and `.orbit/inbox/<role>.jsonl` wake tickets under both `manual` and `always-on` modes, with `op_id` replay short-circuiting inline decisions, wake enqueueing, and `hop_count`.
+6. **External Terminal Reliability & Wake-Up E2E Tests *(Landed & Enforced in CI + Live Rex/Herdr Verified)*:**
+   - Empirical spikes and API boundary specs (`crates/orbitd/src/transport/rex/README.md`, `crates/orbitd/src/transport/herdr/README.md`) verified across **streaming output**, **idle prompt**, and **unsent human draft** states to validate `draft_wait` accuracy and prevent premature wakes.
+   - Automated `tmux_pane`, `rex_block`, and `herdr_pane` wake-up E2E + CLI `bind`/`watch`/`transport` test suites verifying live pane wake delivery, `draft_wait` deferral on unsent drafts and busy TUI footers, OSC 7501 rev 0.4 busy deferral, bare-shell `seat_agent_exited`, handle flag-injection guards, and `seat_unverifiable` / `seat_offline` fail-closed guards.
+7. **Reconnect & Lost-ACK Non-Duplication Gate *(Required in Stage 04)*:**
+   - Negative fixture (incorporating [#17](https://github.com/orbit-harness/orbit/issues/17) community review): if `termd` accepts `session.inject_wake` / `AUTOMATIC_INPUT` for logical `op_id` bound to `(task, run, input_digest)` but the ACK is lost during reconnect or fallback, a timeout alone MUST NOT cause a second injection under a fresh transport/connection ID; `orbitd` reconciles against `EffectJournal` and `termd`'s `duplicate_op` response (or stops with an explicit Human Gate Decision Card) and handles late original ACKs safely.
 
 ---
 
-## 7. Phased Rollout Under Umbrella [#17](https://github.com/orbit-harness/orbit/issues/17)
+## 7. Phased Rollout & Current Schedule Under Umbrella [#17](https://github.com/orbit-harness/orbit/issues/17)
 
-| Stage | Deliverable | Dependencies / Parallelism |
-|---|---|---|
-| **Stage 01** *(RFC Stage 0 — starts immediately)* | Upgrade `parse_osc_prompt_state()` to OSC 7501 rev 0.4 + introduce `crates/orbit-actions` to unify CLI/TUI handoff & wake evaluation + add `tmux_pane` wake-up E2E test coverage | Zero new system deps; parallel with RFC 0003 ([#19](https://github.com/orbit-harness/orbit/issues/19)) |
-| **Stage 02a** *(Pre-Adapter Reliability Spike)* | Bounded verification of `rex` / `herdr` (and `tmux`) behavior under streaming output, idle prompt, and unsent draft to prove `draft_wait` stability before writing adapters | Gates Stage 02b external adapters |
-| **Stage 02b** *(Modular `transport/` & Trait Freeze)* | Split `crates/orbitd/src/transport/` + **freeze `WakeTransport` & `WatchTarget` signatures** + implement `rex` / `herdr` / hardened `tmux` + global/repo `transport` config (`fallback_order`: `native_termd > herdr > rex > tmux > acp > external_card`) + `orbit transport` CLI + install wizard step | Freezes transport trait before Stage 03 |
-| **Stage 03** *(RFC Stage 1)* | Create `crates/orbit-protocol` (wire types, binary codec, handshake wrapper over `orbit_core::v5::wire`, golden & arbitration contract tests) | Pure Rust; no Zig or GPU deps; aligns to frozen `WakeTransport` / `WatchTarget` |
-| **Stage 04** *(RFC Stages 2–3)* | Minimal `termd` + `orbit-pty-holder` + `libghostty-vt 1.x` server implementing RFC 0004 + `NativeTermdTransport` in `orbitd/src/transport/native_termd.rs` + `orbit/PROTOCOL.md` v2 update + wire `orbit-tui` Live (`observer` mode) & converge with `orbit-app` ([#19](https://github.com/orbit-harness/orbit/issues/19)) | Depends on Stage 03; validates `libghostty-vt` cross-platform build cost |
+| Stage | Status | Deliverable | Verification / Notes |
+|---|---|---|---|
+| **RFC 0004 Spec** | **Done** | Spec review & merge of `docs/rfcs/0004-native-transport-protocol.md` | Merged via PR #21 (`dc63107`); links & schedule synced (`e435d65`+) |
+| **Stage 01** *(RFC Stage 0)* | **Done** | Upgrade `parse_osc_prompt_state()` to OSC 7501 rev 0.4 + introduce `crates/orbit-actions` to unify CLI/TUI handoff & wake evaluation + add `tmux_pane` wake-up E2E test coverage | Landed on `main`; zero new system deps |
+| **Stage 02a** *(Pre-Adapter Reliability Spike & `tmux` Hardening)* | **Done** | Modular `crates/orbitd/src/transport/` split + empirical `tmux` / `rex` / `herdr` reliability spikes (streaming vs. idle vs. unsent draft) + bare-shell `seat_agent_exited` fail-closed guard + `DaemonRuntime` defer backoff + `orbit watch` | Landed on `main`; API boundary READMEs tracked in `transport/{rex,herdr}/README.md` |
+| **Stage 02b** *(External Adapters, Trait Freeze & Config CLI)* | **Done** | **Frozen `WakeTransport` & `WatchTarget` signatures** + `rex_block` (`RexBlockTransport`) + `herdr_pane` (`HerdrPaneTransport`) + `NativeTermd` placeholder + global/repo `transport` config (`fallback_order`: `native_termd > herdr_pane > rex_block > tmux_pane > acp > external_card`, trust-gated repo `bin`/`socket`) + `orbit transport list \| doctor \| use \| config` + `orbit install --transport` & TUI wizard step | Landed on `main`; verified live E2E over both `rex_block` (7/7 autonomous wakes) and `herdr_pane` |
+| **Stage 03** *(RFC Stage 1 — `crates/orbit-protocol` & Hardening)* | **Done** | Pure-Rust `crates/orbit-protocol` (Phase 1 NDJSON fail-closed handshake wrapper over `orbit_core::v5::wire`, Phase 2 9-byte BE binary mux `0x01`–`0x0A`, Channel-0 RPC schemas, `SessionArbitrator` + credit backpressure engine, golden & arbitration contract tests) + pre-push security/protocol/actions/orbitd hardening & regression suites | Landed on `main@e435d65`; GitHub Actions **CI** (`52043449441`) & **Docs** (`52043449519`) green |
+| **Stage 04** *(RFC Stages 2–3 — `termd` Runtime & Native Client)* | **Next** | Minimal `termd` + `orbit-pty-holder` + pluggable `VtEngine` (`libghostty-vt 1.x` feature-gated + pure-Rust default) implementing RFC 0004 (incl. lost-ACK / reconnect dedup gate) + live `NativeTermdTransport` (`ClientRole::Orchestrator`) in `orbitd/src/transport/native_termd.rs` + `orbit/PROTOCOL.md` v2 Tier A/B update + wire `orbit-tui` Live (`ClientRole::Observer`) & converge with `orbit-app` ([#19](https://github.com/orbit-harness/orbit/issues/19)) | Next milestone; validates `libghostty-vt` cross-platform build cost |
 
 ---
 
