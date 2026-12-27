@@ -67,15 +67,25 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let state_str = t.map(|t| t.state.as_str()).unwrap_or("ready");
                     let is_selected_task = state.selected_task.as_deref() == Some(task_id.as_str());
                     let task_live = state.task_live.get(task_id);
+                    let task_waiting_user = !*closed
+                        && (task_live.is_some_and(|s| s.is_waiting_user())
+                            || (is_selected_task && state.live_runtime.is_any_role_waiting_user()));
                     let task_working = !*closed
+                        && !task_waiting_user
                         && (task_live.is_some_and(|s| s.is_working())
                             || (is_selected_task && state.live_runtime.is_any_role_working()));
+                    let display_state = if task_waiting_user {
+                        "review"
+                    } else if task_working {
+                        "working"
+                    } else {
+                        state_str
+                    };
                     let icon = if task_working {
                         sym.working_spinner(state.anim_frame)
                     } else {
-                        sym.state_icon(state_str)
+                        sym.state_icon(display_state)
                     };
-                    let display_state = if task_working { "working" } else { state_str };
                     let expanded = !*closed && state.expanded_tasks.contains(task_id);
                     let fold_ic = if *closed {
                         " "
@@ -86,6 +96,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let state_color = if *closed {
                         theme.muted
+                    } else if task_waiting_user {
+                        theme.warning
                     } else if task_working {
                         theme.accent
                     } else if *needs_attention {
@@ -120,7 +132,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         name_st = name_st.add_modifier(Modifier::BOLD);
                     }
                     let mut state_st = Style::default().fg(state_color);
-                    if task_working {
+                    if task_working || task_waiting_user {
                         state_st = state_st.add_modifier(Modifier::BOLD);
                     }
                     ListItem::new(Line::from(vec![

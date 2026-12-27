@@ -61,6 +61,11 @@ impl TaskLiveSnapshot {
         self.runtime.is_any_role_working()
     }
 
+    /// Whether any role bound to this task is paused awaiting human choice or command approval.
+    pub fn is_waiting_user(&self) -> bool {
+        self.runtime.is_any_role_waiting_user()
+    }
+
     /// Ordered list of currently working role names (`planner`, `executor`, etc.).
     pub fn working_roles(&self) -> Vec<&str> {
         self.runtime
@@ -113,12 +118,15 @@ pub fn classify_tasks_with_live<'a>(
             };
             let unassigned = holder.is_empty() || holder.eq_ignore_ascii_case("(unassigned)");
             let snap = task_live.get(&t.task);
-            let is_live_working = snap.is_some_and(TaskLiveSnapshot::is_working);
+            let is_waiting_user = snap.is_some_and(TaskLiveSnapshot::is_waiting_user);
+            let is_live_working =
+                !is_waiting_user && snap.is_some_and(TaskLiveSnapshot::is_working);
             let has_pending_card = snap
                 .and_then(|s| s.v5.as_ref())
                 .is_some_and(|v| !v.pending_cards().is_empty());
             if st == "blocked"
                 || has_pending_card
+                || is_waiting_user
                 || unassigned
                 || stale_tasks.contains(t.task.as_str())
                 || (st == "review" && !is_live_working)

@@ -524,7 +524,29 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let mut rendered = state.render_document(content_w);
     if matches!(state.active_doc, BoardDocKind::State) {
         let sym = SymbolSet::for_ascii(state.ascii);
-        if !state.live_runtime.in_flight_roles.is_empty() {
+        if !state.live_runtime.waiting_user_roles.is_empty() {
+            let roles_txt = state.live_runtime.waiting_user_roles.join(", ");
+            if let Some(state_line) = rendered
+                .lines
+                .iter_mut()
+                .find(|line| line.spans.iter().any(|s| s.content.as_ref() == "State: "))
+            {
+                state_line
+                    .spans
+                    .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
+                state_line.spans.push(Span::styled(
+                    format!("{} review ({roles_txt})", sym.state_icon("review")),
+                    Style::default()
+                        .fg(theme.warning)
+                        .bg(theme.panel_bg)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                if state.wrap_lines {
+                    state_line.spans =
+                        crate::views::truncate_styled_spans(&state_line.spans, content_w as usize);
+                }
+            }
+        } else if !state.live_runtime.in_flight_roles.is_empty() {
             let roles_txt = state.live_runtime.in_flight_roles.join(", ");
             if let Some(state_line) = rendered
                 .lines

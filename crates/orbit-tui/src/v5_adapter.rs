@@ -129,6 +129,7 @@ pub fn load_all_sessions(root: &Path) -> Vec<SessionRecord> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleActivity {
     Working,
+    Review,
     Queued,
     Idle,
     Exited,
@@ -140,6 +141,7 @@ impl RoleActivity {
     pub fn label(self) -> &'static str {
         match self {
             Self::Working => "working",
+            Self::Review => "review",
             Self::Queued => "queued",
             Self::Idle => "idle",
             Self::Exited => "exited",
@@ -149,6 +151,20 @@ impl RoleActivity {
     }
 }
 
+/// Live per-seat turn state inferred from local harness session transcripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarnessTurnState {
+    /// Actively thinking, streaming, or executing a non-gated tool.
+    Working,
+    /// Blocked waiting for human choice or command authorization (e.g. `ask_question`,
+    /// `AskUserQuestion`, `ExitPlanMode`, or `run_command` with `BypassSandbox: true`).
+    WaitingUser,
+    /// Verified local session transcript exists and its latest turn has finished.
+    Idle,
+    /// Transcript file unavailable, remote host, unsupported harness, or ambiguous bucket.
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveRuntimeState {
     pub daemon_running: bool,
@@ -156,6 +172,7 @@ pub struct LiveRuntimeState {
     pub role_activity: BTreeMap<String, RoleActivity>,
     pub pending_inbox: BTreeMap<String, usize>,
     pub in_flight_roles: Vec<String>,
+    pub waiting_user_roles: Vec<String>,
     pub settled_tickets: BTreeSet<String>,
 }
 
@@ -165,6 +182,13 @@ impl LiveRuntimeState {
             .values()
             .any(|a| *a == RoleActivity::Working)
             || !self.in_flight_roles.is_empty()
+    }
+
+    pub fn is_any_role_waiting_user(&self) -> bool {
+        self.role_activity
+            .values()
+            .any(|a| *a == RoleActivity::Review)
+            || !self.waiting_user_roles.is_empty()
     }
 }
 
@@ -351,24 +375,41 @@ pub fn compute_task_live_runtime(
     }
 
     // Probe local harness session transcript files (Antigravity `transcript.jsonl`, Pi session
-    // `.jsonl`, Claude Code `.jsonl`) for bound live seats — using exact `acp_session_id` when
-    // present, or unclaimed fallback only when unambiguous (<= 1 unbound live seat in bucket).
+    // `.jsonl`, Claude Code `.jsonl`) for non-exited seats — using exact `acp_session_id` even
+    // when OS PID liveness is `Unverifiable` (e.g. `rex_block`/`herdr_pane`/`tmux_pane` bound
+    // inside a sandbox), or unclaimed fallback for `Live` seats when unambiguous.
+    let mut transcript_states: BTreeMap<String, HarnessTurnState> = BTreeMap::new();
+    let mut waiting_user_roles: HashSet<String> = HashSet::new();
     for seat in sessions {
-        if seat.liveness == LivenessState::Live
-            && probe_harness_session_working_scoped(
-                seat,
-                all_claimed_sids,
-                ambiguous_unclaimed_buckets,
-                Some(root),
-            )
-        {
-            in_flight_roles.insert(seat.role.clone());
+        if seat.liveness == LivenessState::Exited {
+            continue;
+        }
+        let t_state = probe_harness_session_state_scoped(
+            seat,
+            all_claimed_sids,
+            ambiguous_unclaimed_buckets,
+            Some(root),
+        );
+        transcript_states.insert(seat.role.clone(), t_state);
+        match t_state {
+            HarnessTurnState::Working => {
+                in_flight_roles.insert(seat.role.clone());
+            }
+            HarnessTurnState::WaitingUser => {
+                in_flight_roles.remove(&seat.role);
+                waiting_user_roles.insert(seat.role.clone());
+            }
+            HarnessTurnState::Idle | HarnessTurnState::Unavailable => {}
         }
     }
 
     let mut sorted_in_flight: Vec<String> = in_flight_roles.iter().cloned().collect();
     sorted_in_flight.sort();
     rt.in_flight_roles = sorted_in_flight;
+
+    let mut sorted_waiting: Vec<String> = waiting_user_roles.iter().cloned().collect();
+    sorted_waiting.sort();
+    rt.waiting_user_roles = sorted_waiting;
 
     for role in ["planner", "executor", "reviewer", "solo"] {
         let pending = if let Some(tid) = task_id {
@@ -390,7 +431,8 @@ pub fn compute_task_live_runtime(
         }
     }
 
-    // Derive live activity per role combining OS PID liveness, daemon effects, inbox & task state
+    // Derive live activity per role combining OS PID liveness, local transcript state,
+    // daemon effects, inbox & task state.
     let task_running = v5.is_some_and(|t| t.state == WorkState::Running);
     let next_role_hint = v5.map(|t| t.next.to_ascii_lowercase()).unwrap_or_default();
 
@@ -402,28 +444,68 @@ pub fn compute_task_live_runtime(
         } else {
             seat_fb.map(|s| s.liveness)
         };
+        let t_state = transcript_states
+            .get(role)
+            .copied()
+            .unwrap_or(HarnessTurnState::Unavailable);
+        let owns_running_slice = v5.is_some_and(|t| {
+            t.slices.iter().any(|s| {
+                s.state == WorkState::Running
+                    && s.owner
+                        .as_deref()
+                        .is_some_and(|o| o.eq_ignore_ascii_case(role))
+            })
+        });
+        let owns_running_next = task_running && next_role_hint.starts_with(role);
+        let pending = rt.pending_inbox.get(role).copied().unwrap_or(0);
+
         let activity = match liveness {
             None => RoleActivity::Unbound,
             Some(LivenessState::Exited) => RoleActivity::Exited,
-            Some(LivenessState::Unverifiable) => RoleActivity::Unverifiable,
-            Some(LivenessState::Live) => {
-                let owns_running_slice = v5.is_some_and(|t| {
-                    t.slices.iter().any(|s| {
-                        s.state == WorkState::Running
-                            && s.owner
-                                .as_deref()
-                                .is_some_and(|o| o.eq_ignore_ascii_case(role))
-                    })
-                });
-                let owns_running_next = task_running && next_role_hint.starts_with(role);
-                if in_flight_roles.contains(role) || owns_running_slice || owns_running_next {
-                    RoleActivity::Working
-                } else if rt.pending_inbox.get(role).copied().unwrap_or(0) > 0 {
-                    RoleActivity::Queued
-                } else {
-                    RoleActivity::Idle
+            Some(LivenessState::Unverifiable) => match t_state {
+                HarnessTurnState::WaitingUser => RoleActivity::Review,
+                HarnessTurnState::Working => RoleActivity::Working,
+                HarnessTurnState::Idle => {
+                    if in_flight_roles.contains(role) {
+                        RoleActivity::Working
+                    } else if pending > 0 {
+                        RoleActivity::Queued
+                    } else {
+                        RoleActivity::Idle
+                    }
                 }
-            }
+                HarnessTurnState::Unavailable => {
+                    if in_flight_roles.contains(role) {
+                        RoleActivity::Working
+                    } else if pending > 0 {
+                        RoleActivity::Queued
+                    } else {
+                        RoleActivity::Unverifiable
+                    }
+                }
+            },
+            Some(LivenessState::Live) => match t_state {
+                HarnessTurnState::WaitingUser => RoleActivity::Review,
+                HarnessTurnState::Working => RoleActivity::Working,
+                HarnessTurnState::Idle => {
+                    if in_flight_roles.contains(role) {
+                        RoleActivity::Working
+                    } else if pending > 0 {
+                        RoleActivity::Queued
+                    } else {
+                        RoleActivity::Idle
+                    }
+                }
+                HarnessTurnState::Unavailable => {
+                    if in_flight_roles.contains(role) || owns_running_slice || owns_running_next {
+                        RoleActivity::Working
+                    } else if pending > 0 {
+                        RoleActivity::Queued
+                    } else {
+                        RoleActivity::Idle
+                    }
+                }
+            },
         };
         rt.role_activity.insert(role.to_string(), activity);
     }
@@ -796,12 +878,30 @@ pub fn probe_harness_session_working_scoped(
     ambiguous_buckets: &HashSet<String>,
     fallback_root: Option<&Path>,
 ) -> bool {
+    probe_harness_session_state_scoped(seat, claimed_sids, ambiguous_buckets, fallback_root)
+        == HarnessTurnState::Working
+}
+
+/// Rich 4-valued transcript state probe (`Working` / `WaitingUser` / `Idle` / `Unavailable`).
+///
+/// Uses exact `acp_session_id` on local seats even when OS PID liveness is `Unverifiable`
+/// (e.g. `rex_block`/`herdr_pane`/`tmux_pane` bound inside a sandbox), and falls back to the
+/// newest unclaimed transcript only for `Live` seats in unambiguous `(harness, cwd)` buckets.
+pub fn probe_harness_session_state_scoped(
+    seat: &SessionRecord,
+    claimed_sids: &HashSet<String>,
+    ambiguous_buckets: &HashSet<String>,
+    fallback_root: Option<&Path>,
+) -> HarnessTurnState {
+    if !orbit_core::v5::acp_catalog::is_local_host(seat.host.as_deref()) {
+        return HarnessTurnState::Unavailable;
+    }
     let Some(home) = std::env::var_os("ORBIT_HOME")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
     else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
     let harness = seat
         .harness
@@ -816,16 +916,19 @@ pub fn probe_harness_session_working_scoped(
         .filter(|s| !s.is_empty())
     {
         return match harness.as_str() {
-            "antigravity" | "agy" => probe_antigravity_transcript(&home, sid),
-            "pi" => probe_pi_session(&home, seat.cwd.as_deref(), sid),
-            "claude-code" | "claude" => probe_claude_session(&home, sid),
-            _ => false,
+            "antigravity" | "agy" => probe_antigravity_transcript_state(&home, sid),
+            "pi" => probe_pi_session_state(&home, seat.cwd.as_deref(), sid),
+            "claude-code" | "claude" => probe_claude_session_state(&home, sid),
+            _ => HarnessTurnState::Unavailable,
         };
+    }
+    if seat.liveness != LivenessState::Live {
+        return HarnessTurnState::Unavailable;
     }
     if let Some(bucket) = unclaimed_fallback_bucket(seat, fallback_root)
         && ambiguous_buckets.contains(&bucket)
     {
-        return false;
+        return HarnessTurnState::Unavailable;
     }
     let effective_cwd: Option<String> = seat
         .cwd
@@ -835,26 +938,29 @@ pub fn probe_harness_session_working_scoped(
         .map(str::to_string)
         .or_else(|| fallback_root.map(|r| r.to_string_lossy().to_string()));
     match harness.as_str() {
-        "pi" => probe_latest_unclaimed_pi_session(&home, effective_cwd.as_deref(), claimed_sids),
-        "antigravity" | "agy" => probe_latest_unclaimed_antigravity_transcript(&home, claimed_sids),
-        "claude-code" | "claude" => {
-            probe_latest_unclaimed_claude_session(&home, effective_cwd.as_deref(), claimed_sids)
+        "pi" => {
+            probe_latest_unclaimed_pi_session_state(&home, effective_cwd.as_deref(), claimed_sids)
         }
-        _ => false,
+        "antigravity" | "agy" => {
+            probe_latest_unclaimed_antigravity_transcript_state(&home, claimed_sids)
+        }
+        "claude-code" | "claude" => probe_latest_unclaimed_claude_session_state(
+            &home,
+            effective_cwd.as_deref(),
+            claimed_sids,
+        ),
+        _ => HarnessTurnState::Unavailable,
     }
 }
 
-fn file_mtime_within(path: &Path, max_age: Duration) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    let Ok(mtime) = meta.modified() else {
-        return false;
-    };
-    SystemTime::now()
-        .duration_since(mtime)
-        .map(|age| age <= max_age)
-        .unwrap_or(true)
+fn file_mtime_age(path: &Path) -> Option<Duration> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    Some(
+        SystemTime::now()
+            .duration_since(mtime)
+            .unwrap_or(Duration::ZERO),
+    )
 }
 
 fn read_tail_json_lines(path: &Path, initial_bytes: u64) -> Vec<Value> {
@@ -904,41 +1010,172 @@ fn antigravity_tool_call_name(tc: &Value) -> &str {
         .unwrap_or("")
 }
 
-fn is_antigravity_transcript_working(path: &Path, max_age: Duration) -> bool {
-    if !file_mtime_within(path, max_age) {
+fn antigravity_tool_call_args(tc: &Value) -> Option<&serde_json::Map<String, Value>> {
+    tc.get("args")
+        .and_then(Value::as_object)
+        .or_else(|| tc.get("arguments").and_then(Value::as_object))
+}
+
+fn json_val_is_truthy(v: &Value) -> bool {
+    v.as_bool().unwrap_or(false)
+        || v.as_str()
+            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+}
+
+fn antigravity_tool_call_bypass_sandbox(tc: &Value) -> bool {
+    let Some(args) = antigravity_tool_call_args(tc) else {
         return false;
+    };
+    args.get("BypassSandbox")
+        .or_else(|| args.get("bypass_sandbox"))
+        .is_some_and(json_val_is_truthy)
+}
+
+fn antigravity_tool_call_wait_ms(tc: &Value) -> u64 {
+    let Some(args) = antigravity_tool_call_args(tc) else {
+        return 10_000;
+    };
+    let raw = args
+        .get("WaitMsBeforeAsync")
+        .or_else(|| args.get("wait_ms_before_async"));
+    let parsed = raw.and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+    });
+    parsed.unwrap_or(10_000).clamp(500, 10_000)
+}
+
+/// Waiting-for-user states stay visible for up to 30 minutes even if the user steps away.
+const WAITING_USER_MAX_AGE: Duration = Duration::from_secs(1800);
+/// Brief grace window before flipping `BypassSandbox: true` to `WaitingUser`, so instant
+/// "always allowed" commands (<2s) never flicker to review.
+const BYPASS_SANDBOX_APPROVAL_GRACE: Duration = Duration::from_secs(2);
+
+fn classify_antigravity_transcript(path: &Path, working_max_age: Duration) -> HarnessTurnState {
+    let Some(age) = file_mtime_age(path) else {
+        return HarnessTurnState::Unavailable;
+    };
+    if age > WAITING_USER_MAX_AGE {
+        return HarnessTurnState::Idle;
     }
     let entries = read_tail_json_lines(path, 256 * 1024);
     let Some(last) = entries.last() else {
-        return false;
+        return HarnessTurnState::Idle;
     };
     let ty = last.get("type").and_then(Value::as_str).unwrap_or("");
     let status = last.get("status").and_then(Value::as_str).unwrap_or("");
-    let tool_calls = last.get("tool_calls").and_then(Value::as_array);
-    let has_active_tool_calls = tool_calls.is_some_and(|calls| {
-        !calls.is_empty()
-            && !calls.iter().all(|tc| {
-                matches!(
-                    antigravity_tool_call_name(tc).to_ascii_lowercase().as_str(),
-                    "ask_question" | "askuserquestion"
-                )
-            })
-    });
-    if !status.is_empty() && !status.eq_ignore_ascii_case("DONE") {
-        return true;
+
+    // Explicit running/pending statuses are always Working while within `working_max_age`.
+    if status.eq_ignore_ascii_case("RUNNING")
+        || status.eq_ignore_ascii_case("IN_PROGRESS")
+        || status.eq_ignore_ascii_case("PENDING")
+    {
+        return if age <= working_max_age {
+            HarnessTurnState::Working
+        } else {
+            HarnessTurnState::Idle
+        };
     }
+    // Canceled turns are immediately idle.
+    if status.eq_ignore_ascii_case("CANCELED") || status.eq_ignore_ascii_case("CANCELLED") {
+        return HarnessTurnState::Idle;
+    }
+
+    // Inspect pending (unresolved) tool calls from the latest PLANNER_RESPONSE (scanning back
+    // across any partial GENERIC results in a parallel tool batch, stopping at USER_INPUT).
+    let mut generic_after = 0usize;
+    let mut any_running_after = false;
+    let mut latest_planner: Option<&Value> = None;
+    for entry in entries.iter().rev() {
+        let ety = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        let est = entry.get("status").and_then(Value::as_str).unwrap_or("");
+        match ety {
+            "PLANNER_RESPONSE" => {
+                latest_planner = Some(entry);
+                break;
+            }
+            "USER_INPUT" => break,
+            "GENERIC" => {
+                generic_after += 1;
+                if est.eq_ignore_ascii_case("RUNNING") || est.eq_ignore_ascii_case("IN_PROGRESS") {
+                    any_running_after = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(planner) = latest_planner
+        && let Some(calls) = planner.get("tool_calls").and_then(Value::as_array)
+        && !calls.is_empty()
+        && generic_after < calls.len()
+        && !any_running_after
+    {
+        let has_ask_user = calls.iter().any(|tc| {
+            matches!(
+                antigravity_tool_call_name(tc).to_ascii_lowercase().as_str(),
+                "ask_question" | "askuserquestion"
+            )
+        });
+        if has_ask_user {
+            return HarnessTurnState::WaitingUser;
+        }
+        let has_bypass_cmd = calls.iter().any(|tc| {
+            antigravity_tool_call_name(tc).eq_ignore_ascii_case("run_command")
+                && antigravity_tool_call_bypass_sandbox(tc)
+        });
+        if has_bypass_cmd {
+            return if age >= BYPASS_SANDBOX_APPROVAL_GRACE {
+                HarnessTurnState::WaitingUser
+            } else {
+                HarnessTurnState::Working
+            };
+        }
+        // In strict/non-sandbox approval mode, even a regular `run_command` without
+        // `BypassSandbox: true` can pause at an authorization prompt. Since non-prompted
+        // `run_command` always returns or backgrounds within `WaitMsBeforeAsync` (<=10s),
+        // staying frozen past `max(wait_s, 5) + 6` seconds without any GENERIC entry signals
+        // a human authorization prompt.
+        let max_cmd_wait_ms = calls
+            .iter()
+            .filter(|tc| antigravity_tool_call_name(tc).eq_ignore_ascii_case("run_command"))
+            .map(antigravity_tool_call_wait_ms)
+            .max();
+        if let Some(wait_ms) = max_cmd_wait_ms {
+            let approval_grace = Duration::from_secs((wait_ms / 1000).max(5) + 6);
+            if age >= approval_grace {
+                return HarnessTurnState::WaitingUser;
+            }
+        }
+        return if age <= working_max_age {
+            HarnessTurnState::Working
+        } else {
+            HarnessTurnState::Idle
+        };
+    }
+
+    if age > working_max_age {
+        return HarnessTurnState::Idle;
+    }
+
     match ty {
-        "USER_INPUT" => true,
-        // `GENERIC` with `status: "DONE"` is emitted right after tool results before the next
-        // `PLANNER_RESPONSE` (usually <10s), or occasionally as a trailing idle event. Cap its
-        // working window to 15s so finished turns flip promptly back to `idle`.
-        "GENERIC" => file_mtime_within(path, Duration::from_secs(15)),
-        "PLANNER_RESPONSE" => has_active_tool_calls,
-        _ => false,
+        "USER_INPUT" => HarnessTurnState::Working,
+        // `GENERIC` (`DONE` or `ERROR` tool result) is emitted right before the next
+        // `PLANNER_RESPONSE` (usually <10s), or occasionally as a trailing idle event.
+        // Cap its working window to 15s so finished/errored turns flip promptly back to `idle`.
+        "GENERIC" => {
+            if age <= Duration::from_secs(15) {
+                HarnessTurnState::Working
+            } else {
+                HarnessTurnState::Idle
+            }
+        }
+        "PLANNER_RESPONSE" => HarnessTurnState::Idle,
+        _ => HarnessTurnState::Idle,
     }
 }
 
-fn probe_antigravity_transcript(home: &Path, sid: &str) -> bool {
+fn probe_antigravity_transcript_state(home: &Path, sid: &str) -> HarnessTurnState {
     let path = home
         .join(".gemini")
         .join("antigravity-cli")
@@ -947,16 +1184,16 @@ fn probe_antigravity_transcript(home: &Path, sid: &str) -> bool {
         .join(".system_generated")
         .join("logs")
         .join("transcript.jsonl");
-    is_antigravity_transcript_working(&path, Duration::from_secs(300))
+    classify_antigravity_transcript(&path, Duration::from_secs(300))
 }
 
-fn probe_latest_unclaimed_antigravity_transcript(
+fn probe_latest_unclaimed_antigravity_transcript_state(
     home: &Path,
     claimed_sids: &HashSet<String>,
-) -> bool {
+) -> HarnessTurnState {
     let brain_dir = home.join(".gemini").join("antigravity-cli").join("brain");
     let Ok(entries) = fs::read_dir(&brain_dir) else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
     let mut newest: Option<(SystemTime, PathBuf)> = None;
     for ent in entries.flatten() {
@@ -979,7 +1216,7 @@ fn probe_latest_unclaimed_antigravity_transcript(
         };
         if SystemTime::now()
             .duration_since(mtime)
-            .is_ok_and(|age| age > Duration::from_secs(180))
+            .is_ok_and(|age| age > WAITING_USER_MAX_AGE)
         {
             continue;
         }
@@ -988,7 +1225,8 @@ fn probe_latest_unclaimed_antigravity_transcript(
         }
     }
     newest
-        .is_some_and(|(_, path)| is_antigravity_transcript_working(&path, Duration::from_secs(180)))
+        .map(|(_, path)| classify_antigravity_transcript(&path, Duration::from_secs(180)))
+        .unwrap_or(HarnessTurnState::Unavailable)
 }
 
 fn pi_cwd_slug(cwd: &str) -> String {
@@ -1030,9 +1268,12 @@ fn find_pi_session_file(home: &Path, cwd: Option<&str>, sid: &str) -> Option<Pat
     None
 }
 
-fn is_pi_session_file_working(path: &Path, max_age: Duration) -> bool {
-    if !file_mtime_within(path, max_age) {
-        return false;
+fn classify_pi_session_file(path: &Path, max_age: Duration) -> HarnessTurnState {
+    let Some(age) = file_mtime_age(path) else {
+        return HarnessTurnState::Unavailable;
+    };
+    if age > WAITING_USER_MAX_AGE {
+        return HarnessTurnState::Idle;
     }
     let entries = read_tail_json_lines(path, 256 * 1024);
     let Some(last_msg) = entries
@@ -1040,34 +1281,52 @@ fn is_pi_session_file_working(path: &Path, max_age: Duration) -> bool {
         .rev()
         .find(|v| v.get("type").and_then(Value::as_str) == Some("message"))
     else {
-        return false;
+        return HarnessTurnState::Idle;
     };
     let Some(msg) = last_msg.get("message") else {
-        return false;
+        return HarnessTurnState::Idle;
     };
     let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
     let stop = msg.get("stopReason").and_then(Value::as_str);
+    if role == "assistant"
+        && stop == Some("toolUse")
+        && let Some(content) = msg.get("content").and_then(Value::as_array)
+        && content.iter().any(|b| {
+            b.get("type").and_then(Value::as_str) == Some("toolCall")
+                && b.get("name").and_then(Value::as_str).is_some_and(|n| {
+                    matches!(
+                        n.to_ascii_lowercase().as_str(),
+                        "ask_question" | "askuserquestion"
+                    )
+                })
+        })
+    {
+        return HarnessTurnState::WaitingUser;
+    }
+    if age > max_age {
+        return HarnessTurnState::Idle;
+    }
     match role {
-        "user" | "toolResult" => true,
-        "assistant" => stop.is_none() || stop == Some("toolUse"),
-        _ => false,
+        "user" | "toolResult" => HarnessTurnState::Working,
+        "assistant" if stop.is_none() || stop == Some("toolUse") => HarnessTurnState::Working,
+        _ => HarnessTurnState::Idle,
     }
 }
 
-fn probe_pi_session(home: &Path, cwd: Option<&str>, sid: &str) -> bool {
+fn probe_pi_session_state(home: &Path, cwd: Option<&str>, sid: &str) -> HarnessTurnState {
     let Some(path) = find_pi_session_file(home, cwd, sid) else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
-    is_pi_session_file_working(&path, Duration::from_secs(300))
+    classify_pi_session_file(&path, Duration::from_secs(300))
 }
 
-fn probe_latest_unclaimed_pi_session(
+fn probe_latest_unclaimed_pi_session_state(
     home: &Path,
     cwd: Option<&str>,
     claimed_sids: &HashSet<String>,
-) -> bool {
+) -> HarnessTurnState {
     let Some(cwd_str) = cwd else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
     let dir = home
         .join(".pi")
@@ -1075,7 +1334,7 @@ fn probe_latest_unclaimed_pi_session(
         .join("sessions")
         .join(pi_cwd_slug(cwd_str));
     let Ok(entries) = fs::read_dir(&dir) else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
     let mut newest: Option<(SystemTime, PathBuf)> = None;
     for ent in entries.flatten() {
@@ -1097,7 +1356,7 @@ fn probe_latest_unclaimed_pi_session(
         };
         if SystemTime::now()
             .duration_since(mtime)
-            .is_ok_and(|age| age > Duration::from_secs(300))
+            .is_ok_and(|age| age > WAITING_USER_MAX_AGE)
         {
             continue;
         }
@@ -1105,52 +1364,81 @@ fn probe_latest_unclaimed_pi_session(
             newest = Some((mtime, path));
         }
     }
-    newest.is_some_and(|(_, path)| is_pi_session_file_working(&path, Duration::from_secs(300)))
+    newest
+        .map(|(_, path)| classify_pi_session_file(&path, Duration::from_secs(300)))
+        .unwrap_or(HarnessTurnState::Unavailable)
 }
 
-fn is_claude_session_file_working(path: &Path, max_age: Duration) -> bool {
-    if !file_mtime_within(path, max_age) {
-        return false;
+fn classify_claude_session_file(path: &Path, max_age: Duration) -> HarnessTurnState {
+    let Some(age) = file_mtime_age(path) else {
+        return HarnessTurnState::Unavailable;
+    };
+    if age > WAITING_USER_MAX_AGE {
+        return HarnessTurnState::Idle;
     }
     let entries = read_tail_json_lines(path, 256 * 1024);
     let Some(last) = entries.last() else {
-        return false;
+        return HarnessTurnState::Idle;
     };
     let ty = last.get("type").and_then(Value::as_str).unwrap_or("");
     let stop = last
         .get("message")
         .and_then(|m| m.get("stop_reason"))
         .and_then(Value::as_str);
-    ty == "user" || stop == Some("tool_use")
+    if stop == Some("tool_use")
+        && let Some(content) = last
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+        && content.iter().any(|b| {
+            b.get("type").and_then(Value::as_str) == Some("tool_use")
+                && b.get("name").and_then(Value::as_str).is_some_and(|n| {
+                    matches!(
+                        n.to_ascii_lowercase().as_str(),
+                        "askuserquestion" | "ask_question" | "exitplanmode"
+                    )
+                })
+        })
+    {
+        return HarnessTurnState::WaitingUser;
+    }
+    if age > max_age {
+        return HarnessTurnState::Idle;
+    }
+    if ty == "user" || stop == Some("tool_use") {
+        HarnessTurnState::Working
+    } else {
+        HarnessTurnState::Idle
+    }
 }
 
-fn probe_claude_session(home: &Path, sid: &str) -> bool {
+fn probe_claude_session_state(home: &Path, sid: &str) -> HarnessTurnState {
     let base = home.join(".claude").join("projects");
     let target = format!("{sid}.jsonl");
     let Ok(dirs) = fs::read_dir(&base) else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
     for ent in dirs.flatten() {
         let candidate = ent.path().join(&target);
         if candidate.is_file() {
-            return is_claude_session_file_working(&candidate, Duration::from_secs(120));
+            return classify_claude_session_file(&candidate, Duration::from_secs(120));
         }
     }
-    false
+    HarnessTurnState::Unavailable
 }
 
-fn probe_latest_unclaimed_claude_session(
+fn probe_latest_unclaimed_claude_session_state(
     home: &Path,
     cwd: Option<&str>,
     claimed_sids: &HashSet<String>,
-) -> bool {
+) -> HarnessTurnState {
     let Some(cwd_str) = cwd else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
     let slug = format!("-{}", cwd_str.trim().trim_matches('/').replace('/', "-"));
     let dir = home.join(".claude").join("projects").join(slug);
     let Ok(entries) = fs::read_dir(&dir) else {
-        return false;
+        return HarnessTurnState::Unavailable;
     };
     let mut newest: Option<(SystemTime, PathBuf)> = None;
     for ent in entries.flatten() {
@@ -1170,7 +1458,7 @@ fn probe_latest_unclaimed_claude_session(
         };
         if SystemTime::now()
             .duration_since(mtime)
-            .is_ok_and(|age| age > Duration::from_secs(120))
+            .is_ok_and(|age| age > WAITING_USER_MAX_AGE)
         {
             continue;
         }
@@ -1178,7 +1466,9 @@ fn probe_latest_unclaimed_claude_session(
             newest = Some((mtime, path));
         }
     }
-    newest.is_some_and(|(_, path)| is_claude_session_file_working(&path, Duration::from_secs(120)))
+    newest
+        .map(|(_, path)| classify_claude_session_file(&path, Duration::from_secs(120)))
+        .unwrap_or(HarnessTurnState::Unavailable)
 }
 
 /// GPFS/NFS-safe mtime/size signature covering both v4 Markdown, v5 JSON SSOT, daemon & inbox files.

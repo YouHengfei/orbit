@@ -655,8 +655,13 @@ fn scene8_and_scene9_multi_seat_ambiguity_guard_ask_question_and_unfocused_new_t
             .role_activity
             .get("planner")
             .copied(),
-        Some(RoleActivity::Idle),
-        "ask_question tool_call waits for user input and must report Idle"
+        Some(RoleActivity::Review),
+        "ask_question tool_call waits for user choice and must report Review"
+    );
+    let (att, _, _) = app.classified_tasks();
+    assert!(
+        att.iter().any(|t| t.task == "task_ci"),
+        "task paused on ask_question must move into NEEDS YOU"
     );
 
     // Scene 9: While UNFOCUSED (`FocusLost`), creating a brand-new task on disk must trigger
@@ -817,6 +822,250 @@ fn scene10_review_task_moves_to_active_while_working_and_palette_row_removed() {
     assert!(items.iter().any(|i| i.id == "act:mode"));
     assert!(items.iter().any(|i| i.id == "act:wake"));
     assert!(items.iter().any(|i| i.id == "act:tab_live"));
+
+    unsafe {
+        if let Some(v) = prev_home {
+            std::env::set_var("ORBIT_HOME", v);
+        } else {
+            std::env::remove_var("ORBIT_HOME");
+        }
+    }
+}
+
+fn write_file_with_age_secs(path: &Path, content: &str, age_secs: u64) {
+    fs::write(path, content).unwrap();
+    if age_secs > 0 {
+        let target = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(age_secs))
+            .unwrap();
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(target).unwrap();
+    }
+}
+
+#[test]
+fn scene11_bypass_sandbox_authorization_syncs_review_and_unverif_rex_seat_tracks_live() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = TempRepo::new("scene11");
+    let fake_home = repo.dir.join("_fake_home");
+    let agy_dir =
+        fake_home.join(".gemini/antigravity-cli/brain/conv-bugfix/.system_generated/logs");
+    fs::create_dir_all(&agy_dir).unwrap();
+    let transcript = agy_dir.join("transcript.jsonl");
+
+    // Seed a `running` task mirroring `orbit_bug_fix`: `rex_block` planner seat bound inside a
+    // sandbox so `pid: None` (`liveness == Unverifiable`), WITH explicit `acp_session_id`.
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("bugfix_rex", "Bugfix Rex sync", "planner/agy-rex");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    rw.apply_handoff(HandoffV5Request {
+        task_id: "bugfix_rex".to_string(),
+        actor: "planner/agy-rex".to_string(),
+        next: Some("planner/agy-rex — analyze and fix".to_string()),
+        state: Some(WorkState::Running),
+        stage: None,
+        msg: "Start bugfix".to_string(),
+        blocked_by: None,
+        evidence: Vec::new(),
+        expected_revision: None,
+        op_id: None,
+        inbox_target_role: None,
+    })
+    .unwrap();
+    drop(rw);
+
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: "bugfix_rex".to_string(),
+            role: "planner".to_string(),
+            session_id: "planner/agy-rex".to_string(),
+            harness: Some("antigravity".to_string()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex://block:01a2b51a-f002-7ca2-962b-9e3c00d6a489".to_string()),
+            acp_session_id: Some("conv-bugfix".to_string()),
+            cwd: None,
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+
+    let prev_home = std::env::var_os("ORBIT_HOME");
+    unsafe {
+        std::env::set_var("ORBIT_HOME", &fake_home);
+    }
+
+    // 1. Planner actively running a tool call -> MUST report Working (NOT stuck on `unverif`!),
+    //    stay in ACTIVE, and render `running (planner)` on Board State line.
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"README.md\"}}]}\n",
+        0,
+    );
+    let status = load_status_auto(&repo.dir).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("bugfix_rex".into()),
+        false,
+        false,
+        (130, 36),
+    );
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Working),
+        "rex_block seat with pid:None (Unverifiable) + exact acp_session_id must report Working"
+    );
+    let (_, act, _) = app.classified_tasks();
+    assert!(act.iter().any(|t| t.task == "bugfix_rex"));
+    let screen_working = render_text(&app, 130, 36);
+    assert!(
+        screen_working.contains("running (planner)"),
+        "Board State line must show live running (planner), got:\n{screen_working}"
+    );
+    assert!(
+        !screen_working.contains("unverif"),
+        "active rex_block planner with verified transcript must not show unverif"
+    );
+
+    // 2. Fresh (<2s) BypassSandbox: "true" command stays Working so instant auto-allowed cmds don't flicker.
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"BypassSandbox\":\"true\",\"CommandLine\":\"gh issue list\",\"WaitMsBeforeAsync\":\"5000\"}}]}\n",
+        0,
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Working),
+        "fresh (<2s) BypassSandbox tool call stays Working during grace window"
+    );
+
+    // 3. Once BypassSandbox: "true" sits >=3s without GENERIC result -> user authorization prompt!
+    //    Must flip RoleActivity::Review, move task from ACTIVE -> NEEDS YOU (even while state.md
+    //    says `State: running`!), stop working spinner, and show `review` on Board + Rail!
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"BypassSandbox\":\"true\",\"CommandLine\":\"gh issue list\",\"WaitMsBeforeAsync\":\"5000\"}}]}\n",
+        4,
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Review),
+        "BypassSandbox authorization prompt must flip planner to RoleActivity::Review"
+    );
+    assert!(!app.task_live["bugfix_rex"].is_working());
+    assert!(app.task_live["bugfix_rex"].is_waiting_user());
+    let (att, act, _) = app.classified_tasks();
+    assert!(
+        att.iter().any(|t| t.task == "bugfix_rex"),
+        "task waiting for BypassSandbox authorization must move to NEEDS YOU"
+    );
+    assert!(!act.iter().any(|t| t.task == "bugfix_rex"));
+    let screen_review = render_text(&app, 130, 36);
+    assert!(
+        screen_review.contains("review (planner)"),
+        "Board State line must show review (planner), got:\n{screen_review}"
+    );
+    let rail_row = screen_review
+        .lines()
+        .skip(3)
+        .find(|l| l.contains("bugfix_rex"))
+        .expect("bugfix_rex rail row");
+    assert!(
+        rail_row.contains("review") && !rail_row.contains("working"),
+        "Left Rail must display review (not working) while waiting for authorization, got: {rail_row:?}"
+    );
+
+    // 4. User authorizes script -> GENERIC result arrives -> flips right back to Working + ACTIVE!
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"BypassSandbox\":\"true\",\"CommandLine\":\"gh issue list\",\"WaitMsBeforeAsync\":\"5000\"}}]}\n{\"type\":\"GENERIC\",\"status\":\"DONE\",\"exit_code\":0}\n",
+        0,
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Working),
+        "approving script and receiving GENERIC must resume Working"
+    );
+    let (att, act, _) = app.classified_tasks();
+    assert!(!att.iter().any(|t| t.task == "bugfix_rex"));
+    assert!(act.iter().any(|t| t.task == "bugfix_rex"));
+
+    // 5. Strict-mode normal run_command (WaitMsBeforeAsync=5000) frozen 15s -> also Review!
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"./script.sh\",\"WaitMsBeforeAsync\":\"5000\"}}]}\n",
+        15,
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Review),
+        "normal run_command frozen past WaitMsBeforeAsync+6s must also flip to Review"
+    );
+
+    // 6. Canceled turn or completed PLANNER_RESPONSE -> Idle (NOT stuck Working despite State: running).
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"GENERIC\",\"status\":\"CANCELED\"}\n",
+        0,
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Idle),
+        "CANCELED transcript status must immediately report Idle"
+    );
+
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[]}\n",
+        0,
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Idle),
+        "verified idle transcript on rex_block planner must report Idle (not unverif or ghost working)"
+    );
 
     unsafe {
         if let Some(v) = prev_home {
