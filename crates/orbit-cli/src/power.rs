@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,10 @@ use orbit_core::root::{ROOT_INDEX, STATE_DIR, safe_relative_path};
 use orbit_core::storage::{JsonlDirStorage, OpenMode, Storage};
 use orbit_core::v4::reader::{check_task, is_valid_task_id, read_global_status, read_task_status};
 use orbit_core::v4::resolve_workspace;
-use orbit_core::v5::schema::{LivenessState, OrbitEvent, V5_EVENTS_FILE, V5_STATE_FILE};
-use orbit_core::v5::sessions::{list_sessions, set_task_workspace};
+use orbit_core::v5::schema::{
+    ExecutionMode, LivenessState, OrbitEvent, TaskStateV5, V5_EVENTS_FILE, V5_STATE_FILE,
+};
+use orbit_core::v5::sessions::{list_sessions, set_task_workspace, write_scopes_overlap};
 use orbit_core::v5::{evaluate_claim_liveness, now_rfc3339};
 use serde::{Deserialize, Serialize};
 
@@ -590,6 +593,7 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
     }
 
     // Check v5 tasks & torn JSONL tails without mutating disk.
+    let mut active_v5_tasks: Vec<TaskStateV5> = Vec::new();
     let tasks_dir = root.join(STATE_DIR).join("tasks");
     if tasks_dir.is_dir()
         && let Ok(entries) = fs::read_dir(&tasks_dir)
@@ -626,6 +630,7 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
                                     ));
                                 }
                             }
+                            active_v5_tasks.push(state);
                         }
                     }
                     Err(err) => report.issues.push(format!("v5 task '{task_id}': {err}")),
@@ -694,6 +699,90 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
             report
                 .issues
                 .push(format!("unreadable v4 task '{}': {}", bad.task, bad.error));
+        }
+    }
+
+    // Workspace, worktree, write_scope, and bound-seat health checks (read-only).
+    if matches!(mode, RepoStorageMode::V5 | RepoStorageMode::Mixed) && !active_v5_tasks.is_empty() {
+        let mut tasks_by_ws: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut ws_by_task: BTreeMap<String, (String, bool)> = BTreeMap::new();
+
+        for state in &active_v5_tasks {
+            let ws = resolve_workspace(root, &state.workspace);
+            if ws.warning.is_some() {
+                report.issues.push(format!(
+                    "missing workspace for active task '{}': {}",
+                    state.task_id, state.workspace
+                ));
+            } else {
+                let ws_canon = canonical_path_string(Path::new(&ws.path));
+                tasks_by_ws
+                    .entry(ws_canon.clone())
+                    .or_default()
+                    .push(state.task_id.clone());
+                ws_by_task.insert(state.task_id.clone(), (ws_canon, ws.is_worktree));
+            }
+        }
+
+        for (ws_path, mut tids) in tasks_by_ws {
+            if tids.len() >= 2 {
+                tids.sort();
+                report.warnings.push(format!(
+                    "shared checkout {}: active tasks {} share one working tree; isolate with `orbit worktree add --task <id>`",
+                    ws_path,
+                    tids.join(", ")
+                ));
+            }
+        }
+
+        for i in 0..active_v5_tasks.len() {
+            for j in (i + 1)..active_v5_tasks.len() {
+                let a = &active_v5_tasks[i];
+                let b = &active_v5_tasks[j];
+                let overlaps = write_scopes_overlap(&a.write_scope, &b.write_scope);
+                if !overlaps.is_empty() {
+                    let pairs: Vec<String> = overlaps
+                        .into_iter()
+                        .map(|(ta, tb)| format!("{ta} <-> {tb}"))
+                        .collect();
+                    report.warnings.push(format!(
+                        "overlapping write_scope between '{}' and '{}': {}",
+                        a.task_id,
+                        b.task_id,
+                        pairs.join(", ")
+                    ));
+                }
+            }
+        }
+
+        let active_map: BTreeMap<&str, &TaskStateV5> = active_v5_tasks
+            .iter()
+            .map(|t| (t.task_id.as_str(), t))
+            .collect();
+        for seat in list_sessions(root, None).unwrap_or_default() {
+            let Some(task) = active_map.get(seat.task_id.as_str()) else {
+                continue;
+            };
+            if let Some((task_ws_canon, is_wt)) = ws_by_task.get(&seat.task_id)
+                && *is_wt
+                && let Some(scwd) = seat.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty())
+            {
+                let scwd_canon = canonical_path_string(Path::new(scwd));
+                if scwd_canon != *task_ws_canon {
+                    report.warnings.push(format!(
+                        "seat cwd mismatch on '{}' ({}): seat cwd '{}' differs from task workspace '{}'",
+                        seat.task_id, seat.role, scwd_canon, task_ws_canon
+                    ));
+                }
+            }
+            if task.execution_mode == ExecutionMode::AlwaysOn
+                && seat.liveness == LivenessState::Unverifiable
+            {
+                report.warnings.push(format!(
+                    "unverifiable seat on always-on task '{}' ({} / {}): wakes will fail closed until rebound with live pid/metadata",
+                    seat.task_id, seat.role, seat.session_id
+                ));
+            }
         }
     }
 

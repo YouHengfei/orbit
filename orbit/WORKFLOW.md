@@ -55,13 +55,13 @@ are workspace-relative unless `ORBIT.md` sets another root.
 
 ## 4. Parallel work and claims
 
-- **Stay in the current checkout by default** for single-goal work. Add a worktree
-  only on edit conflict or user request (confirm path; editable `.venv` unisolated;
-  remove at closure); share one canonical root.
-- Scope ≠ ownership: map namespaces in `shared/README.md`, check occupancy, claim via
-  `orbit` CLI (`--pid`/`--ttl`; vendored `coord.py`), release on stop. Promote assets to
-  `shared/{scripts,baselines}/` and register in `shared/README.md`. Never kill jobs or
-  steal claims.
+- **Stay in the current checkout by default** for one task; isolate concurrent tasks
+  via one worktree + branch (`--worktree`/`worktree add --task`, shared by Planner &
+  Executor; confirm path; editable `.venv` unisolated; remove at closure) and
+  `--write-scope`.
+- Scope ≠ ownership: map namespaces in `shared/README.md`, claim via `orbit`
+  (`--pid`/`--ttl`), release on stop. Promote assets to `shared/` and register them.
+  Never kill jobs or steal claims.
 
 ## 5. Git, closure and gates
 

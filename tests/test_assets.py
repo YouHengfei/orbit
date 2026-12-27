@@ -95,6 +95,8 @@ class AssetTests(unittest.TestCase):
             "external_card",
             "already bound",
             "--acp-session",
+            "--worktree",
+            "unverifiable",
         ):
             self.assertIn(required, create_skill)
         self.assertIn(
@@ -134,6 +136,7 @@ class AssetTests(unittest.TestCase):
             "Check current session binding first",
             "already bound",
             "--acp-session",
+            "unverifiable",
         ):
             self.assertIn(required, skill)
         openai_yaml = (SKILLS / "bind-task/agents/openai.yaml").read_text(encoding="utf-8")
@@ -270,6 +273,7 @@ class AssetTests(unittest.TestCase):
         self.assertIn("`cowork` (default:", workflow)
         self.assertIn("or `solo`", workflow)
         self.assertIn("Stay in the current checkout by default", workflow)
+        self.assertIn("worktree add --task", workflow)
         self.assertIn("editable `.venv`", workflow)
         self.assertIn("re-read `WORKFLOW.md`", workflow)
         self.assertIn("Multi-stage tasks", workflow)

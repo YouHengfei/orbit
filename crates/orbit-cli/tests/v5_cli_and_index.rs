@@ -2121,3 +2121,174 @@ fn scenario_16_bind_honors_task_workspace_warns_shared_cwd_and_unverifiable_prob
         "sandboxed/unprobed local multiplexer bind must loudly warn about unverifiable liveness: {bind_u_stderr}"
     );
 }
+
+#[test]
+fn scenario_17_doctor_detects_shared_checkout_missing_workspace_seat_mismatch_scope_overlap_and_unverifiable_seat()
+ {
+    let area = &TempArea::new("doctor_ws_health");
+    let root = area.root();
+    init_git_repo(root);
+    write_file(root, ".gitignore", "/.orbit/\n/ORBIT.md\n");
+    write_file(root, "README.md", "baseline\n");
+    commit_all(root, "baseline");
+
+    // 1. Two non-terminal tasks sharing the main checkout AND overlapping write_scope
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "doc_shared_a",
+            "--goal",
+            "Shared A",
+            "--by",
+            "planner/p1",
+            "--write-scope",
+            "crates/orbitd/**",
+        ],
+    ));
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "doc_shared_b",
+            "--goal",
+            "Shared B",
+            "--by",
+            "planner/p1",
+            "--write-scope",
+            "crates/orbitd/src/lanes.rs",
+        ],
+    ));
+
+    // 2. Active task with a valid linked worktree, but seat bound with mismatched --cwd (main root)
+    let wt_dir = area.base().join("doc_wt_c");
+    let wt_arg = wt_dir.to_string_lossy().into_owned();
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "doc_wt_c",
+            "--goal",
+            "Isolated C",
+            "--by",
+            "planner/p1",
+            "--worktree",
+            &wt_arg,
+        ],
+    ));
+    let live_pid = std::process::id().to_string();
+    success_json(&orbit_root(
+        area,
+        &[
+            "bind",
+            "--task",
+            "doc_wt_c",
+            "--role",
+            "executor",
+            "--session",
+            "executor/c",
+            "--transport",
+            "tmux_pane",
+            "--handle",
+            "%60",
+            "--pid",
+            &live_pid,
+            "--cwd",
+            &root.to_string_lossy(),
+        ],
+    ));
+
+    // 3. Unverifiable seat on an always_on task (sandboxed rex_block without PID)
+    success_json(&orbit_root(
+        area,
+        &[
+            "bind",
+            "--task",
+            "doc_shared_a",
+            "--role",
+            "planner",
+            "--session",
+            "planner/a-sandbox",
+            "--transport",
+            "rex_block",
+            "--handle",
+            "rex://block:00000000-0000-0000-0000-000000000001",
+        ],
+    ));
+
+    // First doctor run: no missing workspace yet -> ok=true, but warnings surface shared checkout,
+    // overlapping write_scope, seat cwd mismatch, and unverifiable seat!
+    let doc1 = orbit_root(area, &["doctor", "--format", "json"]);
+    assert_exit(&doc1, 0);
+    let doc1_json = stdout_json(&doc1);
+    assert_eq!(
+        doc1_json["ok"], true,
+        "warnings alone keep ok=true: {doc1_json}"
+    );
+    let warnings: Vec<String> = doc1_json["warnings"]
+        .as_array()
+        .expect("warnings array")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        warnings.iter().any(|w| w.contains("shared checkout")
+            && w.contains("doc_shared_a")
+            && w.contains("doc_shared_b")),
+        "doctor must warn on shared checkout across active tasks: {warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("write_scope")
+            && w.contains("doc_shared_a")
+            && w.contains("doc_shared_b")),
+        "doctor must warn on overlapping write_scope: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("seat cwd mismatch") && w.contains("doc_wt_c")),
+        "doctor must warn on seat cwd differing from task workspace: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("unverifiable seat") && w.contains("doc_shared_a")),
+        "doctor must warn on unverifiable seat on always_on task: {warnings:?}"
+    );
+
+    // 4. Active task pointing at a missing workspace path -> doctor flags issue (ok=false, exit 1)
+    let missing_wt = area.base().join("missing_wt_d");
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "doc_missing_d",
+            "--goal",
+            "Missing worktree",
+            "--by",
+            "planner/p1",
+            "--workspace",
+            &missing_wt.to_string_lossy(),
+        ],
+    ));
+    let doc2 = orbit_root(area, &["doctor", "--format", "json"]);
+    assert_exit(&doc2, 1);
+    let doc2_json = stdout_json(&doc2);
+    assert_eq!(doc2_json["ok"], false);
+    let issues: Vec<String> = doc2_json["issues"]
+        .as_array()
+        .expect("issues array")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.contains("missing workspace") && i.contains("doc_missing_d")),
+        "doctor must flag missing explicit workspace as an issue: {issues:?}"
+    );
+}
