@@ -20,8 +20,8 @@
 
 In `v0.3.3`, Orbit ships a working Rust workspace (`orbit-core`, `orbit-index`, `orbit-cli`, `orbit-tui`, `orbitd`) with v5 `JsonlDir` storage, human-bound role seats (`.orbit/sessions.json`), per-role `EffectWorker` lanes, and a 3-Tier `WakeTransport` ladder. Four structural gaps block the next stage outlined in [#17](https://github.com/orbit-harness/orbit/issues/17):
 
-1. **No shared multi-client terminal transport:** [`crates/orbitd/src/transport.rs`](../../crates/orbitd/src/transport.rs) runs `OrbitPtyTransport` in-process via `portable-pty` without a separate PTY holder or multiplexed client protocol. Meanwhile, `orbit-tui` ([`crates/orbit-tui/src/v5_adapter.rs`](../../crates/orbit-tui/src/v5_adapter.rs)) polls `.orbit/daemon/effects.jsonl`, `acp_events.jsonl`, and local harness transcripts instead of attaching to live terminal streams and structured status events.
-2. **Placeholder OSC 7501 parsing:** `parse_osc_prompt_state()` in [`crates/orbitd/src/transport.rs`](../../crates/orbitd/src/transport.rs) currently matches synthetic semicolon tokens (`7501;idle`, `7501;ready;draft=0`) rather than **OSC 7501 Program Status Protocol rev 0.4** (`key=value:key=value`, base64-encoded `msg`/`title`, and the mandatory `OSC 7501 ; ? ST` capability query reply required by Pi `1.1+` and Claude Code `2.1.295+`).
+1. **No shared multi-client terminal transport:** [`crates/orbitd/src/transport/mod.rs`](../../crates/orbitd/src/transport/mod.rs) runs `OrbitPtyTransport` in-process via `portable-pty` without a separate PTY holder or multiplexed client protocol. Meanwhile, `orbit-tui` ([`crates/orbit-tui/src/v5_adapter.rs`](../../crates/orbit-tui/src/v5_adapter.rs)) polls `.orbit/daemon/effects.jsonl`, `acp_events.jsonl`, and local harness transcripts instead of attaching to live terminal streams and structured status events.
+2. **Placeholder OSC 7501 parsing:** `parse_osc_prompt_state()` in [`crates/orbitd/src/transport/osc.rs`](../../crates/orbitd/src/transport/osc.rs) currently matches synthetic semicolon tokens (`7501;idle`, `7501;ready;draft=0`) rather than **OSC 7501 Program Status Protocol rev 0.4** (`key=value:key=value`, base64-encoded `msg`/`title`, and the mandatory `OSC 7501 ; ? ST` capability query reply required by Pi `1.1+` and Claude Code `2.1.295+`).
 3. **Unclear client vs. server boundary for external transports:** External fallbacks (`PiRpcTransport`, `AcpTransport`, `TmuxPaneTransport`, `ColdResumeTransport`, `ExternalCardTransport`) live inside `orbitd` alongside crash-safe `EffectJournal` accounting. Putting external transport adapters directly inside `orbit-tui` or `orbit-app` would duplicate wake policy, break crash recovery, and split state across clients.
 4. **Divergent client mutation logic:** Today `orbit-cli` evaluates always-on wake policy on cross-role handoffs while `orbit-tui`'s `execute_handoff` only records the handoff. Additionally, [`orbit/PROTOCOL.md`](../../orbit/PROTOCOL.md) only documents external `coord.py` UI plugins and does not yet formalize first-party Rust clients (`orbit-tui`, `orbit-app`).
 
@@ -285,7 +285,7 @@ Once upgraded (`framed: true`), every message in both directions is a big-endian
 
 ### 4.2 Real OSC 7501 rev 0.4 & OSC 7577 Telemetry
 
-`termd` (and the Phase 0 parser upgrade in `crates/orbitd/src/transport.rs`) MUST implement **Mitchell Hashimoto's OSC 7501 Program Status Protocol rev 0.4** rather than ad-hoc semicolon tokens:
+`termd` (and the Phase 0 parser upgrade in `crates/orbitd/src/transport/osc.rs`) MUST implement **Mitchell Hashimoto's OSC 7501 Program Status Protocol rev 0.4** rather than ad-hoc semicolon tokens:
 
 1. **Capability Query Reply (Mandatory):**
    - Harnesses such as Pi `1.1+` and Claude Code `2.1.295+` probe terminal support with `ESC ] 7501 ; ? ST` (or `BEL`) before emitting status reports.
@@ -307,7 +307,7 @@ Once upgraded (`framed: true`), every message in both directions is a big-endian
    4. **Human Typing Guard (`require_empty_draft: true`):**
       - If OSC 7577 reports `draft_non_empty == true` → return `draft_wait_deferred`.
       - If `now_ms - last_human_input_ms < quiet_window_ms` (default `2500ms`) → return `draft_wait_deferred`.
-      - If OSC 7577 is absent, inspect the visible prompt rows of the `libghostty-vt` screen buffer using the prompt/footer heuristic (matching `has_unsent_draft()` in [`crates/orbitd/src/transport.rs`](../../crates/orbitd/src/transport.rs)); if unsent text is detected → return `draft_wait_deferred`.
+      - If OSC 7577 is absent, inspect the visible prompt rows of the `libghostty-vt` screen buffer using the prompt/footer heuristic (matching `has_unsent_draft()` in [`crates/orbitd/src/transport/osc.rs`](../../crates/orbitd/src/transport/osc.rs)); if unsent text is detected → return `draft_wait_deferred`.
    5. Otherwise, write `text` (plus `\r` when `submit_cr == true`, using bracketed paste when supported and multiline-safe single-line compaction) to the PTY **without** updating `last_human_input_ms` or altering `FOCUS`.
 
 ### 4.3 `termd` Restart Continuity (`orbit-pty-holder` Seam)
