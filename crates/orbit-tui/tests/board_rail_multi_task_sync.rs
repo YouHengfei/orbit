@@ -1067,6 +1067,135 @@ fn scene11_bypass_sandbox_authorization_syncs_review_and_unverif_rex_seat_tracks
         "verified idle transcript on rex_block planner must report Idle (not unverif or ghost working)"
     );
 
+    // 7. CHECKPOINT or ERROR_MESSAGE after a BypassSandbox PLANNER_RESPONSE terminates the pending
+    //    tool window and must NOT falsely stick in Review.
+    for boundary in ["CHECKPOINT", "ERROR_MESSAGE"] {
+        write_file_with_age_secs(
+            &transcript,
+            &format!(
+                "{{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{{\"name\":\"run_command\",\"args\":{{\"BypassSandbox\":\"true\"}}}}]}}\n{{\"type\":\"{boundary}\",\"status\":\"DONE\"}}\n"
+            ),
+            4,
+        );
+        app.reduce(AppEvent::TickLog);
+        assert_eq!(
+            app.task_live["bugfix_rex"]
+                .runtime
+                .role_activity
+                .get("planner")
+                .copied(),
+            Some(RoleActivity::Idle),
+            "{boundary} after BypassSandbox PLANNER_RESPONSE must NOT falsely report Review"
+        );
+    }
+
+    // 8. JSON-stringified args and double-quoted scalar BypassSandbox values still trigger Review.
+    write_file_with_age_secs(
+        &transcript,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":\"{\\\"BypassSandbox\\\":\\\"\\\\\\\"true\\\\\\\"\\\"}\"}]}\n",
+        4,
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Review),
+        "stringified args + quoted BypassSandbox scalar must still flip to Review"
+    );
+
+    // 9. Simultaneous cowork: planner in Review + executor Working -> Board State line shows BOTH
+    //    `review (planner)` and `running (executor)`, while task stays in NEEDS YOU.
+    let pi_dir = fake_home
+        .join(".pi/agent/sessions")
+        .join(pi_slug(&repo.dir));
+    fs::create_dir_all(&pi_dir).unwrap();
+    fs::write(
+        pi_dir.join("2026-12-27_pi-bugfix.jsonl"),
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"run tests\"}}\n",
+    )
+    .unwrap();
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: "bugfix_rex".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/pi-rex".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex://block:01a2b51a-843b-76f9-b166-1ac9845bf0ab".to_string()),
+            acp_session_id: Some("pi-bugfix".to_string()),
+            cwd: Some(repo.dir.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Review)
+    );
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("executor")
+            .copied(),
+        Some(RoleActivity::Working)
+    );
+    let screen_dual = render_text(&app, 130, 36);
+    assert!(
+        screen_dual.contains("review (planner)") && screen_dual.contains("running (executor)"),
+        "Board State line must display BOTH review (planner) and running (executor), got:\n{screen_dual}"
+    );
+    let (att, _, _) = app.classified_tasks();
+    assert!(att.iter().any(|t| t.task == "bugfix_rex"));
+
+    // 10. Remote Unverifiable seat with an acp_session_id must NEVER probe local transcripts.
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: "bugfix_rex".to_string(),
+            role: "reviewer".to_string(),
+            session_id: "reviewer/remote-agy".to_string(),
+            harness: Some("antigravity".to_string()),
+            transport: TransportKind::ExternalCard,
+            handle: None,
+            acp_session_id: Some("conv-bugfix".to_string()),
+            cwd: None,
+            model: None,
+            thinking: None,
+            host: Some("remote-box.example".to_string()),
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["bugfix_rex"]
+            .runtime
+            .role_activity
+            .get("reviewer")
+            .copied(),
+        Some(RoleActivity::Unverifiable),
+        "remote Unverifiable seat must NOT probe local transcripts even when acp_session_id matches"
+    );
+
     unsafe {
         if let Some(v) = prev_home {
             std::env::set_var("ORBIT_HOME", v);

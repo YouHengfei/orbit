@@ -403,6 +403,8 @@ pub fn compute_task_live_runtime(
         }
     }
 
+    in_flight_roles.retain(|r| !waiting_user_roles.contains(r));
+
     let mut sorted_in_flight: Vec<String> = in_flight_roles.iter().cloned().collect();
     sorted_in_flight.sort();
     rt.in_flight_roles = sorted_in_flight;
@@ -852,9 +854,9 @@ pub fn load_repo_trusted(root: &Path) -> bool {
     is_root_trusted(root, None).unwrap_or(false)
 }
 
-/// Probe the bound seat's local harness session transcript (tail-only `<= 32 KiB`, `< 0.5ms`)
-/// to detect live interactive turns in real time (outside `orbitd` ACP wakes and without relying
-/// on agents manually toggling `state.md` on read-only/planning turns).
+/// Probe the bound seat's local harness session transcript (progressive tail-only `256 KiB`–`1 MiB`,
+/// `< 0.5ms`) to detect live interactive turns in real time (outside `orbitd` ACP wakes and without
+/// relying on agents manually toggling `state.md` on read-only/planning turns).
 pub fn probe_harness_session_working(seat: &SessionRecord) -> bool {
     probe_harness_session_working_with_claimed(seat, &HashSet::new(), None)
 }
@@ -1010,16 +1012,33 @@ fn antigravity_tool_call_name(tc: &Value) -> &str {
         .unwrap_or("")
 }
 
-fn antigravity_tool_call_args(tc: &Value) -> Option<&serde_json::Map<String, Value>> {
-    tc.get("args")
-        .and_then(Value::as_object)
-        .or_else(|| tc.get("arguments").and_then(Value::as_object))
+fn antigravity_tool_call_args(
+    tc: &Value,
+) -> Option<std::borrow::Cow<'_, serde_json::Map<String, Value>>> {
+    let raw = tc.get("args").or_else(|| tc.get("arguments"))?;
+    if let Some(obj) = raw.as_object() {
+        return Some(std::borrow::Cow::Borrowed(obj));
+    }
+    if let Some(s) = raw.as_str()
+        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(s.trim())
+    {
+        return Some(std::borrow::Cow::Owned(obj));
+    }
+    None
 }
 
 fn json_val_is_truthy(v: &Value) -> bool {
     v.as_bool().unwrap_or(false)
-        || v.as_str()
-            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+        || v.as_str().is_some_and(|s| {
+            matches!(
+                s.trim()
+                    .trim_matches('"')
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "true" | "1" | "yes"
+            )
+        })
 }
 
 fn antigravity_tool_call_bypass_sandbox(tc: &Value) -> bool {
@@ -1039,8 +1058,10 @@ fn antigravity_tool_call_wait_ms(tc: &Value) -> u64 {
         .get("WaitMsBeforeAsync")
         .or_else(|| args.get("wait_ms_before_async"));
     let parsed = raw.and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        v.as_u64().or_else(|| {
+            v.as_str()
+                .and_then(|s| s.trim().trim_matches('"').trim().parse::<u64>().ok())
+        })
     });
     parsed.unwrap_or(10_000).clamp(500, 10_000)
 }
@@ -1081,27 +1102,38 @@ fn classify_antigravity_transcript(path: &Path, working_max_age: Duration) -> Ha
         return HarnessTurnState::Idle;
     }
 
-    // Inspect pending (unresolved) tool calls from the latest PLANNER_RESPONSE (scanning back
-    // across any partial GENERIC results in a parallel tool batch, stopping at USER_INPUT).
+    // Inspect pending (unresolved) tool calls from the latest PLANNER_RESPONSE only when the
+    // transcript tail is still inside a PLANNER_RESPONSE/GENERIC tool execution window. Any
+    // other boundary (USER_INPUT, CHECKPOINT, ERROR_MESSAGE, SYSTEM_MESSAGE) stops the scan so
+    // an older interrupted turn can never falsely stick in WaitingUser.
     let mut generic_after = 0usize;
     let mut any_running_after = false;
     let mut latest_planner: Option<&Value> = None;
-    for entry in entries.iter().rev() {
-        let ety = entry.get("type").and_then(Value::as_str).unwrap_or("");
-        let est = entry.get("status").and_then(Value::as_str).unwrap_or("");
-        match ety {
-            "PLANNER_RESPONSE" => {
-                latest_planner = Some(entry);
-                break;
-            }
-            "USER_INPUT" => break,
-            "GENERIC" => {
-                generic_after += 1;
-                if est.eq_ignore_ascii_case("RUNNING") || est.eq_ignore_ascii_case("IN_PROGRESS") {
-                    any_running_after = true;
+    if matches!(ty, "PLANNER_RESPONSE" | "GENERIC") {
+        for entry in entries.iter().rev() {
+            let ety = entry.get("type").and_then(Value::as_str).unwrap_or("");
+            let est = entry.get("status").and_then(Value::as_str).unwrap_or("");
+            match ety {
+                "PLANNER_RESPONSE" => {
+                    if !est.eq_ignore_ascii_case("ERROR")
+                        && !est.eq_ignore_ascii_case("INVALID")
+                        && !est.eq_ignore_ascii_case("CANCELED")
+                        && !est.eq_ignore_ascii_case("CANCELLED")
+                    {
+                        latest_planner = Some(entry);
+                    }
+                    break;
                 }
+                "GENERIC" => {
+                    generic_after += 1;
+                    if est.eq_ignore_ascii_case("RUNNING")
+                        || est.eq_ignore_ascii_case("IN_PROGRESS")
+                    {
+                        any_running_after = true;
+                    }
+                }
+                _ => break,
             }
-            _ => {}
         }
     }
 
