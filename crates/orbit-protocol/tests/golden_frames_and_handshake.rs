@@ -11,6 +11,8 @@
 //! - Exhaustive `role_allows_method` matrix across all 10 control methods + unknowns.
 
 use orbit_core::v5::wire::WireCapabilities;
+use orbit_protocol::frame::MAX_DECODER_BUFFER_BYTES;
+use orbit_protocol::handshake::CAP_REMOTE_PTY;
 use orbit_protocol::{
     AutomaticInputPayload, CAP_AUTOMATIC_INPUT, CAP_CREDIT_FLOW_CONTROL, CAP_FRAMED_MUX_V1,
     CAP_NATIVE_TERMD, CAP_OBSERVER_MODE, CAP_OSC_7501_V04, CAP_OSC_7577, ClientRole, ClosePayload,
@@ -719,5 +721,239 @@ fn channel0_rpc_role_matrix_matches_rfc0004() {
             }
             other => panic!("unknown method must be rejected for {role:?}, got {other:?}"),
         }
+    }
+}
+
+#[test]
+fn handshake_and_verify_server_hello_fail_closed_on_capability_and_framing_hardening() {
+    // 1. `negotiate_termd_hello`: remote_authority_required without CAP_REMOTE_PTY fails closed.
+    let req = base_hello(ClientRole::Interactive);
+    assert!(req.remote_authority_required);
+    let mut caps_no_remote = ProtocolCapabilities::default();
+    caps_no_remote.base.supports_remote_pty = false;
+    caps_no_remote
+        .protocol_features
+        .retain(|c| c != CAP_REMOTE_PTY);
+    assert!(!caps_no_remote.has_capability(CAP_REMOTE_PTY));
+    match negotiate_termd_hello(&req, "termd", "inst-1", &caps_no_remote) {
+        Err(ProtocolError::HandshakeRejected {
+            code,
+            message,
+            fallback_allowed,
+        }) => {
+            assert_eq!(code, ERR_CODE_WIRE_CAPABILITY_MISSING);
+            assert!(
+                !fallback_allowed,
+                "must fail closed without silent fallback"
+            );
+            assert!(
+                message.contains(CAP_REMOTE_PTY),
+                "rejection message must name remote_pty: {message}"
+            );
+        }
+        other => panic!("missing remote_pty must be rejected, got {other:?}"),
+    }
+
+    // 2. Observer role requires CAP_OBSERVER_MODE on the server.
+    let observer_req = base_hello(ClientRole::Observer);
+    let mut caps_no_observer = ProtocolCapabilities::default();
+    caps_no_observer
+        .protocol_features
+        .retain(|c| c != CAP_OBSERVER_MODE);
+    assert!(!caps_no_observer.has_capability(CAP_OBSERVER_MODE));
+    match negotiate_termd_hello(&observer_req, "termd", "inst-1", &caps_no_observer) {
+        Err(ProtocolError::HandshakeRejected {
+            code,
+            message,
+            fallback_allowed,
+        }) => {
+            assert_eq!(code, ERR_CODE_WIRE_CAPABILITY_MISSING);
+            assert!(!fallback_allowed);
+            assert!(
+                message.contains(CAP_OBSERVER_MODE),
+                "rejection message must name observer_mode: {message}"
+            );
+        }
+        other => panic!("observer without observer_mode cap must be rejected, got {other:?}"),
+    }
+
+    // 3. Orchestrator role requires CAP_AUTOMATIC_INPUT on the server.
+    let orchestrator_req = base_hello(ClientRole::Orchestrator);
+    let mut caps_no_automatic = ProtocolCapabilities::default();
+    caps_no_automatic
+        .protocol_features
+        .retain(|c| c != CAP_AUTOMATIC_INPUT);
+    assert!(!caps_no_automatic.has_capability(CAP_AUTOMATIC_INPUT));
+    match negotiate_termd_hello(&orchestrator_req, "termd", "inst-1", &caps_no_automatic) {
+        Err(ProtocolError::HandshakeRejected {
+            code,
+            message,
+            fallback_allowed,
+        }) => {
+            assert_eq!(code, ERR_CODE_WIRE_CAPABILITY_MISSING);
+            assert!(!fallback_allowed);
+            assert!(
+                message.contains(CAP_AUTOMATIC_INPUT),
+                "rejection message must name automatic_input: {message}"
+            );
+        }
+        other => panic!("orchestrator without automatic_input cap must be rejected, got {other:?}"),
+    }
+
+    // Positive control: default server capabilities satisfy every role capability.
+    let server_caps = ProtocolCapabilities::default();
+    assert!(negotiate_termd_hello(&observer_req, "termd", "inst-1", &server_caps).is_ok());
+    assert!(negotiate_termd_hello(&orchestrator_req, "termd", "inst-1", &server_caps).is_ok());
+    let valid_res = negotiate_termd_hello(&req, "termd", "inst-1", &server_caps)
+        .expect("valid baseline negotiation");
+    assert!(verify_server_hello(&req, &valid_res).is_ok());
+
+    // 4. verify_server_hello: client framed=false but server returns unsolicited framed=true.
+    let mut req_unframed = base_hello(ClientRole::Interactive);
+    req_unframed.framed = false;
+    let mut tampered = valid_res.clone();
+    tampered.framed = true;
+    match verify_server_hello(&req_unframed, &tampered) {
+        Err(ProtocolError::HandshakeRejected {
+            code,
+            message,
+            fallback_allowed,
+        }) => {
+            assert_eq!(code, ERR_CODE_WIRE_CAPABILITY_MISSING);
+            assert!(!fallback_allowed);
+            assert!(
+                message.contains("unsolicited framed=true"),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("unsolicited framed=true must fail closed, got {other:?}"),
+    }
+
+    // 5. verify_server_hello: framed=true without CAP_FRAMED_MUX_V1 fails closed.
+    let mut req_no_framed_cap = base_hello(ClientRole::Interactive);
+    req_no_framed_cap
+        .required_capabilities
+        .retain(|c| c != CAP_FRAMED_MUX_V1);
+    let mut tampered = valid_res.clone();
+    tampered.framed = true;
+    tampered
+        .capabilities
+        .protocol_features
+        .retain(|c| c != CAP_FRAMED_MUX_V1);
+    assert!(!tampered.capabilities.has_capability(CAP_FRAMED_MUX_V1));
+    match verify_server_hello(&req_no_framed_cap, &tampered) {
+        Err(ProtocolError::HandshakeRejected {
+            code,
+            message,
+            fallback_allowed,
+        }) => {
+            assert_eq!(code, ERR_CODE_WIRE_CAPABILITY_MISSING);
+            assert!(!fallback_allowed);
+            assert!(
+                message.contains("without advertising") && message.contains(CAP_FRAMED_MUX_V1),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("framed=true without framed_mux_v1 must fail closed, got {other:?}"),
+    }
+
+    // 6. verify_server_hello: negotiated_version below MIN_TERMD_PROTOCOL_VERSION fails closed
+    //    even when the client passed a permissive min_protocol_version=1.
+    let mut req_min_one = base_hello(ClientRole::Interactive);
+    req_min_one.min_protocol_version = 1;
+    let mut tampered = valid_res.clone();
+    tampered.negotiated_version = MIN_TERMD_PROTOCOL_VERSION - 1;
+    match verify_server_hello(&req_min_one, &tampered) {
+        Err(ProtocolError::HandshakeRejected {
+            code,
+            fallback_allowed,
+            ..
+        }) => {
+            assert_eq!(code, ERR_CODE_WIRE_VERSION_MISMATCH);
+            assert!(!fallback_allowed);
+        }
+        other => panic!("sub-minimum negotiated version must fail closed, got {other:?}"),
+    }
+
+    // 7. verify_server_hello: remote_authority_required + server omits CAP_REMOTE_PTY.
+    let req_remote = base_hello(ClientRole::Interactive);
+    let mut tampered = valid_res.clone();
+    tampered.capabilities.base.supports_remote_pty = false;
+    tampered
+        .capabilities
+        .protocol_features
+        .retain(|c| c != CAP_REMOTE_PTY);
+    assert!(!tampered.capabilities.has_capability(CAP_REMOTE_PTY));
+    match verify_server_hello(&req_remote, &tampered) {
+        Err(ProtocolError::HandshakeRejected {
+            code,
+            message,
+            fallback_allowed,
+        }) => {
+            assert_eq!(code, ERR_CODE_WIRE_CAPABILITY_MISSING);
+            assert!(!fallback_allowed);
+            assert!(
+                message.contains(CAP_REMOTE_PTY),
+                "rejection message must name remote_pty: {message}"
+            );
+        }
+        other => panic!("missing remote_pty in server hello must fail closed, got {other:?}"),
+    }
+}
+
+#[test]
+fn frame_decoder_bounded_push_and_decode_exact_oversized_header_fail_closed() {
+    // `try_push` rejects input exceeding MAX_DECODER_BUFFER_BYTES without growing the buffer.
+    let mut dec = FrameDecoder::new();
+    assert_eq!(dec.buffered_len(), 0);
+    let oversized = vec![0u8; MAX_DECODER_BUFFER_BYTES + 1];
+    match dec.try_push(&oversized) {
+        Err(ProtocolError::FrameTooLarge { len, max }) => {
+            assert_eq!(len, MAX_DECODER_BUFFER_BYTES + 1);
+            assert_eq!(max, MAX_DECODER_BUFFER_BYTES);
+        }
+        other => panic!("expected FrameTooLarge for oversized try_push, got {other:?}"),
+    }
+    assert_eq!(
+        dec.buffered_len(),
+        0,
+        "rejected try_push must leave the internal buffer untouched"
+    );
+
+    // Normal small frames still decode through try_push + next_frame.
+    let small_frame = Frame::data_out(1, b"ok".to_vec()).expect("data_out frame");
+    let encoded = small_frame.encode().expect("encode small frame");
+    let mut dec = FrameDecoder::new();
+    dec.try_push(&encoded).expect("small frame accepted");
+    assert_eq!(dec.buffered_len(), encoded.len());
+    assert_eq!(
+        dec.next_frame().expect("decode small frame"),
+        Some(small_frame)
+    );
+    assert_eq!(dec.buffered_len(), 0);
+
+    // Exact buffer cap is accepted, and one extra byte then fails closed.
+    let mut dec = FrameDecoder::new();
+    let max_buf = vec![0u8; MAX_DECODER_BUFFER_BYTES];
+    dec.try_push(&max_buf).expect("exact max buffer accepted");
+    assert_eq!(dec.buffered_len(), MAX_DECODER_BUFFER_BYTES);
+    match dec.try_push(&[0u8]) {
+        Err(ProtocolError::FrameTooLarge { len, max }) => {
+            assert_eq!(len, MAX_DECODER_BUFFER_BYTES + 1);
+            assert_eq!(max, MAX_DECODER_BUFFER_BYTES);
+        }
+        other => panic!("extra byte beyond max buffer must fail closed, got {other:?}"),
+    }
+    assert_eq!(dec.buffered_len(), MAX_DECODER_BUFFER_BYTES);
+
+    // `decode_exact` rejects payload_len = MAX_FRAME_PAYLOAD + 1 directly from a 9-byte header.
+    let oversized_header = golden_header(1, FrameKind::DataOut.as_u8(), MAX_FRAME_PAYLOAD + 1);
+    assert_eq!(oversized_header.len(), FRAME_HEADER_LEN);
+    match Frame::decode_exact(&oversized_header) {
+        Err(ProtocolError::FrameTooLarge { len, max }) => {
+            assert_eq!(len, MAX_FRAME_PAYLOAD + 1);
+            assert_eq!(max, MAX_FRAME_PAYLOAD);
+        }
+        other => panic!("expected FrameTooLarge from header-only decode_exact, got {other:?}"),
     }
 }

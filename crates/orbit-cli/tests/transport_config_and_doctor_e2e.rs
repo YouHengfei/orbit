@@ -695,3 +695,358 @@ exit 0
         "watch must query `client ls --json` for a connected app client:\n{raw}"
     );
 }
+
+#[test]
+fn orbit_transport_config_fails_closed_on_malformed_settings_and_normalizes_alias_keys() {
+    // --- Malformed repo `.orbit/settings.json` fails closed without wiping the file ---
+    let area = TempArea::new("malformed");
+    let root = area.root();
+    create_task(&area, "malformed_task", "malformed settings E2E");
+    let repo_settings = root.join(".orbit/settings.json");
+    let corrupted_repo = "{ this is not valid json !!!";
+    fs::write(&repo_settings, corrupted_repo).expect("write corrupted repo settings");
+
+    for args in [
+        vec![
+            "transport",
+            "config",
+            "--fallback",
+            "rex_block",
+            "--local",
+            "--format",
+            "json",
+        ],
+        vec!["transport", "use", "rex", "--local", "--format", "json"],
+    ] {
+        let out = orbit_root(&area, &args, &[], &[]);
+        assert_exit(&out, 2);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("malformed repo settings JSON"),
+            "expected malformed repo settings error for {args:?}:
+{stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(&repo_settings).expect("corrupted repo settings still readable"),
+            corrupted_repo,
+            "failed command must not overwrite corrupted repo settings ({args:?})"
+        );
+    }
+    fs::remove_file(&repo_settings).expect("remove corrupted repo settings");
+
+    // --- Malformed global `settings.json` fails closed without wiping the file ---
+    let global_settings = area.config_dir.join("settings.json");
+    let corrupted_global = "{ \"schema_version\": 1, broken";
+    fs::write(&global_settings, corrupted_global).expect("write corrupted global settings");
+    for args in [
+        vec![
+            "transport",
+            "config",
+            "--fallback",
+            "rex_block",
+            "--format",
+            "json",
+        ],
+        vec!["transport", "use", "rex", "--format", "json"],
+    ] {
+        let out = orbit_env(&area, &args, &[], &[]);
+        assert_exit(&out, 2);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("malformed global settings JSON"),
+            "expected malformed global settings error for {args:?}:
+{stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(&global_settings).expect("corrupted global settings readable"),
+            corrupted_global,
+            "failed command must not overwrite corrupted global settings ({args:?})"
+        );
+    }
+    fs::remove_file(&global_settings).expect("remove corrupted global settings");
+
+    // --- Hand-edited alias keys never shadow canonical keys; saving canonicalizes keys ---
+    let alias_area = TempArea::new("alias");
+    create_task(&alias_area, "alias_task", "alias canonicalization E2E");
+    let alias_global = alias_area.config_dir.join("settings.json");
+    let hand_edited = json!({
+        "schema_version": 1,
+        "orbit_version": "0.3.3",
+        "harnesses": [],
+        "skills": [],
+        "enable_tui_popup": false,
+        "enable_global_router": false,
+        "enable_local_index": true,
+        "updated_at": "2026-12-26 00:00",
+        "transport": {
+            "backends": {
+                "rex": {"bin": "/old/alias/rex"},
+                "rex_block": {"bin": "/canonical/old/rex"},
+                "termd": {"socket": "/old/alias/termd.sock"},
+                "native_termd": {"socket": "/canonical/termd.sock"}
+            }
+        }
+    });
+    fs::write(
+        &alias_global,
+        serde_json::to_vec_pretty(&hand_edited).expect("serialize hand-edited settings"),
+    )
+    .expect("write hand-edited settings");
+
+    let effective = success_json(&orbit_root(
+        &alias_area,
+        &["transport", "config", "--format", "json"],
+        &[],
+        &[],
+    ));
+    assert_eq!(
+        effective["effective"]["backends"]["rex_block"]["bin"], "/canonical/old/rex",
+        "canonical rex_block key must win over hand-edited `rex` alias: {effective}"
+    );
+    assert_eq!(
+        effective["effective"]["backends"]["native_termd"]["socket"], "/canonical/termd.sock",
+        "canonical native_termd key must win over hand-edited `termd` alias: {effective}"
+    );
+
+    let saved = success_json(&orbit_root(
+        &alias_area,
+        &[
+            "transport",
+            "config",
+            "--bin",
+            "rex=/new/canonical/rex",
+            "--termd-socket",
+            "/new/termd.sock",
+            "--format",
+            "json",
+        ],
+        &[],
+        &[],
+    ));
+    assert_eq!(
+        saved["effective"]["backends"]["rex_block"]["bin"], "/new/canonical/rex",
+        "freshly saved canonical rex key must be effective: {saved}"
+    );
+    assert_eq!(
+        saved["effective"]["backends"]["native_termd"]["socket"], "/new/termd.sock",
+        "freshly saved canonical termd socket must be effective: {saved}"
+    );
+    let persisted = read_json(&alias_global);
+    let backends = persisted["transport"]["backends"]
+        .as_object()
+        .unwrap_or_else(|| panic!("backends object missing: {persisted}"));
+    assert!(
+        !backends.contains_key("rex"),
+        "alias key `rex` must be canonicalized away: {persisted}"
+    );
+    assert!(
+        !backends.contains_key("termd"),
+        "alias key `termd` must be canonicalized away: {persisted}"
+    );
+    assert_eq!(backends["rex_block"]["bin"], "/new/canonical/rex");
+    assert_eq!(
+        backends["native_termd"]["socket"], "/new/termd.sock",
+        "freshly saved canonical native_termd socket must survive canonicalization: {persisted}"
+    );
+}
+
+#[test]
+fn orbit_transport_timeout_and_flag_validation_fail_closed() {
+    let area = TempArea::new("validation");
+    create_task(&area, "validation_task", "timeout and flag validation E2E");
+
+    for value in ["NaN", "-1", "31"] {
+        let out = orbit_root(
+            &area,
+            &["--timeout", value, "status", "--format", "json"],
+            &[],
+            &[],
+        );
+        assert!(!out.status.success(), "invalid --timeout {value} must fail");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "invalid --timeout {value} must exit cleanly with code 2; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("panicked"),
+            "invalid --timeout {value} must not panic: {stderr}"
+        );
+        if value != "-1" {
+            assert!(
+                stderr.contains("--timeout must be a finite number of seconds in 0..=30"),
+                "unexpected timeout error for {value}: {stderr}"
+            );
+        }
+    }
+
+    // `transport use <backend> --clear` is mutually exclusive.
+    let fresh = TempArea::new("flags");
+    let conflict = orbit_env(
+        &fresh,
+        &["transport", "use", "rex", "--clear", "--format", "json"],
+        &[],
+        &[],
+    );
+    assert_exit(&conflict, 2);
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    assert!(
+        stderr.contains("--clear") || stderr.contains("cannot be used with"),
+        "expected clap conflict error for use + --clear: {stderr}"
+    );
+
+    // `transport config --enable rex --disable rex` is rejected without writing settings.
+    let enable_disable = orbit_env(
+        &fresh,
+        &[
+            "transport",
+            "config",
+            "--enable",
+            "rex",
+            "--disable",
+            "rex",
+            "--format",
+            "json",
+        ],
+        &[],
+        &[],
+    );
+    assert_exit(&enable_disable, 2);
+    let stderr = String::from_utf8_lossy(&enable_disable.stderr);
+    assert!(
+        stderr.contains("cannot pass both --enable and --disable"),
+        "expected enable/disable conflict error: {stderr}"
+    );
+    assert!(
+        !fresh.config_dir.join("settings.json").exists(),
+        "rejected --enable/--disable write must not create settings.json"
+    );
+
+    // `transport config --local` outside any Orbit repo fails closed.
+    let outside = orbit_env(
+        &fresh,
+        &["transport", "config", "--local", "--format", "json"],
+        &[],
+        &[],
+    );
+    assert!(
+        !outside.status.success(),
+        "transport config --local outside a repo must fail"
+    );
+    assert!(
+        !String::from_utf8_lossy(&outside.stderr).contains("panicked"),
+        "outside-repo --local failure must not panic: {}",
+        String::from_utf8_lossy(&outside.stderr)
+    );
+    assert!(
+        !fresh.config_dir.join("settings.json").exists(),
+        "rejected --local outside repo must not write global settings"
+    );
+}
+
+#[test]
+fn orbit_watch_text_quotes_executable_paths_with_spaces() {
+    let area = TempArea::new("watch-quote");
+    let root = area.root();
+    create_task(&area, "quote_task", "watch text shell quoting E2E");
+
+    // Mock Rex binary inside a directory containing spaces ("Rex Server.app/rex").
+    let app_dir = area.base.join("Rex Server.app");
+    fs::create_dir_all(&app_dir).expect("create app dir with space");
+    let mock_rex = app_dir.join("rex");
+    fs::write(
+        &mock_rex,
+        r#"#!/bin/sh
+if [ "$1" = "--autostart=false" ]; then shift; fi
+if [ "$1" = "--timeout" ]; then shift 2; fi
+if [ "$1" = "-S" ]; then shift 2; fi
+case "$1" in
+  block)
+    case "$2" in
+      inspect)
+        printf '{"id":"block:01cafe","session_id":"session:01aa","window_id":"window:01bb","label":"dev"}\n'
+        ;;
+      call)
+        printf '{"last_exit":null,"foreground":{"pid":1,"name":"node","cwd":"/tmp"},"child":{"pid":1,"name":"node"}}\n'
+        ;;
+    esac
+    ;;
+  client)
+    printf '{"clients":[]}\n'
+    ;;
+esac
+exit 0
+"#,
+    )
+    .expect("write mock rex in spaced path");
+    let mut perms = fs::metadata(&mock_rex)
+        .expect("mock rex metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&mock_rex, perms).expect("chmod mock rex");
+    let mock_str = mock_rex.to_string_lossy().to_string();
+    assert!(mock_str.contains(' '), "fixture path must contain a space");
+
+    let live_pid = std::process::id().to_string();
+    let root_str = root.to_string_lossy().to_string();
+    success_json(&orbit_root(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "quote_task",
+            "--role",
+            "executor",
+            "--session",
+            "executor/rex-1",
+            "--harness",
+            "pi",
+            "--transport",
+            "rex_block",
+            "--handle",
+            "rex://block:01cafe",
+            "--pid",
+            live_pid.as_str(),
+            "--cwd",
+            root_str.as_str(),
+        ],
+        &[],
+        &[],
+    ));
+
+    let watch = orbit_root(
+        &area,
+        &[
+            "watch",
+            "--task",
+            "quote_task",
+            "--role",
+            "executor",
+            "--format",
+            "text",
+        ],
+        &[("ORBIT_REX_BIN", mock_str.as_str())],
+        &[],
+    );
+    assert_exit(&watch, 0);
+    let stdout = String::from_utf8_lossy(&watch.stdout);
+    let command_line = stdout
+        .lines()
+        .find(|line| line.starts_with("Command: "))
+        .unwrap_or_else(|| panic!("missing Command line in text watch output:\n{stdout}"));
+    let quoted_cmd = format!("'{}'", mock_str);
+    assert!(
+        command_line.contains(&quoted_cmd),
+        "executable path with spaces must be POSIX single-quoted: {command_line}"
+    );
+    assert!(
+        command_line.contains("focus -s session:01aa block:01cafe"),
+        "unexpected fallback watch args: {command_line}"
+    );
+    assert!(
+        !command_line.starts_with(&format!("Command: {mock_str} ")),
+        "raw unquoted executable path must not appear: {command_line}"
+    );
+}

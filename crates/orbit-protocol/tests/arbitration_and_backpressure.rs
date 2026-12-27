@@ -10,6 +10,7 @@
 //!   working/blocked busy deferral, quiet window, OSC 7577 draft, screen draft, and
 //!   `op_id` idempotency without mutating human input timestamps or focus state.
 
+use orbit_protocol::arbitration::{MAX_DELIVERED_OP_IDS, MAX_OP_ID_LEN};
 use orbit_protocol::{
     AttachedClient, AutomaticInputPayload, ClientRole, CreditGrantOutcome,
     DEFAULT_ATTACH_CREDIT_BYTES, DEFAULT_QUIET_WINDOW_MS, ERR_CODE_OBSERVER_READONLY,
@@ -678,6 +679,328 @@ fn automatic_input_atomic_draft_wait_osc7501_idempotency_and_liveness() {
             false
         )
         .expect("fresh op delivery"),
+        InjectWakeStatus::Delivered
+    );
+}
+
+#[test]
+fn duplicate_channel_and_shared_client_id_leadership_hardening() {
+    // Duplicate channel_id fails closed without evicting the existing Size Leader.
+    let mut arb = SessionArbitrator::new("term_dup", 120, 40);
+    arb.attach_client(
+        "app-1",
+        1,
+        ClientRole::Interactive,
+        DEFAULT_ATTACH_CREDIT_BYTES,
+    )
+    .expect("attach original leader");
+    assert_eq!(arb.leader_channel_id(), Some(1));
+    assert_eq!(arb.leader_client_id.as_deref(), Some("app-1"));
+    match arb.attach_client(
+        "intruder",
+        1,
+        ClientRole::Interactive,
+        DEFAULT_ATTACH_CREDIT_BYTES,
+    ) {
+        Err(ProtocolError::InvalidChannel { channel_id, .. }) => {
+            assert_eq!(
+                channel_id, 1,
+                "duplicate attach must name the colliding channel"
+            );
+        }
+        other => panic!("duplicate channel_id must fail closed with InvalidChannel, got {other:?}"),
+    }
+    assert_eq!(
+        arb.leader_channel_id(),
+        Some(1),
+        "failed duplicate attach must not evict existing Size Leader"
+    );
+    assert_eq!(arb.leader_client_id.as_deref(), Some("app-1"));
+    assert_eq!(
+        arb.client(1).expect("leader client").client_id,
+        "app-1",
+        "existing client record must remain intact"
+    );
+    assert_eq!(
+        arb.attached_clients().count(),
+        1,
+        "failed duplicate attach must not add or evict clients"
+    );
+
+    // Two channels sharing the same client_id string: only `leader_channel_id` passes
+    // handle_resize, and detaching the non-leader same-client-id channel keeps leadership.
+    let mut arb = SessionArbitrator::new("term_shared_client_id", 120, 40);
+    arb.attach_client(
+        "shared-id",
+        1,
+        ClientRole::Interactive,
+        DEFAULT_ATTACH_CREDIT_BYTES,
+    )
+    .expect("attach channel 1");
+    assert_eq!(arb.leader_channel_id(), Some(1));
+    let second = arb
+        .attach_client(
+            "shared-id",
+            2,
+            ClientRole::Interactive,
+            DEFAULT_ATTACH_CREDIT_BYTES,
+        )
+        .expect("attach channel 2 with shared client_id");
+    assert_eq!(second, status(Some("shared-id"), 120, 40));
+    assert_eq!(arb.leader_channel_id(), Some(1));
+
+    match arb.handle_resize(2, resize(90, 30)).expect("resize ch2") {
+        ResizeDecision::IgnoredNonLeader { reminder } => {
+            assert_eq!(reminder, status(Some("shared-id"), 120, 40));
+        }
+        other => {
+            panic!("non-leader channel sharing client_id must be ignored for resize, got {other:?}")
+        }
+    }
+    assert_eq!((arb.cols, arb.rows), (120, 40));
+    assert_eq!(
+        arb.handle_resize(1, resize(140, 45))
+            .expect("leader resize"),
+        ResizeDecision::Applied {
+            cols: 140,
+            rows: 45
+        }
+    );
+
+    // Detaching channel 2 (same client_id, not the true leader channel) must NOT revoke
+    // or re-elect leadership away from channel 1.
+    assert!(
+        arb.detach_client(2).is_none(),
+        "detaching a non-leader channel emits no leader-change payload"
+    );
+    assert!(arb.client(2).is_none());
+    assert_eq!(
+        arb.leader_channel_id(),
+        Some(1),
+        "detaching a same-client-id non-leader must keep leader_channel_id"
+    );
+    assert_eq!(arb.leader_client_id.as_deref(), Some("shared-id"));
+    assert_eq!(
+        arb.handle_resize(1, resize(150, 50))
+            .expect("leader still controls size"),
+        ResizeDecision::Applied {
+            cols: 150,
+            rows: 50
+        }
+    );
+}
+
+#[test]
+fn credit_zero_resync_backward_clock_and_op_id_fifo_bounds() {
+    // CREDIT(0) on a resync_required client with remaining credit: no snapshot signal and
+    // resync_required stays true; positive replenishment signals once.
+    let mut arb = SessionArbitrator::new("term_credit", 120, 40);
+    arb.attach_client(
+        "leader",
+        1,
+        ClientRole::Interactive,
+        DEFAULT_ATTACH_CREDIT_BYTES,
+    )
+    .expect("attach leader");
+    arb.attach_client("obs", 2, ClientRole::Observer, 100)
+        .expect("attach observer with partial credit");
+    let decisions = arb.enqueue_output(&[b'x'; 200]);
+    let obs_decision = decisions
+        .iter()
+        .find(|(ch, _)| *ch == 2)
+        .expect("observer decision");
+    assert_eq!(obs_decision.1, OutputDelivery::CoalescedResyncPending);
+    assert_eq!(arb.client(2).expect("obs").credit_bytes, 100);
+    assert!(arb.client(2).expect("obs").resync_required);
+
+    let zero = arb.grant_credit(2, 0).expect("zero credit");
+    assert_eq!(
+        zero,
+        CreditGrantOutcome {
+            new_credit: 100,
+            needs_resync_snapshot: false,
+        },
+        "CREDIT(0) must not signal a resync snapshot"
+    );
+    assert!(
+        arb.client(2).expect("obs").resync_required,
+        "CREDIT(0) must keep resync_required=true"
+    );
+    assert_eq!(
+        arb.grant_credit(2, 0).expect("second zero credit"),
+        CreditGrantOutcome {
+            new_credit: 100,
+            needs_resync_snapshot: false,
+        }
+    );
+    assert!(arb.client(2).expect("obs").resync_required);
+
+    let positive = arb.grant_credit(2, 50).expect("positive credit");
+    assert_eq!(
+        positive,
+        CreditGrantOutcome {
+            new_credit: 150,
+            needs_resync_snapshot: true,
+        },
+        "positive grant on resync_required client must request snapshot once"
+    );
+    assert!(!arb.client(2).expect("obs").resync_required);
+    assert_eq!(
+        arb.grant_credit(2, 50).expect("subsequent positive credit"),
+        CreditGrantOutcome {
+            new_credit: 200,
+            needs_resync_snapshot: false,
+        },
+        "resync snapshot must not repeat after flag cleared"
+    );
+    let decisions = arb.enqueue_output(b"hi");
+    let obs_decision = decisions
+        .iter()
+        .find(|(ch, _)| *ch == 2)
+        .expect("observer decision after resync");
+    assert_eq!(
+        obs_decision.1,
+        OutputDelivery::Send {
+            bytes: b"hi".to_vec(),
+            remaining_credit: 198,
+        }
+    );
+
+    // Backward wall clock fails closed (DraftWaitDeferred) and DATA_IN keeps
+    // last_human_input_ms monotonic via max(prev, now).
+    let mut arb = SessionArbitrator::new("term_clock", 120, 40);
+    arb.attach_client(
+        "app",
+        1,
+        ClientRole::Interactive,
+        DEFAULT_ATTACH_CREDIT_BYTES,
+    )
+    .expect("attach interactive");
+    arb.attach_client("orch", 2, ClientRole::Orchestrator, 0)
+        .expect("attach orchestrator");
+    arb.handle_data_in(1, 5000).expect("data_in 5000");
+    assert_eq!(arb.last_human_input_ms, Some(5000));
+    arb.handle_data_in(1, 1000)
+        .expect("backward timestamp DATA_IN accepted");
+    assert_eq!(
+        arb.last_human_input_ms,
+        Some(5000),
+        "last_human_input_ms must stay monotonic max under backward clock"
+    );
+    assert_eq!(
+        arb.evaluate_automatic_input(
+            ClientRole::Orchestrator,
+            &auto_payload("op_back_clock_1", true, true),
+            1000,
+            false
+        )
+        .expect("backward clock evaluation"),
+        InjectWakeStatus::DraftWaitDeferred,
+        "wall clock stepping backward must fail closed as draft_wait deferral"
+    );
+    assert_eq!(
+        arb.evaluate_automatic_input(
+            ClientRole::Orchestrator,
+            &auto_payload("op_back_clock_2", true, true),
+            5000 + DEFAULT_QUIET_WINDOW_MS,
+            false
+        )
+        .expect("quiet window elapsed"),
+        InjectWakeStatus::Delivered
+    );
+
+    // op_id length bound: > MAX_OP_ID_LEN returns InvalidPayload; length == max accepted.
+    let mut arb = SessionArbitrator::new("term_ops", 120, 40);
+    arb.attach_client("orch", 1, ClientRole::Orchestrator, 0)
+        .expect("attach orchestrator");
+    let too_long = "x".repeat(MAX_OP_ID_LEN + 1);
+    match arb.evaluate_automatic_input(
+        ClientRole::Orchestrator,
+        &auto_payload(&too_long, false, false),
+        1000,
+        false,
+    ) {
+        Err(ProtocolError::InvalidPayload(msg)) => {
+            assert!(
+                msg.contains("op_id exceeds maximum length"),
+                "unexpected InvalidPayload message: {msg}"
+            );
+        }
+        other => panic!("overlong op_id must fail closed with InvalidPayload, got {other:?}"),
+    }
+    let max_len_id = "y".repeat(MAX_OP_ID_LEN);
+    assert_eq!(
+        arb.evaluate_automatic_input(
+            ClientRole::Orchestrator,
+            &auto_payload(&max_len_id, false, false),
+            1000,
+            false
+        )
+        .expect("max-length op_id"),
+        InjectWakeStatus::Delivered
+    );
+    assert_eq!(
+        arb.evaluate_automatic_input(
+            ClientRole::Orchestrator,
+            &auto_payload(&max_len_id, false, false),
+            1001,
+            false
+        )
+        .expect("max-length op_id replay"),
+        InjectWakeStatus::DuplicateOp
+    );
+
+    // Bounded FIFO retention: insert MAX_DELIVERED_OP_IDS + 5 distinct op_ids and verify
+    // the oldest 5 were evicted while the retained tail still deduplicates.
+    let mut arb = SessionArbitrator::new("term_fifo", 120, 40);
+    arb.attach_client("orch", 1, ClientRole::Orchestrator, 0)
+        .expect("attach orchestrator");
+    let total = MAX_DELIVERED_OP_IDS + 5;
+    for i in 0..total {
+        let op = format!("op_{i:05}");
+        assert_eq!(
+            arb.evaluate_automatic_input(
+                ClientRole::Orchestrator,
+                &auto_payload(&op, false, false),
+                10_000 + i as u64,
+                false
+            )
+            .expect("FIFO op insert"),
+            InjectWakeStatus::Delivered,
+            "distinct op_id {op} must deliver"
+        );
+    }
+    // Oldest 5 entries (indices 0..5) were evicted; op_00005 is the oldest retained entry.
+    assert_eq!(
+        arb.evaluate_automatic_input(
+            ClientRole::Orchestrator,
+            &auto_payload("op_00005", false, false),
+            20_000,
+            false
+        )
+        .expect("retained oldest op"),
+        InjectWakeStatus::DuplicateOp,
+        "oldest retained op_id must still deduplicate"
+    );
+    assert_eq!(
+        arb.evaluate_automatic_input(
+            ClientRole::Orchestrator,
+            &auto_payload("op_00004", false, false),
+            20_001,
+            false
+        )
+        .expect("evicted op 4"),
+        InjectWakeStatus::Delivered,
+        "evicted FIFO op_id must be forgettable (bounded memory)"
+    );
+    assert_eq!(
+        arb.evaluate_automatic_input(
+            ClientRole::Orchestrator,
+            &auto_payload("op_00000", false, false),
+            20_002,
+            false
+        )
+        .expect("evicted op 0"),
         InjectWakeStatus::Delivered
     );
 }
