@@ -249,6 +249,8 @@ impl DaemonRuntime {
         let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
         let all_effects = EffectJournal::read_all(&canonical)?;
         let latest_effects = EffectJournal::latest_by_ticket(&all_effects);
+        self.deferred_backoff
+            .retain(|tid, _| !EffectJournal::is_ticket_terminal(&latest_effects, tid));
         let sessions = list_sessions(&canonical, None)?;
         let now = tokio::time::Instant::now();
 

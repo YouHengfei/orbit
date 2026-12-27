@@ -575,6 +575,13 @@ pub fn split_shell_words(input: &str) -> Vec<String> {
     out
 }
 
+/// Convert a caller-supplied timeout in seconds into a panic-free bounded `Duration`
+/// (`0.5..=15.0s`, defaulting non-finite `NaN`/`inf` values to `8.0s`).
+pub(crate) fn safe_subprocess_timeout(secs: f64) -> std::time::Duration {
+    let finite = if secs.is_finite() { secs } else { 8.0 };
+    std::time::Duration::from_secs_f64(finite.clamp(0.5, 15.0))
+}
+
 pub fn default_transport_for(kind: TransportKind) -> Arc<dyn WakeTransport> {
     match kind {
         TransportKind::NativeTermd => Arc::new(NativeTermdTransport),
@@ -690,5 +697,23 @@ mod tests {
         assert!(!prompt.contains('\n'));
         assert!(prompt.chars().count() <= 240);
         assert!(prompt.contains("Read .orbit/tasks/orbit_opt/state.md (rev de94020b)"));
+
+        // Non-finite timeouts must never panic in Duration::from_secs_f64.
+        assert_eq!(
+            safe_subprocess_timeout(f64::NAN),
+            std::time::Duration::from_secs(8)
+        );
+        assert_eq!(
+            safe_subprocess_timeout(f64::INFINITY),
+            std::time::Duration::from_secs(8)
+        );
+        assert_eq!(
+            safe_subprocess_timeout(-5.0),
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(
+            safe_subprocess_timeout(99.0),
+            std::time::Duration::from_secs(15)
+        );
     }
 }

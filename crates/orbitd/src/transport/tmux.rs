@@ -298,12 +298,11 @@ impl WakeTransport for TmuxPaneTransport {
 
     fn check_readiness<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, ReadinessReport> {
         Box::pin(async move {
-            let Some(pane) = ctx
-                .session
-                .handle
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            else {
+            let Some(pane) = ctx.session.handle.as_deref().map(str::trim).filter(|s| {
+                !s.is_empty()
+                    && !s.starts_with('-')
+                    && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+            }) else {
                 return ReadinessReport {
                     state: ReadinessState::FailedClosed {
                         reason: "tmux_pane_missing".to_string(),
@@ -314,7 +313,7 @@ impl WakeTransport for TmuxPaneTransport {
             };
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let tmux_bin = resolve_tmux_bin(Some(&cfg));
-            let tmux_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
+            let tmux_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
 
             // 1. Metadata preflight (pane_dead, copy-mode, bare-shell agent-exited guard)
             let meta = match Self::query_meta(&tmux_bin, pane, tmux_timeout).await {
@@ -495,12 +494,11 @@ impl WakeTransport for TmuxPaneTransport {
         readiness: ReadinessReport,
     ) -> BoxFuture<'a, DeliveryReceipt> {
         Box::pin(async move {
-            let Some(pane) = ctx
-                .session
-                .handle
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            else {
+            let Some(pane) = ctx.session.handle.as_deref().map(str::trim).filter(|s| {
+                !s.is_empty()
+                    && !s.starts_with('-')
+                    && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+            }) else {
                 return DeliveryReceipt {
                     transport: TransportKind::TmuxPane,
                     status: DeliveryStatus::FailedClosed {
@@ -513,7 +511,7 @@ impl WakeTransport for TmuxPaneTransport {
             };
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let tmux_bin = resolve_tmux_bin(Some(&cfg));
-            let tmux_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
+            let tmux_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
             let submit_delay_ms = env_ms("ORBIT_TMUX_SUBMIT_DELAY_MS", 150, 2000);
             let verify_delay_ms = env_ms("ORBIT_TMUX_VERIFY_DELAY_MS", 250, 2000);
 

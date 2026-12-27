@@ -103,7 +103,8 @@ impl WakeTransport for NativeTermdTransport {
                     payload: None,
                 };
             };
-            let sock = resolve_termd_socket(None);
+            let cfg = TransportConfig::for_root(Some(&ctx.root));
+            let sock = resolve_termd_socket(Some(&cfg));
             ReadinessReport {
                 state: ReadinessState::FailedClosed {
                     reason: "termd_unavailable".to_string(),

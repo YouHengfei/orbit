@@ -57,13 +57,26 @@ pub fn parse_rex_handle(raw: &str) -> Option<RexBlockTarget> {
         return None;
     }
     let (block_part, server_part) = match body.split_once('@') {
-        Some((b, s)) => (
-            b.trim(),
-            Some(s.trim()).filter(|v| !v.is_empty()).map(str::to_string),
-        ),
+        Some((b, s)) => {
+            let srv = s.trim();
+            if srv.is_empty() {
+                (b.trim(), None)
+            } else if srv.starts_with('-')
+                || srv.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return None;
+            } else {
+                (b.trim(), Some(srv.to_string()))
+            }
+        }
         None => (body, None),
     };
-    if block_part.is_empty() || block_part.chars().any(char::is_whitespace) {
+    if block_part.is_empty()
+        || block_part.starts_with('-')
+        || block_part
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
         return None;
     }
     Some(RexBlockTarget {
@@ -823,7 +836,7 @@ impl WakeTransport for RexBlockTransport {
 
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let rex_bin = resolve_rex_bin(Some(&cfg));
-            let rex_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
+            let rex_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
             let server = target.server.as_deref();
             let block_id = target.block_id.as_str();
 
@@ -1167,7 +1180,7 @@ impl WakeTransport for RexBlockTransport {
 
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let rex_bin = resolve_rex_bin(Some(&cfg));
-            let rex_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
+            let rex_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
             let submit_delay_ms = env_ms("ORBIT_REX_SUBMIT_DELAY_MS", 150, 2000);
             let verify_delay_ms = env_ms("ORBIT_REX_VERIFY_DELAY_MS", 250, 2000);
             let server = target.server.as_deref();
@@ -1398,6 +1411,10 @@ mod tests {
         assert_eq!(parse_rex_handle("   "), None);
         assert_eq!(parse_rex_handle("rex://"), None);
         assert_eq!(parse_rex_handle("rex://block:bad space"), None);
+        assert_eq!(parse_rex_handle("rex://--flag"), None);
+        assert_eq!(parse_rex_handle("rex://block:1@--evil"), None);
+        assert_eq!(parse_rex_handle("rex://block:1@bad host"), None);
+        assert_eq!(parse_rex_handle("rex://block:\n1"), None);
 
         assert_eq!(
             format_rex_handle("block:01a2", None),

@@ -58,13 +58,13 @@ pub fn parse_herdr_handle(raw: &str) -> Option<HerdrPaneTarget> {
         return None;
     }
     let body = trimmed.strip_prefix("herdr://").unwrap_or(trimmed).trim();
-    if body.is_empty() || body.chars().any(char::is_whitespace) {
+    if body.is_empty() || body.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
     if let Some((sess, pane)) = body.split_once('/') {
         let sess = sess.trim();
         let pane = pane.trim();
-        if pane.is_empty() {
+        if pane.is_empty() || pane.starts_with('-') || sess.starts_with('-') {
             return None;
         }
         let session = if sess.is_empty() || sess.eq_ignore_ascii_case("default") {
@@ -76,6 +76,9 @@ pub fn parse_herdr_handle(raw: &str) -> Option<HerdrPaneTarget> {
             session,
             pane_id: pane.to_string(),
         });
+    }
+    if body.starts_with('-') {
+        return None;
     }
     Some(HerdrPaneTarget {
         session: None,
@@ -677,7 +680,7 @@ impl WakeTransport for HerdrPaneTransport {
 
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let herdr_bin = resolve_herdr_bin(Some(&cfg));
-            let herdr_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
+            let herdr_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
             let session = target.session.as_deref();
             let pane_id = target.pane_id.as_str();
 
@@ -992,8 +995,8 @@ impl WakeTransport for HerdrPaneTransport {
 
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let herdr_bin = resolve_herdr_bin(Some(&cfg));
-            let herdr_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
-            let submit_delay_ms = env_ms("ORBIT_HERDR_SUBMIT_DELAY_MS", 150, 2000);
+            let herdr_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
+            let submit_delay_ms = env_ms("ORBIT_HERDR_SUBMIT_DELAY_MS", 250, 2000);
             let verify_delay_ms = env_ms("ORBIT_HERDR_VERIFY_DELAY_MS", 250, 2000);
             let session = target.session.as_deref();
             let pane_id = target.pane_id.as_str();
@@ -1212,6 +1215,10 @@ mod tests {
         assert_eq!(parse_herdr_handle(""), None);
         assert_eq!(parse_herdr_handle("herdr://"), None);
         assert_eq!(parse_herdr_handle("herdr://demo/"), None);
+        assert_eq!(parse_herdr_handle("herdr://--flag"), None);
+        assert_eq!(parse_herdr_handle("herdr://--sess/w1:p1"), None);
+        assert_eq!(parse_herdr_handle("herdr://demo/--pane"), None);
+        assert_eq!(parse_herdr_handle("herdr://w1:\tp1"), None);
 
         assert_eq!(format_herdr_handle("w1:p1", None), "herdr://w1:p1");
         assert_eq!(
