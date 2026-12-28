@@ -54,6 +54,10 @@ Switch tabs anytime with **`1`**, **`2`**, **`3`**, **`4`** (or click the top ta
   - **Role Seat Roster:** live seat status synced every ~200ms from `orbitd` effects **and** direct local harness transcript probes (Antigravity `transcript.jsonl`, Pi session `.jsonl`, Claude Code `.jsonl`) so interactive turns show `working` / `idle` accurately even outside `orbitd` wakes. Click any seat to jump straight to that role in Tab `2` (`Live`).
   - **Pending Decision Cards** (`a` to answer) and **Active Slices** table.
   - Press **`l`** to split a live auto-tailing `runs/*.log` viewer at the bottom.
+- **Permanent Bottom Status Bar (`orbitd` health & controls):**
+  - The bottom-left corner permanently displays project-level daemon health across **all 4 tabs** (`Board`, `Live`, `Files`, `Diff`) and 0-task repos: green **`● orbitd`**, amber **`⚠ orbitd off`**, or **`⚠ orbitd stale`** (dead PID).
+  - **Startup health check:** launching `orbit tui` runs a `<1ms` read-only check; if `orbitd` is stopped or stale while active `always-on` tasks or pending wakes exist, a 1-key **`orbitd Health Check`** modal offers `[Enter] Start orbitd (background)` or `[Esc] Keep stopped` *(skipped automatically in `--readonly` or pure `manual` repos)*.
+  - Click **`⚠ orbitd off`** / **`⚠ orbitd stale`** anytime (or use **`Ctrl-P`** → `Start/Stop orbitd daemon`) to manage the daemon without leaving the cockpit.
 
 ### `2` Live — Real-Time ACP Execution Stream
 

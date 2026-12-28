@@ -27,8 +27,8 @@ use crate::layout::{
 use crate::theme::{BorderMode, Theme, ThemeKind};
 use crate::v5_adapter::{
     CardAnswerAction, LiveRuntimeState, ToggleModeAction, UnbindSeatAction, WakeRoleAction,
-    compute_watch_signature, is_v5_repo, load_all_sessions, load_live_runtime, load_repo_trusted,
-    load_task_sessions, load_v5_task_detail,
+    compute_watch_signature, is_v5_repo, load_all_sessions, load_daemon_runtime_snapshot,
+    load_live_runtime, load_repo_trusted, load_task_sessions, load_v5_task_detail,
 };
 use crate::views::diff::{DiffScope, DiffState, workspace_path_for};
 use crate::views::files::{FilesState, GrepHit, fuzzy_filter_files, grep_workspace};
@@ -382,6 +382,13 @@ pub enum ModalState {
         task_id: String,
         seats: Vec<SessionRecord>,
         selected_idx: usize,
+    },
+    DaemonHealthCheck {
+        stale_pid: Option<u32>,
+        always_on_tasks: usize,
+        queued_wakes: usize,
+        deferred_wakes: usize,
+        start_selected: bool,
     },
 }
 
@@ -3270,6 +3277,36 @@ impl AppState {
                 });
                 Vec::new()
             }
+            ModalState::DaemonHealthCheck {
+                stale_pid,
+                always_on_tasks,
+                queued_wakes,
+                deferred_wakes,
+                start_selected,
+            } => {
+                let inner = inner_rect(popup);
+                let btn_y = inner.y.saturating_add(8);
+                let start_lbl = " [ Start orbitd (background) ] ";
+                let keep_lbl = " [ Keep stopped ] ";
+                let start_x = inner.x.saturating_add(2);
+                let start_w = UnicodeWidthStr::width(start_lbl) as u16;
+                let keep_x = start_x.saturating_add(start_w).saturating_add(3);
+                let keep_w = UnicodeWidthStr::width(keep_lbl) as u16;
+                if row == btn_y && col >= start_x && col < start_x.saturating_add(start_w) {
+                    return self.trigger_start_daemon();
+                }
+                if row == btn_y && col >= keep_x && col < keep_x.saturating_add(keep_w) {
+                    return Vec::new();
+                }
+                self.modal = Some(ModalState::DaemonHealthCheck {
+                    stale_pid,
+                    always_on_tasks,
+                    queued_wakes,
+                    deferred_wakes,
+                    start_selected,
+                });
+                Vec::new()
+            }
             other => {
                 self.modal = Some(other);
                 Vec::new()
@@ -5158,7 +5195,95 @@ impl AppState {
                 });
                 Vec::new()
             }
+            ModalState::DaemonHealthCheck {
+                stale_pid,
+                always_on_tasks,
+                queued_wakes,
+                deferred_wakes,
+                mut start_selected,
+            } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                        return Vec::new();
+                    }
+                    KeyCode::Char('s')
+                    | KeyCode::Char('S')
+                    | KeyCode::Char('y')
+                    | KeyCode::Char('Y') => {
+                        return self.trigger_start_daemon();
+                    }
+                    KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Tab
+                    | KeyCode::BackTab
+                    | KeyCode::Char('h')
+                    | KeyCode::Char('l') => {
+                        start_selected = !start_selected;
+                    }
+                    KeyCode::Enter => {
+                        if start_selected {
+                            return self.trigger_start_daemon();
+                        }
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::DaemonHealthCheck {
+                    stale_pid,
+                    always_on_tasks,
+                    queued_wakes,
+                    deferred_wakes,
+                    start_selected,
+                });
+                Vec::new()
+            }
         }
+    }
+
+    /// Startup `<1ms` read-only `orbitd` health scan.
+    ///
+    /// Opens a 1-key `DaemonHealthCheck` modal only when `orbitd` is stopped or stale
+    /// AND the repo has active `always-on` tasks, a stale PID file, or pending/deferred wakes.
+    /// Never nags in `--readonly`, non-v5, healthy-daemon, or pure `manual` workspaces.
+    pub fn check_startup_daemon_health(&mut self) -> bool {
+        if !self.v5_active || self.readonly {
+            return false;
+        }
+        let snap = load_daemon_runtime_snapshot(&self.root);
+        self.live_runtime.daemon_running = snap.daemon_running;
+        self.live_runtime.daemon_pid = snap.daemon_pid;
+        if snap.daemon_running {
+            return false;
+        }
+        let stale_pid = snap.daemon_pid;
+        let queued_wakes: usize = snap.pending_by_task_role.values().sum();
+        let deferred_wakes = snap.deferred_by_ticket.len();
+        let always_on_tasks = self
+            .status
+            .tasks
+            .iter()
+            .filter(|t| !matches!(t.state.as_str(), "done" | "cancelled" | "archived"))
+            .filter(|t| {
+                self.task_live
+                    .get(&t.task)
+                    .and_then(|s| s.v5.as_ref())
+                    .is_some_and(|v5| v5.execution_mode == ExecutionMode::AlwaysOn)
+            })
+            .count();
+
+        if always_on_tasks == 0 && stale_pid.is_none() && queued_wakes == 0 && deferred_wakes == 0 {
+            return false;
+        }
+
+        self.modal = Some(ModalState::DaemonHealthCheck {
+            stale_pid,
+            always_on_tasks,
+            queued_wakes,
+            deferred_wakes,
+            start_selected: true,
+        });
+        self.dirty = true;
+        true
     }
 
     pub fn handle_daemon_chip_click(&mut self) -> Vec<AppAction> {

@@ -49,6 +49,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     state.set_graphics_protocol(gfx_proto);
     state.mouse_capture = !opts.inline;
     state.last_watch_sig = compute_watch_signature(&opts.root);
+    state.check_startup_daemon_health();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     let input_paused = Arc::new(AtomicBool::new(false));

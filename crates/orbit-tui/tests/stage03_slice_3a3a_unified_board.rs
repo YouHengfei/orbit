@@ -586,8 +586,18 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
     let after_screen = buf_text(&render_buf(&state, 180, 44));
     let after_last = after_screen.lines().last().unwrap_or("");
     assert!(
-        after_last.contains("⚠ orbitd off"),
-        "expected permanent `⚠ orbitd off` in bottom status bar, got: {after_last}"
+        after_last.contains("⚠ orbitd stale"),
+        "expected permanent `⚠ orbitd stale` for dead PID in bottom status bar, got: {after_last}"
+    );
+
+    // Removing stale pid.json switches the permanent indicator to `⚠ orbitd off`.
+    fs::remove_file(root.join(".orbit/daemon/pid.json")).unwrap();
+    let _ = state.reduce(AppEvent::TickWatch);
+    let off_screen = buf_text(&render_buf(&state, 180, 44));
+    let off_last = off_screen.lines().last().unwrap_or("");
+    assert!(
+        off_last.contains("⚠ orbitd off"),
+        "expected permanent `⚠ orbitd off` when pid.json removed, got: {off_last}"
     );
 
     // Permanent `orbitd` indicator remains visible across Live, Files, and Diff tabs too.
@@ -606,13 +616,114 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         );
     }
 
-    // Clicking `▲ orbitd off` dispatches AppAction::StartDaemon.
+    // Clicking `⚠ orbitd off` dispatches AppAction::StartDaemon.
     state.reduce(key(KeyCode::Char('1')));
     assert_eq!(state.active_mode, ViewMode::Board);
     let ui_stopped = compute_layout(&state, Rect::new(0, 0, 180, 44));
     let off_chip = ui_stopped.status_daemon_chip.expect("daemon off chip rect");
     let start_actions = state.reduce(click(off_chip.x + 1, off_chip.y));
     assert_eq!(start_actions, vec![AppAction::StartDaemon]);
+}
+
+#[test]
+fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_manual() {
+    let tmp = TempRoot::new("daemon_health_modal");
+    let root = tmp.path();
+    seed_v5_task(root, "ao_task");
+
+    // 1. Stopped daemon with active `always-on` task -> opens 1-key Health Check modal.
+    let mut state = new_state(root, "ao_task", false, 140, 34);
+    assert!(state.check_startup_daemon_health());
+    let modal_screen = buf_text(&render_buf(&state, 140, 34));
+    assert!(
+        modal_screen.contains("orbitd Health Check"),
+        "{modal_screen}"
+    );
+    assert!(
+        modal_screen.contains("Always-on tasks:  1"),
+        "{modal_screen}"
+    );
+    assert!(
+        modal_screen.contains("[ Start orbitd (background) ]"),
+        "{modal_screen}"
+    );
+    // Pressing Enter starts orbitd and closes the modal.
+    let actions = state.reduce(key(KeyCode::Enter));
+    assert_eq!(actions, vec![AppAction::StartDaemon]);
+    assert!(state.modal.is_none());
+
+    // Pressing Esc dismisses cleanly without starting.
+    assert!(state.check_startup_daemon_health());
+    let esc_actions = state.reduce(key(KeyCode::Esc));
+    assert!(esc_actions.is_empty());
+    assert!(state.modal.is_none());
+
+    // 2. `--readonly` mode -> never nags on startup.
+    let mut ro_state = new_state(root, "ao_task", false, 140, 34);
+    ro_state.readonly = true;
+    assert!(!ro_state.check_startup_daemon_health());
+    assert!(ro_state.modal.is_none());
+
+    // 3. Running daemon -> healthy, never opens modal.
+    fs::create_dir_all(root.join(".orbit/daemon")).unwrap();
+    fs::write(
+        root.join(".orbit/daemon/pid.json"),
+        format!("{{\"pid\":{}}}\n", std::process::id()),
+    )
+    .unwrap();
+    let mut healthy = new_state(root, "ao_task", false, 140, 34);
+    assert!(!healthy.check_startup_daemon_health());
+    assert!(healthy.modal.is_none());
+
+    // 4. Pure `manual` repo with cleanly stopped daemon -> never nags.
+    fs::remove_file(root.join(".orbit/daemon/pid.json")).unwrap();
+    set_task_execution_policy(
+        root,
+        "ao_task",
+        "planner/p1",
+        ExecutionMode::Manual,
+        None,
+        None,
+        None,
+        false,
+        None,
+        5.0,
+    )
+    .unwrap();
+    let mut manual_clean = new_state(root, "ao_task", false, 140, 34);
+    assert!(!manual_clean.check_startup_daemon_health());
+    assert!(manual_clean.modal.is_none());
+
+    // 5. Even on a `manual` repo, a stale dead PID file triggers the Health Check modal.
+    let dead_pid = {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let _ = child.wait();
+        pid
+    };
+    fs::write(
+        root.join(".orbit/daemon/pid.json"),
+        format!("{{\"pid\":{dead_pid}}}\n"),
+    )
+    .unwrap();
+    let mut stale_state = new_state(root, "ao_task", false, 140, 34);
+    assert!(stale_state.check_startup_daemon_health());
+    let stale_screen = buf_text(&render_buf(&stale_state, 140, 34));
+    assert!(
+        stale_screen.contains(&format!("stale PID {dead_pid}")),
+        "{stale_screen}"
+    );
+    assert!(
+        stale_screen
+            .lines()
+            .last()
+            .unwrap_or("")
+            .contains("⚠ orbitd stale"),
+        "{stale_screen}"
+    );
 }
 
 #[test]

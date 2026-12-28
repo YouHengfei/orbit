@@ -90,7 +90,7 @@ orbit daemon start --background --root .
 orbit tui
 ```
 
-*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), with its **Role Seat Roster**, live **State**, and **Next** action on the right:
+*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), its **Role Seat Roster**, live **State**, and **Next** action on the right, and a permanent **`● orbitd`** / **`⚠ orbitd off`** health indicator in the bottom-left status bar *(if `orbitd` isn't running yet, `orbit tui` offers a 1-key startup prompt to start it in the background)*:
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](assets/tui-board-annotated.svg)
 

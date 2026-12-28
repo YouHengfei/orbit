@@ -90,7 +90,7 @@ orbit daemon start --background --root .
 orbit tui
 ```
 
-*你应该看到：* 左侧栏按 `NEEDS YOU` / `ACTIVE` 列出任务，右侧清晰展示 **Role Seat Roster（角色席位）**、实时 **State** 与 **Next** 下一步动作：
+*你应该看到：* 左侧栏按 `NEEDS YOU` / `ACTIVE` 列出任务，右侧展示 **Role Seat Roster（角色席位）**、实时 **State** 与 **Next** 下一步动作，左下角常驻显示 **`● orbitd`** / **`⚠ orbitd off`** 健康状态*（若 `orbitd` 尚未启动，`orbit tui` 会在启动时提示按 `Enter` 一键后台拉起）*：
 
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](assets/tui-board-annotated.svg)
 

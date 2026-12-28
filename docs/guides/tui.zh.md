@@ -44,6 +44,10 @@ ORBIT_LANG=zh orbit tui          # 临时切换中文界面（或在 orbit insta
 
 - **左侧栏：** `进行中（ACTIVE）`、`已关闭（CLOSED，按 c 切换）`、`资源占用（CLAIMS，按 C 切换）`；展开任务可浏览 `state.md`、`stages/`（右侧对齐显示实时进度 `done`/`已完成` 或 `k/n`）、`assets/` 与 `README.md`。
 - **主面板：** 宽度自适应 Markdown 表格与语法高亮代码块、突出显示的 `Current state`（含实时 `● running (<role>)` 与阶段进度）、**角色席位（Role Seat Roster）**（每 ~200ms 综合 `orbitd` 与本地会话 JSONL 探测实时同步 `working`/`idle`）、待处理决策卡（`a` 应答）与活跃切片表；按 **`l`** 打开底部实时 `runs/*.log` 追踪分屏。
+- **常驻底部状态栏（`orbitd` 健康检测与一键启停）：**
+  - 左下角在全部 4 个标签页（`看板`、`实时`、`文件`、`差异`）与空任务仓库中永久展示项目级守护进程状态：绿色 **`● orbitd`**、琥珀色 **`⚠ orbitd off`** 或 **`⚠ orbitd stale`**（残留死 PID）。
+  - **启动健康检查：** 打开 `orbit tui` 时执行 `<1ms` 只读扫描；当存在活跃 `always-on` 任务或待派发唤醒而 `orbitd` 未运行/PID 失效时，会弹出单键 **`orbitd Health Check`** 弹窗，按 `Enter` 即可后台启动（`Esc` 保持关闭；`--readonly` 或纯 `manual` 仓库绝不打扰）。
+  - 随时点击左下角 **`⚠ orbitd off`** / **`⚠ orbitd stale`** 或按 **`Ctrl-P`**（`Start/Stop orbitd daemon`）即可启停守护进程。
 
 ### `2` 实时（Live）— ACP 实时执行流
 

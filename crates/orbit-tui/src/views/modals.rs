@@ -449,6 +449,79 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             ));
             frame.render_widget(p, popup);
         }
+        ModalState::DaemonHealthCheck {
+            stale_pid,
+            always_on_tasks,
+            queued_wakes,
+            deferred_wakes,
+            start_selected,
+        } => {
+            let popup = centered_rect(68, 13, area);
+            frame.render_widget(Clear, popup);
+            let (headline, status_line) = match stale_pid {
+                Some(pid) => (
+                    format!("{} orbitd is not running (stale PID {pid}).", sym.blocked),
+                    format!("  Status:           stale (dead PID {pid})"),
+                ),
+                None => (
+                    format!("{} orbitd daemon is not running.", sym.blocked),
+                    "  Status:           stopped".to_string(),
+                ),
+            };
+            let start_style = if *start_selected {
+                Style::default()
+                    .fg(theme.success)
+                    .bg(theme.selected_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.fg)
+            };
+            let keep_style = if !*start_selected {
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.selected_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            let lines = vec![
+                Line::styled(
+                    headline,
+                    Style::default()
+                        .fg(theme.warning)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Line::default(),
+                Line::styled(status_line, Style::default().fg(theme.warning)),
+                Line::raw(format!("  Always-on tasks:  {always_on_tasks}")),
+                Line::raw(format!(
+                    "  Pending wakes:    {queued_wakes} queued · {deferred_wakes} deferred"
+                )),
+                Line::default(),
+                Line::styled(
+                    "  Auto-wake handoffs will not fire until orbitd is running.",
+                    Style::default().fg(theme.muted),
+                ),
+                Line::default(),
+                Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(" [ Start orbitd (background) ] ", start_style),
+                    Span::raw("   "),
+                    Span::styled(" [ Keep stopped ] ", keep_style),
+                ]),
+                Line::styled(
+                    "  [Enter / s] start · [Esc / n] keep stopped · [Tab] switch",
+                    Style::default().fg(theme.accent),
+                ),
+            ];
+            let p = Paragraph::new(lines).block(modal_block(
+                " orbitd Health Check ".to_string(),
+                Style::default().fg(theme.warning),
+                theme,
+                &sym,
+            ));
+            frame.render_widget(p, popup);
+        }
     }
 }
 

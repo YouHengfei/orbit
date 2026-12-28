@@ -433,6 +433,8 @@ pub fn daemon_status_chip_label(state: &AppState) -> String {
     let sym = SymbolSet::for_ascii(state.ascii);
     if state.live_runtime.daemon_running {
         format!("{} orbitd", sym.running)
+    } else if state.live_runtime.daemon_pid.is_some() {
+        format!("{} orbitd stale", sym.blocked)
     } else {
         format!("{} orbitd off", sym.blocked)
     }
@@ -831,6 +833,7 @@ pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
         ModalState::AnswerCard(_) => (76, 18),
         ModalState::ConfirmWake { .. } => (68, 13),
         ModalState::ConfirmUnbind { .. } => (68, 12),
+        ModalState::DaemonHealthCheck { .. } => (68, 13),
     }
 }
 
