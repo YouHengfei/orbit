@@ -91,14 +91,15 @@
       --harness pi --transport rex_block
     ```
 
-### 第 3 步 — 启动 `orbitd` 并在窗格 C 打开 `orbit tui`
+### 第 3 步 — 在窗格 C 打开 `orbit tui`（自动检测并启动 `orbitd`）
 
 ```bash
-orbit daemon start --background --root .
 orbit tui
 ```
 
-*你应该看到：* `startup_latency` 的看板同时列出已绑定的 `planner` 与 `executor`、**`always-on`**，以及底部状态栏运行中的 `● orbitd`。
+若 `orbitd` 尚未运行，在启动弹出的 **`orbitd Health Check`** 对话框直接按 **`Enter`** 即可后台启动*（无 TUI 场景可手动运行 `orbit daemon start --background --root .`）*。
+
+*你应该看到：* `startup_latency` 的看板同时列出已绑定的 `planner` 与 `executor`、**`always-on`**，以及左下角状态栏运行中的 `● orbitd`。
 
 ---
 

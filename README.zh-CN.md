@@ -21,7 +21,7 @@
 
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](docs/assets/tui-board-annotated.svg)
 
-## 5 步快速体验
+## 4 步快速体验
 
 支持任意 Git 仓库**或**普通空目录。**`orbit tui` 是配合编程 Agent CLI（Antigravity / Pi / Codex / Claude Code）使用的伴随驾驶舱**，并不替代它们原生的终端界面。完整上手指南、TUI 手册、唤醒协议、技能详解与配置文件说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
 
@@ -34,8 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 cd /path/to/your-repo && orbit init                         # 2. 创建 ORBIT.md 与 .orbit/（Git 仓库、worktree 或普通目录）
 # 3. 在 Agent 对话中运行 `/create-task` 创建并绑定首个任务（或纯 CLI 仅建板）：
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit daemon start --background                             # 4. 启动 `orbitd` 开启 `always-on` 自动唤醒
-orbit tui                                                   # 5. 在侧栏窗格打开伴随式终端驾驶舱
+orbit tui                                                   # 4. 打开伴随驾驶舱（自动检测 `orbitd` 并提示按 Enter 一键启动）
 ```
 
 > **唤醒传输协议与安全边界：** 显式选择 `always-on` 模式即代表你的自动化授权（旧版 `trust.json` 门槛已下线），可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`（绝不从仓库读取；Orbit **并非** OS 内核沙箱，详见 [SECURITY.md](SECURITY.md)）。同一任务内的角色可通过 **Rex（`rex_block`）、Herdr（`herdr_pane`）或 tmux（`tmux_pane`）** 在已打开的终端窗格中互相唤醒并**实时观看**，亦可通过 **ACP v1** 在后台无头唤醒*（ACP 暂不支持终端实时观看，需在 `orbit tui` `实时` 标签观察进度并在需要对话时恢复对应 Agent 会话）*。

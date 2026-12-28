@@ -34,9 +34,8 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`always_on`**、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
 2. **窗格 B（Executor）：** 运行 `/bind-task` → 选定该任务、**`executor`** 及对应的终端传输协议（`herdr_pane` / `rex_block` / `tmux_pane`）。
-3. **窗格 C（驾驶舱）：** 每个仓库后台启动一次守护进程并打开 `orbit tui`：
+3. **窗格 C（驾驶舱）：** 直接打开 `orbit tui`，并在启动弹出的 `orbitd Health Check` 对话框按 **`Enter`** 后台启动 `orbitd`*（无需单独手动执行 `orbit daemon start`）*：
    ```bash
-   orbit daemon start --background --root .
    orbit tui
    ```
 
@@ -99,8 +98,7 @@ orbit bind --task my_task --role executor --session executor/pi-acp \
 orbit mode --task my_task --by planner/agy-acp \
   --execution always_on --acp-permissions workspace_auto --max-hops 10
 
-# 5. 启动守护进程并在 orbit tui 标签 2（实时）监控
-orbit daemon start --background --root .
+# 5. 打开 orbit tui（启动弹窗按 Enter 一键启动 orbitd），并在标签 2（实时）监控
 orbit tui
 ```
 

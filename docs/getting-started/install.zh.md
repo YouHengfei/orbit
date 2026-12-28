@@ -116,9 +116,9 @@ orbit init
 
 ---
 
-## 4. 启动 `orbitd` 与安全边界
+## 4. `orbitd` 守护进程与安全边界
 
-只读命令、`orbit tui` 和 `manual` 手动交接开箱即用；如需启用 `always-on` 自动唤醒，在目标仓库启动一次 `orbitd` 即可：
+只读命令、`orbit tui` 和 `manual` 手动交接开箱即用。如需启用 `always-on` 自动唤醒，直接打开 **`orbit tui`** 即可——启动健康检测会自动发现未运行或失效的 `orbitd`，按 **`Enter`** 一键后台启动。仅在无 TUI 的纯命令行场景才需手动运行：
 
 ```bash
 orbit daemon start --background --root /path/to/your-repo

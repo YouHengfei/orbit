@@ -21,7 +21,7 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](docs/assets/tui-board-annotated.svg)
 
-## Try Orbit in 5 steps
+## Try Orbit in 4 steps
 
 Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongside your coding-agent CLIs** (Antigravity / Pi / Codex / Claude Code) — it does **not** replace their native TUIs. Full walkthrough, TUI guide, wake transports, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
 
@@ -34,8 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 cd /path/to/your-repo && orbit init                         # 2. Creates ORBIT.md & .orbit/ (Git repo, worktree, or plain folder)
 # 3. Create & bind your first task inside your agent chat via `/create-task` (or CLI board-only fallback):
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit daemon start --background                             # 4. Start `orbitd` for `always-on` role-to-role wake-ups
-orbit tui                                                   # 5. Open the companion cockpit in a side pane
+orbit tui                                                   # 4. Open companion cockpit (checks `orbitd` health & offers 1-key start)
 ```
 
 > **Wake transports & safety model:** Explicitly choosing `always-on` is your automation consent (`trust.json` has been sunset), while executable/socket path overrides stay global-only in `~/.config/orbit/settings.json` (never read from repo checkouts; Orbit is **not an OS kernel sandbox** — see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Rex (`rex_block`), Herdr (`herdr_pane`), or tmux (`tmux_pane`)** with **real-time watching** in your open panes, or headlessly via **ACP v1** *(ACP does not currently support real-time terminal pane watching — observe turns in `orbit tui` `Live` and resume the agent CLI to chat directly)*.

@@ -120,9 +120,9 @@ orbit init
 
 ---
 
-## 4. Starting `orbitd` & safety boundary
+## 4. `orbitd` wake daemon & safety boundary
 
-Passive reads, `orbit tui`, and `manual` handoffs work immediately. For automatic `always-on` role wake-ups, start `orbitd` once per repo:
+Passive reads, `orbit tui`, and `manual` handoffs work immediately. For automatic `always-on` role wake-ups, simply open **`orbit tui`** — its startup health scan detects if `orbitd` is stopped or stale and lets you start it in the background with one keypress (`Enter`). For headless / CLI-only setups without `orbit tui`, run:
 
 ```bash
 orbit daemon start --background --root /path/to/your-repo

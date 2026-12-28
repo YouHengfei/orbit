@@ -166,27 +166,24 @@ orbit init
 
 ---
 
-## 第 5 步 — 启动 `always-on` 守护进程并打开 `orbit tui`
+## 第 5 步 — 打开 `orbit tui`（自动检测并提示拉起 `orbitd`）
 
-每个仓库只需后台启动一次轻量级唤醒守护进程 `orbitd`：
-
-```bash
-orbit daemon start --background --root .
-```
-
-然后在 Agent CLI 旁边的侧栏窗格里启动 **`orbit tui`**（`orbit tui` 是配合 Antigravity / Pi / Codex / Claude Code 使用的伴随驾驶舱，并非替代它们）：
+在 Agent CLI 旁边的侧栏窗格里启动 **`orbit tui`**（`orbit tui` 是配合 Antigravity / Pi / Codex / Claude Code 使用的伴随驾驶舱，并非替代它们）：
 
 ```bash
 orbit tui
 ```
 
+启动时 `orbit tui` 会自动执行 `<1ms` 的 **`orbitd`** 健康检测；若 `orbitd` 尚未运行，直接在 **`orbitd Health Check`** 对话框按 **`Enter`** 即可一键后台启动（之后也随时可点左下角 `⚠ orbitd off` 启动，无需再手动输入 `orbit daemon start`）。
+
 *你应该看到：*
 
 - **顶部栏：** 左侧高对比度胶囊突出显示当前聚焦任务（`◐ hello  working`），右侧固定展示 `看板  实时  文件  差异`。
 - **左侧任务栏（看板模式）：** 按 `NEEDS YOU`（阻塞、待审批或待审核）与 `ACTIVE`（运行中/就绪）分组，实时旋转动画展示工作状态；当 Agent 停下请求授权脚本或让你做选择时，自动切为 `review` 并上浮到 `NEEDS YOU`。
-- **右侧主区：** 实时角色席位表、`state.md`、阶段计划以及 6 层 Git `差异`（标签 `4`）。随时按 `q` 退出。
+- **右侧主区：** 实时角色席位表、`state.md`、阶段计划以及 6 层 Git `差异`（标签 `4`）。
+- **左下角状态栏：** 跨 4 个标签页永久展示 **`● orbitd`** / **`⚠ orbitd off`** / **`⚠ orbitd stale`** 健康状态。随时按 `q` 退出。
 
-*（偏好纯命令行？随时运行 `orbit status --format text`。）*
+*（仅用纯命令行不打开 `orbit tui`？可手动执行 `orbit daemon start --background --root .` 并用 `orbit status --format text` 查看状态。）*
 
 ---
 

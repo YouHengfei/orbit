@@ -33,7 +33,7 @@ orbit init                           # add --vendor if you also want standalone 
 
 Reload skills in your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** start a **fresh session**), then open a **fresh session** and use **`/create-task`** / **`/bind-task`** to cold-start.
 
-> **Wake transports (`always-on` is default):** Choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (Recommended) for live same-session wakes inside your open terminal panes (`orbit daemon start --background --root .`). **`acp`** wakes run headlessly in `orbit tui` `Live` and **do not hot-load into an already-open interactive agent session** (resume the agent session to chat directly afterwards).
+> **Wake transports (`always-on` is default):** Choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (Recommended) for live same-session wakes inside your open terminal panes — opening `orbit tui` automatically scans `orbitd` health and offers a 1-key `[Enter]` start. **`acp`** wakes run headlessly in `orbit tui` `Live` and **do not hot-load into an already-open interactive agent session** (resume the agent session to chat directly afterwards).
 
 ---
 
@@ -153,7 +153,7 @@ Install the skills you need via `orbit install --global` (full guide in [skills/
 | Hand-edit claim rows in `shared/README.md` or delete `.orbit/.locks/*.lock`. | Always use `orbit claim`/`release` (or `coord.py`) with `--pid`/`--ttl` for `[STALE?]` hints; keep `.locks/` intact. |
 | Create a linked Git worktree for every single task. | Stay in the current checkout for single-goal work; add a worktree (`orbit worktree`) only when parallel edits collide. |
 | Cram two unrelated goals or two Planners onto one task board. | Keep one Planner per task and use `/fork-task` for parallel tracks or detours. |
-| Forget to start `orbitd` before expecting `always-on` wakes. | Start `orbit daemon start --background --root .` once per repo (or click `⚠ orbitd off` in `orbit tui`'s bottom status bar) and monitor live runs in `orbit tui` Tab `2` (`Live`). |
+| Forget to start `orbitd` before expecting `always-on` wakes. | Open `orbit tui` and press `Enter` on the startup `orbitd Health Check` prompt (or click `⚠ orbitd off` in the bottom-left bar); for headless setups, run `orbit daemon start --background --root .`. |
 
 ---
 

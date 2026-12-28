@@ -91,14 +91,15 @@ In **Pane B** (your faster Executor agent), run **`/bind-task`**:
       --harness pi --transport rex_block
     ```
 
-### Step 3 — Start `orbitd` & open `orbit tui` in Pane C
+### Step 3 — Open `orbit tui` in Pane C (checks & starts `orbitd`)
 
 ```bash
-orbit daemon start --background --root .
 orbit tui
 ```
 
-*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), **`always-on`**, and `● orbitd` running in the bottom status bar.
+If `orbitd` isn't running yet, press **`Enter`** on the startup **`orbitd Health Check`** dialog to launch it in the background *(headless setups without `orbit tui` can run `orbit daemon start --background --root .`)*.
+
+*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), **`always-on`**, and `● orbitd` running in the bottom-left status bar.
 
 ---
 

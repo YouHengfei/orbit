@@ -33,7 +33,7 @@ orbit init                           # 如需纯 Python 兜底，可附加 --ven
 
 按 Harness 重载技能（**Pi：** `/reload` + `/trust`；**Antigravity：** `/skills reload`；**Codex CLI / Claude Code：** 新开会话），然后**新开一个会话**用 **`/create-task`** / **`/bind-task`** 一键冷启动。
 
-> **唤醒传输协议（默认 `always-on`）：** 推荐优先选择 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 在已打开的交互终端内同会话实时唤醒（配合 `orbit daemon start --background --root .`）。**`acp`** 唤醒在后台无头运行（在 `orbit tui` `Live` 监控），**不支持热加载到已打开的交互式 Agent 会话**，如需后续对话请重新进入该 Agent 自身会话。
+> **唤醒传输协议（默认 `always-on`）：** 推荐优先选择 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 在已打开的交互终端内同会话实时唤醒——打开 `orbit tui` 时会自动扫描 `orbitd` 健康状态并提示按 `Enter` 一键启动。**`acp`** 唤醒在后台无头运行（在 `orbit tui` `Live` 监控），**不支持热加载到已打开的交互式 Agent 会话**，如需后续对话请重新进入该 Agent 自身会话。
 
 ---
 
@@ -153,7 +153,7 @@ orbit daemon start --background --root .             # 后台守护进程：驱�
 | 手改 `shared/README.md` 锁表或删除 `.orbit/.locks/*.lock`。 | 一律使用 `orbit claim`/`release`（或 `coord.py`）加 `--pid`/`--ttl` 获取 `[STALE?]` 提示；锁文件需长期保留。 |
 | 哪怕单个任务也默认新建 Git worktree。 | 单目标工作留在当前 checkout；仅当并行修改冲突时建 worktree（`orbit worktree`）。 |
 | 把两个不相关目标或两个 Planner 塞进同一任务板。 | 每个任务保持单一 Planner，并行思路或分支调研用 `/fork-task`。 |
-| 忘记启动 `orbitd` 就期待 `always-on` 自动唤醒。 | 每个仓库执行一次 `orbit daemon start --background --root .`（或在 `orbit tui` 底部状态栏点击 `⚠ orbitd off` 启动），并在 `2 实时` 标签观察唤醒过程。 |
+| 忘记启动 `orbitd` 就期待 `always-on` 自动唤醒。 | 打开 `orbit tui` 按 `Enter` 确认启动弹窗（或点击左下角 `⚠ orbitd off`）；仅在无 TUI 场景才需手动执行 `orbit daemon start --background --root .`。 |
 
 ---
 

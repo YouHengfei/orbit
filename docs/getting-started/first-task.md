@@ -166,27 +166,24 @@ Whenever you open a **second terminal** (for an Executor), a **fresh chat** (aft
 
 ---
 
-## Step 5 — Start `always-on` daemon & open `orbit tui`
+## Step 5 — Open `orbit tui` (checks & starts `orbitd` automatically)
 
-To enable automatic wake-ups for `always-on` tasks, start the lightweight background daemon once per repo:
-
-```bash
-orbit daemon start --background --root .
-```
-
-Then open **`orbit tui`** in a side pane next to your agent CLI (`orbit tui` works **alongside** Antigravity / Pi / Codex / Claude Code — it does not replace them):
+Open **`orbit tui`** in a side pane next to your agent CLI (`orbit tui` works **alongside** Antigravity / Pi / Codex / Claude Code — it does not replace them):
 
 ```bash
 orbit tui
 ```
 
+On startup, `orbit tui` runs an instant `<1ms` **`orbitd`** health scan. If `orbitd` isn't running yet, press **`Enter`** on the **`orbitd Health Check`** dialog to start it in the background (or click `⚠ orbitd off` in the bottom-left bar anytime — no manual `orbit daemon start` command needed unless you run CLI-only without `orbit tui`).
+
 *What you should see:*
 
 - **Top Bar:** Your focused task pill (`◐ hello  working`) on the left and `Board  Live  Files  Diff` on the right.
 - **Left Rail (`Board`):** Tasks grouped into `NEEDS YOU` (blocked, pending approval, or awaiting review) and `ACTIVE` (working/ready), with live working spinners and automatic `review` alerts when an agent pauses for command authorization or a choice.
-- **Right Pane:** Live Role Seat Roster, `state.md`, stage plans, and 6-layer Git `Diff` (`Tab 4`). Press `q` to quit anytime.
+- **Right Pane:** Live Role Seat Roster, `state.md`, stage plans, and 6-layer Git `Diff` (`Tab 4`).
+- **Bottom-Left Status Bar:** Permanent **`● orbitd`** / **`⚠ orbitd off`** / **`⚠ orbitd stale`** health chip across all 4 tabs. Press `q` to quit anytime.
 
-*(Prefer CLI-only? Run `orbit status --format text` anytime.)*
+*(Prefer CLI-only without `orbit tui`? Start `orbit daemon start --background --root .` and check status with `orbit status --format text`.)*
 
 ---
 

@@ -4,11 +4,11 @@
 
 Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有的编程 Agent CLI（Antigravity、Pi、Codex CLI、Claude Code）一起使用**——不替代 Agent 原生终端界面，而是让同一任务内的多个角色共享任务板、清晰交接并相互自动唤醒。
 
-按下面 5 步创建第一个任务、启动自动唤醒，并在 `orbit tui` 中实时查看看板——无论在 Git 仓库**还是**普通空目录都可以运行。
+按下面 4 步创建第一个任务、启动自动唤醒，并在 `orbit tui` 中实时查看看板——无论在 Git 仓库**还是**普通空目录都可以运行。
 
 ---
 
-## 5 步跑通 Orbit
+## 4 步跑通 Orbit
 
 ### 1. 安装 `orbit` 并完成全局引导配置
 
@@ -70,27 +70,16 @@ cd /path/to/your-repo && orbit init
 
     *你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`，默认执行模式为 `always_on`。
 
-### 4. 启动 `orbitd`（开启 `always-on` 角色自动唤醒）
-
-**为什么需要：** 新建任务默认处于 **`always-on`** 模式——当某个角色完成阶段工作并执行 `orbit handoff` 时，轻量级后台守护进程 **`orbitd`** 会自动唤醒同一任务里的下一个绑定角色。显式选择 `always-on` 即代表你的自动化授权（旧版 `trust.json` 门槛已下线；可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`）。
-**运行后会发生什么：** 在后台为当前仓库启动 `orbitd` 持续监听交接并派发唤醒*（如仅使用 `manual` 手动模式，可跳过此步）*。
-
-```bash
-orbit daemon start --background --root .
-```
-
-*你应该看到：* 确认 `orbitd` 已在后台正常运行。
-
-### 5. 打开伴随式终端驾驶舱（`orbit tui`）
+### 4. 打开伴随式终端驾驶舱（`orbit tui`）——自动检测并拉起 `orbitd`
 
 **为什么需要：** **`orbit tui`** 是纯 Rust 伴随式任务控制面板，放在你的编程 Agent CLI 旁边的侧栏窗格里一起使用——它**不会替代** Antigravity、Pi、Codex 或 Claude Code 原生的对话 TUI。你依然在自己熟悉的 Agent CLI 里对话和编码，`orbit tui` 负责集中展示所有任务、角色席位、文件与差异。
-**运行后会发生什么：** 启动 4 标签终端驾驶舱（`看板`、`实时`、`文件`、`差异`），实时同步 `.orbit/` 状态与 `orbitd` 运行态势。
+**运行后会发生什么：** 启动 4 标签终端驾驶舱（`看板`、`实时`、`文件`、`差异`），并在启动时自动执行 `<1ms` 的 **`orbitd`** 健康检测。由于新任务默认处于 **`always-on`** 模式，若 `orbitd` 尚未运行，`orbit tui` 会直接弹出单键 **`orbitd Health Check`** 对话框——按 **`Enter`** 即可一键后台启动*（无需再手动执行 `orbit daemon start`；仅在无 TUI 的纯命令行场景才需手动运行 `orbit daemon start --background --root .`）*。
 
 ```bash
 orbit tui
 ```
 
-*你应该看到：* 左侧栏按 `NEEDS YOU` / `ACTIVE` 列出任务，右侧展示 **Role Seat Roster（角色席位）**、实时 **State** 与 **Next** 下一步动作，左下角常驻显示 **`● orbitd`** / **`⚠ orbitd off`** 健康状态*（若 `orbitd` 尚未启动，`orbit tui` 会在启动时提示按 `Enter` 一键后台拉起）*：
+*你应该看到：* 左侧栏按 `NEEDS YOU` / `ACTIVE` 列出任务，右侧展示 **Role Seat Roster（角色席位）**、实时 **State** 与 **Next** 下一步动作，左下角常驻显示 **`● orbitd`** / **`⚠ orbitd off`** 健康状态：
 
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](assets/tui-board-annotated.svg)
 

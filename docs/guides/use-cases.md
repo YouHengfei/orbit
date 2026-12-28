@@ -34,9 +34,8 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 1. **Pane A (Planner):** Run `/create-task <goal>` → confirm **`cowork`**, **`always_on`**, **`planner`**, and your terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**).
 2. **Pane B (Executor):** Run `/bind-task` → pick the task, **`executor`**, and the matching terminal transport (`herdr_pane` / `rex_block` / `tmux_pane`).
-3. **Pane C (Cockpit):** Start the wake daemon once per repo and open `orbit tui`:
+3. **Pane C (Cockpit):** Open `orbit tui` and press **`Enter`** on the startup `orbitd Health Check` prompt to start `orbitd` in the background *(no separate `orbit daemon start` needed)*:
    ```bash
-   orbit daemon start --background --root .
    orbit tui
    ```
 
@@ -99,8 +98,7 @@ orbit bind --task my_task --role executor --session executor/pi-acp \
 orbit mode --task my_task --by planner/agy-acp \
   --execution always_on --acp-permissions workspace_auto --max-hops 10
 
-# 5. Start the daemon & monitor in orbit tui Tab 2 (Live)
-orbit daemon start --background --root .
+# 5. Open orbit tui (press Enter on the startup prompt to start orbitd) & monitor in Tab 2 (Live)
 orbit tui
 ```
 

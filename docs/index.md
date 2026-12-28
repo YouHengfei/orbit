@@ -4,11 +4,11 @@
 
 Orbit is a lightweight local-first coordination layer that runs **alongside** your existing coding-agent CLIs (**Antigravity, Pi, Codex CLI, Claude Code**) — letting multiple roles inside one task share state, hand off work cleanly, and automatically wake each other without replacing your agent's native TUI.
 
-Run these 5 steps to create your first task, start automatic wake-ups, and see it live in `orbit tui` — works in any Git repository **or** plain empty folder.
+Run these 4 steps to create your first task, start automatic wake-ups, and see it live in `orbit tui` — works in any Git repository **or** plain empty folder.
 
 ---
 
-## Try Orbit in 5 steps
+## Try Orbit in 4 steps
 
 ### 1. Install `orbit` & run guided setup
 
@@ -70,27 +70,16 @@ Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Cla
 
     *What you should see:* Confirmation that task `hello` was created with `state: ready` and `execution_mode: always_on`.
 
-### 4. Start `orbitd` (for `always-on` role wake-ups)
-
-**Why:** New tasks default to **`always-on`**, meaning when one role finishes and runs `orbit handoff`, the lightweight background daemon **`orbitd`** automatically wakes the next bound role in the same task. Explicitly choosing `always-on` is your automation consent (`trust.json` has been sunset; executable/socket overrides stay global-only in `~/.config/orbit/settings.json`).
-**What happens:** Starts `orbitd` in the background for this repo to watch handoffs and deliver wakes *(skip this step if you only want `manual` mode)*.
-
-```bash
-orbit daemon start --background --root .
-```
-
-*What you should see:* Confirmation that `orbitd` is running in the background.
-
-### 5. Open the companion cockpit (`orbit tui`)
+### 4. Open the companion cockpit (`orbit tui`) — automatically checks `orbitd`
 
 **Why:** **`orbit tui`** is a pure-Rust mission-control cockpit that runs in a side terminal pane **alongside** your coding-agent CLIs — it does **not** replace Antigravity, Pi, Codex, or Claude Code's own interactive TUI. Keep chatting and coding directly in your agent CLI while `orbit tui` gives you one shared live view of all tasks, role seats, files, and diffs.
-**What happens:** Opens the 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) synced live with `.orbit/` and `orbitd`.
+**What happens:** Opens the 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) synced live with `.orbit/`, and runs an instant `<1ms` **`orbitd`** health scan on startup. Because new tasks default to **`always-on`**, if `orbitd` is not running yet, `orbit tui` shows a 1-key **`orbitd Health Check`** dialog — press **`Enter`** to start `orbitd` in the background *(no need to run `orbit daemon start` manually; headless/CLI-only setups can still use `orbit daemon start --background --root .`)*.
 
 ```bash
 orbit tui
 ```
 
-*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), its **Role Seat Roster**, live **State**, and **Next** action on the right, and a permanent **`● orbitd`** / **`⚠ orbitd off`** health indicator in the bottom-left status bar *(if `orbitd` isn't running yet, `orbit tui` offers a 1-key startup prompt to start it in the background)*:
+*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), its **Role Seat Roster**, live **State**, and **Next** action on the right, and a permanent **`● orbitd`** / **`⚠ orbitd off`** health indicator in the bottom-left status bar:
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](assets/tui-board-annotated.svg)
 
