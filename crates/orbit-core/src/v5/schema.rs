@@ -716,6 +716,16 @@ pub struct InboxMessage {
     pub slice_id: Option<String>,
     pub from_actor: String,
     pub target_role: String,
+    /// Optional per-seat / per-agent discriminator (e.g. `executor/pi-1` or `executor:backend`)
+    /// so multiple agents sharing the same `(task_id, target_role)` coalesce, run lanes, and
+    /// supersede independently without colliding.
+    #[serde(
+        default,
+        alias = "role_id",
+        alias = "seat_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_seat: Option<String>,
     pub kind: String,
     pub summary: String,
     pub board_revision: String,

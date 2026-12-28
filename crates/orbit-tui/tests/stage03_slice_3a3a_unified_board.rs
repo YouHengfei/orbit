@@ -507,6 +507,7 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         slice_id: None,
         from_actor: "planner/agy-1".to_string(),
         target_role: "executor".to_string(),
+        target_seat: None,
         kind: "wake".to_string(),
         summary: "run slice".to_string(),
         board_revision: "rev1".to_string(),

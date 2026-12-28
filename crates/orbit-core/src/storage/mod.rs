@@ -595,6 +595,7 @@ pub(crate) fn apply_handoff_transition(
             slice_id: None,
             from_actor: req.actor,
             target_role: role.clone(),
+            target_seat: state.seats.get(&role).map(|s| s.session_id.clone()),
             kind: "handoff".to_string(),
             summary: msg,
             board_revision: state.board_revision.clone(),

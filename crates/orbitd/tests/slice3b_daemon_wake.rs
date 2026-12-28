@@ -249,6 +249,7 @@ fn enqueue_wake(root: &Path, role: &str, task_id: &str, ticket_id: &str, summary
             slice_id: None,
             from_actor: "planner/p1".to_string(),
             target_role: role.to_string(),
+            target_seat: None,
             kind: "wake".to_string(),
             summary: summary.to_string(),
             board_revision: state.board_revision,

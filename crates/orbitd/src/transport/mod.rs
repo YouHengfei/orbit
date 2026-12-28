@@ -620,6 +620,7 @@ mod tests {
                 slice_id: None,
                 from_actor: "executor".to_string(),
                 target_role: "planner".to_string(),
+                target_seat: None,
                 kind: "wake".to_string(),
                 summary: "wake".to_string(),
                 board_revision: String::new(),

@@ -170,6 +170,7 @@ fn inbox_message(id: &str, task_id: &str, role: &str, summary: &str) -> InboxMes
         slice_id: Some("s1".to_string()),
         from_actor: "planner/p1".to_string(),
         target_role: role.to_string(),
+        target_seat: None,
         kind: "handoff".to_string(),
         summary: summary.to_string(),
         board_revision: "rev123456789".to_string(),

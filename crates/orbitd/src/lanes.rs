@@ -155,14 +155,35 @@ pub fn recover_stranded_effects(
     Ok(retired)
 }
 
-/// Non-blocking per-`(task_id, role)` worker pool used by the standing `orbitd` daemon loop
-/// so a long ACP turn in one role or task NEVER blocks wakes for other roles or other tasks.
+/// Non-blocking per-`(task_id, role, seat)` worker pool used by the standing `orbitd` daemon loop
+/// so a long ACP turn in one role, seat, or task NEVER blocks wakes for other seats, roles, or tasks.
 #[derive(Default)]
 pub struct DaemonRuntime {
-    active_lanes: BTreeMap<(String, String), tokio::task::JoinHandle<Vec<LaneOutcome>>>,
+    active_lanes: BTreeMap<(String, String, String), tokio::task::JoinHandle<Vec<LaneOutcome>>>,
     /// Per-ticket exponential defer backoff (`ticket_id -> (next_retry_at, consecutive_defers)`).
     deferred_backoff: BTreeMap<String, (tokio::time::Instant, u32)>,
     recovered_startup: bool,
+}
+
+/// Resolve the canonical seat discriminator for coalescing & lane isolation:
+/// - When `ticket.target_seat` is set (e.g. `executor/pi-1` or `executor:backend`), use it verbatim
+///   so multiple agents in the same `(task_id, role)` never coalesce into or block each other.
+/// - For legacy tickets (`target_seat: None`), resolve to the currently bound seat's `session_id`
+///   for `(task_id, role)` so legacy and seat-tagged tickets on a single-seat role coalesce cleanly.
+fn effective_seat_key(ticket: &InboxMessage, role: &str, sessions: &[SessionRecord]) -> String {
+    if let Some(seat) = ticket
+        .target_seat
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return seat.to_string();
+    }
+    sessions
+        .iter()
+        .find(|s| s.task_id == ticket.task_id && s.role == role)
+        .map(|s| s.session_id.clone())
+        .unwrap_or_default()
 }
 
 /// Compute retry backoff after a `Deferred` readiness check:
@@ -294,7 +315,7 @@ impl DaemonRuntime {
         };
 
         let mut lane_outcomes = Vec::new();
-        let finished_lanes: Vec<(String, String)> = self
+        let finished_lanes: Vec<(String, String, String)> = self
             .active_lanes
             .iter()
             .filter(|(_, h)| h.is_finished())
@@ -319,17 +340,22 @@ impl DaemonRuntime {
 
         for role in ROLE_LANES {
             let msgs = ro.read_inbox(role).unwrap_or_default();
-            // Group ALL non-terminal wake tickets per `(task_id, role)` BEFORE checking
-            // `deferred_backoff` so a newer/forced wake cleanly supersedes any sleeping deferred
-            // ticket instead of letting the old ticket wake up as a ghost duplicate later.
-            let mut by_task: BTreeMap<String, Vec<InboxMessage>> = BTreeMap::new();
+            // Group ALL non-terminal wake tickets per `(task_id, role, target_seat)` BEFORE
+            // checking `deferred_backoff` so a newer/forced wake cleanly supersedes any sleeping
+            // deferred ticket for the SAME seat while keeping sibling seats in the same role
+            // isolated in independent coalescing buckets and worker lanes.
+            let mut by_task_seat: BTreeMap<(String, String), Vec<InboxMessage>> = BTreeMap::new();
             for m in msgs.into_iter().filter(|m| {
                 m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
             }) {
-                by_task.entry(m.task_id.clone()).or_default().push(m);
+                let seat_key = effective_seat_key(&m, role, &sessions);
+                by_task_seat
+                    .entry((m.task_id.clone(), seat_key))
+                    .or_default()
+                    .push(m);
             }
-            for (task_id, task_tickets) in by_task {
-                let lane_key = (task_id, role.to_string());
+            for ((task_id, seat_key), task_tickets) in by_task_seat {
+                let lane_key = (task_id, role.to_string(), seat_key);
                 if self.active_lanes.contains_key(&lane_key) {
                     continue;
                 }
@@ -433,13 +459,17 @@ pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
     let mut handles = Vec::new();
     for role in ROLE_LANES {
         let msgs = ro.read_inbox(role).unwrap_or_default();
-        let mut by_task: BTreeMap<String, Vec<InboxMessage>> = BTreeMap::new();
+        let mut by_task_seat: BTreeMap<(String, String), Vec<InboxMessage>> = BTreeMap::new();
         for m in msgs.into_iter().filter(|m| {
             m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
         }) {
-            by_task.entry(m.task_id.clone()).or_default().push(m);
+            let seat_key = effective_seat_key(&m, role, &sessions);
+            by_task_seat
+                .entry((m.task_id.clone(), seat_key))
+                .or_default()
+                .push(m);
         }
-        for (_task_id, task_tickets) in by_task {
+        for (_key, task_tickets) in by_task_seat {
             if task_tickets.iter().any(|t| {
                 latest_effects
                     .get(&t.id)
@@ -495,9 +525,9 @@ async fn process_role_lane(
     let mut local_effects = initial_effects;
     let effective_force = tickets.iter().any(|t| t.force);
 
-    // Coalesce multiple pending wake tickets for the same `(task_id, role)`: retire all older
-    // tickets as `Superseded` and deliver only the latest ticket (preserving `force` if any
-    // ticket in the coalesced batch requested `--force`).
+    // Coalesce multiple pending wake tickets for the same `(task_id, role, target_seat)`: retire
+    // all older tickets as `Superseded` and deliver only the latest ticket (preserving `force` if
+    // any ticket in the coalesced batch requested `--force`).
     if tickets.len() > 1 {
         let latest_id = tickets.last().map(|t| t.id.clone()).unwrap_or_default();
         for older in &tickets[..tickets.len() - 1] {
@@ -506,7 +536,7 @@ async fn process_role_lane(
                 &root,
                 older,
                 &role,
-                None,
+                older.target_seat.as_deref(),
                 "coalesced",
                 format!("superseded by newer wake ticket '{latest_id}'"),
                 &mut local_effects,
@@ -627,7 +657,16 @@ async fn process_single_ticket(
         && let Some(idx) = events.iter().position(|e| e.id == origin_ev_id)
     {
         let role_acted_after = events[idx + 1..].iter().any(|e| {
-            e.kind == EventKind::Handoff && infer_role_token(&e.actor).as_deref() == Some(role)
+            e.kind == EventKind::Handoff
+                && match ticket
+                    .target_seat
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(seat) => e.actor == seat,
+                    None => infer_role_token(&e.actor).as_deref() == Some(role),
+                }
         });
         if role_acted_after {
             let short_old = &ticket.board_revision[..ticket.board_revision.len().min(8)];
@@ -637,7 +676,7 @@ async fn process_single_ticket(
                 root,
                 ticket,
                 role,
-                None,
+                ticket.target_seat.as_deref(),
                 "policy",
                 format!(
                     "superseded: role '{role}' already advanced task '{}' from rev {short_old} to {short_cur}",
@@ -648,23 +687,41 @@ async fn process_single_ticket(
         }
     }
 
-    let Some(seat) = sessions
-        .iter()
-        .find(|s| s.task_id == ticket.task_id && s.role == role)
-        .cloned()
-    else {
+    let requested_seat = ticket
+        .target_seat
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let seat_opt = match requested_seat {
+        Some(target_seat) => sessions
+            .iter()
+            .find(|s| s.task_id == ticket.task_id && s.role == role && s.session_id == target_seat)
+            .cloned(),
+        None => sessions
+            .iter()
+            .find(|s| s.task_id == ticket.task_id && s.role == role)
+            .cloned(),
+    };
+    let Some(seat) = seat_opt else {
+        let detail = match requested_seat {
+            Some(target_seat) => format!(
+                "Seat '{target_seat}' for role '{role}' on task '{}' is not bound; run `/bind-task` (orbitd never spawns agents)",
+                ticket.task_id
+            ),
+            None => format!(
+                "Role '{role}' on task '{}' has no bound seat; run `/bind-task` (orbitd never spawns agents)",
+                ticket.task_id
+            ),
+        };
         return record_fail_closed(
             cfg,
             root,
             ticket,
             role,
-            None,
+            requested_seat,
             "none",
             "role_unbound",
-            format!(
-                "Role '{role}' on task '{}' has no bound seat; run `/bind-task` (orbitd never spawns agents)",
-                ticket.task_id
-            ),
+            detail,
             true,
             local_effects,
         )

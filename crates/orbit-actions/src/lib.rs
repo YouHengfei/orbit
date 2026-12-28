@@ -381,6 +381,7 @@ fn dispatch_handoff_wake(
                 slice_id: None,
                 from_actor: actor.to_string(),
                 target_role: target_role.clone(),
+                target_seat: Some(seat.session_id.clone()),
                 kind: "wake".to_string(),
                 summary: summary.to_string(),
                 board_revision: cur.board_revision.clone(),
@@ -681,6 +682,7 @@ pub fn wake_role(
                     slice_id: None,
                     from_actor: req.actor,
                     target_role: target_role.clone(),
+                    target_seat: Some(seat.session_id.clone()),
                     kind: "wake".to_string(),
                     summary: req.summary,
                     board_revision: task.board_revision,
@@ -721,7 +723,17 @@ fn retire_pending_wakes_as_superseded(
         .read_inbox(role)
         .unwrap_or_default()
         .into_iter()
-        .filter(|m| m.kind == "wake" && m.task_id == task_id && (task_is_terminal || !m.force))
+        .filter(|m| {
+            m.kind == "wake"
+                && m.task_id == task_id
+                && (task_is_terminal || !m.force)
+                && (task_is_terminal
+                    || m.target_seat
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none_or(|seat| seat == actor))
+        })
         .collect();
     if pending_tickets.is_empty() {
         return Ok(0);
