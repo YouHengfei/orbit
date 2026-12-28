@@ -8,10 +8,22 @@ A 5-minute walkthrough to go from zero to running **Orbit v0.3.5** — single-bi
 
 ## Step 1 — Install & Initialize (1 minute)
 
+**macOS / Linux:**
+
 ```bash
 # 1. Install the SHA256SUMS-verified binary AND launch the guided EN/ZH setup wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
 # Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+```
+
+**Windows (PowerShell):**
+
+```powershell
+# Verifies SHA256SUMS, installs orbit.exe, adds %LOCALAPPDATA%\orbit\bin to User PATH, and launches setup:
+irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+```
+
+```bash
 # Re-run setup anytime: orbit install --global
 
 # 2. Initialize your project repository (~1 second, Git repo, worktree, or plain folder):

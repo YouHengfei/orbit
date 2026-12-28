@@ -25,8 +25,12 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 === "Windows (PowerShell)"
 
     ```powershell
+    # Downloads orbit.exe (SHA256SUMS-verified), adds %LOCALAPPDATA%\orbit\bin to your User PATH,
+    # and launches the guided setup wizard automatically:
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
+
+    Open a new PowerShell window if `orbit` is not recognized in your current session yet.
 
 === "Cargo / Source"
 

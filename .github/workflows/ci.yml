@@ -64,6 +64,56 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
+  windows-smoke:
+    name: Windows Rust unit tests & CLI smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run orbit-core unit tests on Windows
+        run: cargo test --locked -p orbit-core --lib
+      - name: Build debug orbit.exe (verifies Windows stack size)
+        run: cargo build --locked -p orbit-cli --bin orbit
+      - name: Smoke test Windows canonical root, trust, init-task, and doctor
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Orbit = Join-Path (Get-Location) "target\debug\orbit.exe"
+          $TmpBase = Join-Path $env:RUNNER_TEMP "orbit-win-smoke"
+          $Repo = Join-Path $TmpBase "project"
+          $Cfg = Join-Path $TmpBase "config"
+          if (Test-Path $TmpBase) { Remove-Item -Recurse -Force $TmpBase }
+          New-Item -ItemType Directory -Force -Path $Repo | Out-Null
+          git -C $Repo init -q
+          $env:ORBIT_CONFIG_DIR = $Cfg
+          Remove-Item Env:HOME -ErrorAction SilentlyContinue
+          Remove-Item Env:ORBIT_TRUST_FILE -ErrorAction SilentlyContinue
+
+          & $Orbit --version
+          Push-Location $Repo
+          try {
+            & $Orbit init --dry-run --format json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run failed: $LASTEXITCODE" }
+            & $Orbit init --dry-run --root $Repo --format json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run --root failed: $LASTEXITCODE" }
+            & $Orbit init --format text
+            if ($LASTEXITCODE -ne 0) { throw "orbit init failed: $LASTEXITCODE" }
+            & $Orbit trust add --root $Repo | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "orbit trust add failed: $LASTEXITCODE" }
+            $CheckOut = & $Orbit trust check --root $Repo
+            if ($LASTEXITCODE -ne 0) { throw "orbit trust check failed: $LASTEXITCODE" }
+            $CheckJson = $CheckOut | ConvertFrom-Json
+            if (-not $CheckJson.trusted) { throw "expected trusted=true, got: $CheckOut" }
+            & $Orbit init-task --task win_smoke --goal "verify windows" --by planner --mode solo | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "orbit init-task failed: $LASTEXITCODE" }
+            & $Orbit doctor --format text
+            if ($LASTEXITCODE -ne 0) { throw "orbit doctor failed: $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force $TmpBase -ErrorAction SilentlyContinue
+          }
+
   docs-check:
     name: Docs build (MkDocs strict)
     runs-on: ubuntu-latest

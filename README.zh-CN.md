@@ -26,11 +26,13 @@
 支持任意 Git 仓库**或**普通空目录。**`orbit tui` 是配合编程 Agent CLI（Antigravity / Pi / Codex / Claude Code）使用的伴随驾驶舱**，并不替代它们原生的终端界面。完整上手指南、TUI 手册、唤醒协议、技能详解与配置文件说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
 
 ```bash
+# macOS / Linux（下载二进制并启动中英文向导；之后随时可用 `orbit install --global` 重配）：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-# 1. 下载二进制并启动交互式中英文向导（之后随时可用 `orbit install --global` 重配）
+# Windows PowerShell（自动将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH）：
+#   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
 cd /path/to/your-repo && orbit init                         # 2. 创建 ORBIT.md 与 .orbit/（Git 仓库、worktree 或普通目录）
-# 3. 在 Agent 对话中运行 `/create-task` 创建并绑定首个任务（或直接用 CLI）：
+# 3. 在 Agent 对话中运行 `/create-task` 创建并绑定首个任务（或纯 CLI 仅建板）：
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
 orbit trust add --root . && orbit daemon start --background # 4. 信任仓库并启动 `orbitd` 开启 `always-on` 自动唤醒
 orbit tui                                                   # 5. 在侧栏窗格打开伴随式终端驾驶舱

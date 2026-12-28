@@ -8,10 +8,22 @@
 
 ## 第 1 步 — 安装并初始化仓库（1 分钟）
 
+**macOS / Linux：**
+
 ```bash
 # 1. 安装单二进制 orbit CLI（校验 SHA256SUMS）并自动启动中英文引导安装向导：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
 # 或：brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+```
+
+**Windows（PowerShell）：**
+
+```powershell
+# 校验 SHA256SUMS、安装 orbit.exe、自动将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH 并启动引导向导：
+irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+```
+
+```bash
 # 之后随时可重跑向导：orbit install --global
 
 # 2. 在目标目录 1 秒初始化（Git 仓库、worktree 或普通文件夹均可）：

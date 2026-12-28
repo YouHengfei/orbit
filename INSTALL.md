@@ -11,11 +11,22 @@ human-reviewed merges.
 
 For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embedded skills/templates, ACP v1 diagnostics, and optional `orbitd`):
 
+**macOS / Linux:**
+
 ```bash
 # 1. Install the binary (SHA256SUMS-verified) AND launch the bilingual EN/ZH guided wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-# Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
+```
+
+**Windows (PowerShell):**
+
+```powershell
+# Downloads orbit.exe (SHA256SUMS-verified), adds %LOCALAPPDATA%\orbit\bin to User PATH, and runs guided setup:
+irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+```
+
+```bash
 # Re-run wizard anytime: orbit install --global (non-interactive: --yes --profile full --lang en)
 
 # 2. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
@@ -26,8 +37,9 @@ orbit transport doctor --format text
 orbit trust add --root .            # explicit opt-in for always-on wake & hooks
 orbit daemon start --background --root .
 
-# 4. Update safely with SHA256SUMS + CHANGELOG.md delta:
+# 4. Update or uninstall safely (macOS, Linux & Windows):
 orbit update --dry-run && orbit update --apply
+orbit uninstall --dry-run
 ```
 
 See the full [Install & Setup Guide](docs/getting-started/install.md), [Configuration Files](docs/reference/configuration.md), and [ACP Always-On Guide](docs/guides/acp-always-on.md).

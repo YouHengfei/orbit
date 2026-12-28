@@ -12,13 +12,23 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有�
 
 ### 1. 安装 `orbit` 并完成全局引导配置
 
-下载并校验 SHA-256 后将单一 `orbit` 二进制（内置 CLI、伴随式 `orbit tui` 驾驶舱、`orbitd` 唤醒守护进程与技能集）安装到 `~/.local/bin/orbit`，并自动启动中英文交互式安装向导，帮助你选择已装 Harness 与唤醒传输协议。
+下载并校验 SHA-256 后安装单一 `orbit` 二进制（内置 CLI、伴随式 `orbit tui` 驾驶舱、`orbitd` 唤醒守护进程与技能集），并自动启动中英文交互式安装向导，帮助你选择已装 Harness 与唤醒传输协议。
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-```
+=== "macOS / Linux"
 
-*你应该看到：* `✓ Installed orbit (...) -> ~/.local/bin/orbit`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.5）`。
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    ```
+
+=== "Windows（PowerShell）"
+
+    ```powershell
+    irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    ```
+
+    *提示：* 自动将 `orbit.exe` 安装到 `%LOCALAPPDATA%\orbit\bin` 并写入用户 `PATH`（若当前终端未识别 `orbit`，重开一个 PowerShell 窗口即可）。
+
+*你应该看到：* `✓ Installed orbit (...)`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.5）`。
 
 *需要升级或卸载？* 直接查看 [更新与卸载](getting-started/update-uninstall.md)（`orbit update` / `orbit uninstall` 或 `scripts/update.sh` / `scripts/uninstall.sh`）。
 

@@ -24,14 +24,26 @@ orbit update --yes --force
 
 ### Via the one-line update script
 
-```bash
-# macOS / Linux (updates binary, verifies SHA256SUMS, and refreshes global skills/templates):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+=== "macOS / Linux"
 
-# Preview or run unattended:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
-```
+    ```bash
+    # Updates binary, verifies SHA256SUMS, and refreshes global skills/templates:
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+
+    # Preview or run unattended:
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
+    ```
+
+=== "Windows (PowerShell)"
+
+    ```powershell
+    # Recommended: use the built-in SHA256SUMS-verified updater:
+    orbit update --yes
+
+    # Or re-run the PowerShell installer to fetch the latest release and refresh skills:
+    irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    ```
 
 ### Offline / air-gapped update
 
@@ -77,14 +89,24 @@ orbit uninstall --repo --purge-tasks
 
 Use this if the `orbit` binary is already missing or broken:
 
-```bash
-# Safe default (preserves ~/.config/orbit/ and all project .orbit/ directories):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+=== "macOS / Linux"
 
-# Preview or purge ~/.config/orbit/ non-interactively:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
-```
+    ```bash
+    # Safe default (preserves ~/.config/orbit/ and all project .orbit/ directories):
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+
+    # Preview or purge ~/.config/orbit/ non-interactively:
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
+    ```
+
+=== "Windows (PowerShell)"
+
+    ```powershell
+    # Recommended when orbit.exe is present (safe default preserves %USERPROFILE%\.config\orbit\ and repo .orbit\):
+    orbit uninstall --dry-run
+    orbit uninstall --yes
+    ```
 
 ---
 

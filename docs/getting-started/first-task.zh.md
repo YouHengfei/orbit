@@ -52,11 +52,21 @@
 
 ## 第 1 步 — 安装 Orbit 并重载 Harness 技能
 
-执行一条安装命令——校验 `SHA256SUMS`、安装 `~/.local/bin/orbit`，并在交互终端自动启动中英文引导向导（随时可运行 `orbit install --global` 重新配置）：
+执行一条安装命令——校验 `SHA256SUMS`、安装 `orbit`，并在交互终端自动启动中英文引导向导（随时可运行 `orbit install --global` 重新配置）：
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-```
+=== "macOS / Linux"
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    ```
+
+=== "Windows（PowerShell）"
+
+    ```powershell
+    irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    ```
+
+    *提示：* 自动将 `orbit.exe` 安装到 `%LOCALAPPDATA%\orbit\bin` 并写入用户 `PATH`（若当前终端未识别 `orbit`，重开一个 PowerShell 窗口即可）。
 
 *你应该看到：* `✓ Orbit 全局安装完成（v0.3.5）`，并列出已配置的 Harness、传输协议与技能。
 
@@ -117,17 +127,17 @@ orbit init
         - **唤醒模式：** `always_on（推荐）` 或 `manual` *（未信任仓库会先显式询问确认，再执行 `orbit trust add`）*
         - **绑定角色：** `planner（推荐）` / `executor` / `reviewer` / `跳过绑定` *（`solo` 模式自动绑定 `solo`）*
         - **传输协议：** 优先列出已启用的实时终端传输（`herdr_pane`、`rex_block`、`tmux_pane`），其次为 `acp` 与 `external_card`
-    4. **原子落盘：** 自动生成 `.orbit/tasks/<id>/state.md`，按确认信任仓库并立即绑定当前会话。
+    4. **原子落盘：** 自动生成 `.orbit/tasks/<id>/state.md`，按确认信任仓库，并为所选角色执行 `orbit bind`（并通过 `orbit seats` 确认绑定成功）。
 
-=== "直接用 CLI（确定性路径）"
+=== "直接用 CLI（确定性路径 — 仅建任务板）"
 
-    也可以直接从终端创建任务（默认 `always_on`；传入 `--execution manual` 可切回手动）：
+    也可以直接从终端创建任务板（默认 `always_on`；传入 `--execution manual` 可切回手动）。注意：`orbit init-task` 只创建任务板，不会自动绑定会话——如需绑定席位请在下一步运行 `orbit bind` 或 `/bind-task`：
 
     ```bash
     orbit init-task --task hello --goal "完成一处小改动并验证" --by planner --mode solo
     ```
 
-*你应该看到：* `.orbit/tasks/<id>/state.md` 已创建（`State: ready`）并完成当前席位绑定。
+*你应该看到：* `.orbit/tasks/<id>/state.md` 已创建（`State: ready`；如通过 `/create-task` 选择了角色，同时会显示已绑定的席位）。
 
 ---
 

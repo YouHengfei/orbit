@@ -150,6 +150,38 @@ try {
     Copy-Item -Path $ExtractedBin -Destination $DestBin -Force
     Write-Output "Installed orbit ($Target, sha256=$ActualHash) -> $DestBin"
 
+    # Idempotently add $Prefix to User PATH so `orbit` works in new PowerShell/cmd windows.
+    try {
+        $NormPrefix = $Prefix.TrimEnd('\', '/')
+        $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $Entries = @()
+        if ($UserPath) {
+            $Entries = $UserPath -split ';' | Where-Object { $_ -and $_.Trim() -ne "" }
+        }
+        $AlreadyInUserPath = $false
+        foreach ($Entry in $Entries) {
+            if ($Entry.Trim().TrimEnd('\', '/').Equals($NormPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $AlreadyInUserPath = $true
+                break
+            }
+        }
+        if (-not $AlreadyInUserPath) {
+            $NewUserPath = if ($UserPath -and $UserPath.Trim() -ne "") {
+                "$($UserPath.TrimEnd(';'));$NormPrefix"
+            } else {
+                $NormPrefix
+            }
+            [Environment]::SetEnvironmentVariable("Path", $NewUserPath, "User")
+            Write-Output "Added $NormPrefix to your User PATH (open a new terminal if 'orbit' is not yet recognized)."
+        }
+        if (-not ($env:Path -split ';' | Where-Object { $_.Trim().TrimEnd('\', '/').Equals($NormPrefix, [System.StringComparison]::OrdinalIgnoreCase) })) {
+            $env:Path = "$NormPrefix;$env:Path"
+        }
+    } catch {
+        Write-Output "Note: could not update User PATH automatically. Add $Prefix manually with:"
+        Write-Output "  [Environment]::SetEnvironmentVariable('Path', `"$Prefix;`$([Environment]::GetEnvironmentVariable('Path','User'))`", 'User')"
+    }
+
     if (-not $NoSetup) {
         if ($Yes) {
             & $DestBin install --global --yes --format text

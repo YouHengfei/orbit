@@ -26,11 +26,13 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongside your coding-agent CLIs** (Antigravity / Pi / Codex / Claude Code) — it does **not** replace their native TUIs. Full walkthrough, TUI guide, wake transports, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
 
 ```bash
+# macOS / Linux (installs binary + launches guided EN/ZH setup; re-run anytime via `orbit install --global`):
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-# 1. Installs binary + launches guided EN/ZH setup (re-run anytime via `orbit install --global`)
+# Windows PowerShell (also adds %LOCALAPPDATA%\orbit\bin to your User PATH):
+#   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
 cd /path/to/your-repo && orbit init                         # 2. Creates ORBIT.md & .orbit/ (Git repo, worktree, or plain folder)
-# 3. Create & bind your first task inside your agent chat via `/create-task` (or CLI fallback):
+# 3. Create & bind your first task inside your agent chat via `/create-task` (or CLI board-only fallback):
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
 orbit trust add --root . && orbit daemon start --background # 4. Enable `always-on` role-to-role wake-ups (`orbitd`)
 orbit tui                                                   # 5. Open the companion cockpit in a side pane

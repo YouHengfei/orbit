@@ -25,8 +25,11 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
 === "Windows (PowerShell)"
 
     ```powershell
+    # 校验 SHA256SUMS、安装 orbit.exe、自动将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH 并启动引导向导：
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
+
+    若当前 PowerShell 会话尚未识别 `orbit`，新开一个终端窗口即可。
 
 === "Cargo / 源码编译"
 

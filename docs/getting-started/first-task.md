@@ -52,11 +52,21 @@ New tasks default to **`always-on`** so role handoffs wake automatically once yo
 
 ## Step 1 — Install Orbit & reload your harness
 
-Run the one-command installer — it verifies `SHA256SUMS`, installs `~/.local/bin/orbit`, and launches the interactive EN/ZH setup wizard (re-run `orbit install --global` anytime):
+Run the one-command installer — it verifies `SHA256SUMS`, installs `orbit`, and launches the interactive EN/ZH setup wizard (re-run `orbit install --global` anytime):
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-```
+=== "macOS / Linux"
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    ```
+
+=== "Windows (PowerShell)"
+
+    ```powershell
+    irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    ```
+
+    *Note:* Installs `orbit.exe` to `%LOCALAPPDATA%\orbit\bin` and adds it to your User `PATH` automatically (open a new PowerShell window if `orbit` is not recognized yet).
 
 *What you should see:* `✓ Orbit global install complete (v0.3.5)` listing your configured harnesses, transports, and skills.
 
@@ -117,17 +127,17 @@ Open your coding agent inside **Herdr, Rex, or tmux** (recommended) and run **`/
         - **Wake:** `always_on (Recommended)` or `manual` *(asks explicit confirmation before running `orbit trust add` on untrusted repos)*
         - **Role:** `planner (Recommended)` / `executor` / `reviewer` / `Skip binding` *(defaults to `solo` in `solo` mode)*
         - **Transport:** lists your enabled terminal transports (`herdr_pane`, `rex_block`, `tmux_pane`) first, followed by `acp` and `external_card`
-    4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md`, trusts the repo if confirmed, and binds your current session immediately.
+    4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md`, trusts the repo if confirmed, and runs `orbit bind` for the role you chose (verifying the seat is bound via `orbit seats`).
 
-=== "Direct CLI (deterministic)"
+=== "Direct CLI (deterministic — board only)"
 
-    Create a task directly from your shell (defaults to `always_on`; pass `--execution manual` to opt out):
+    Create a task board directly from your shell (defaults to `always_on`; pass `--execution manual` to opt out). Note that `orbit init-task` creates the board only — bind a session in Step 4 with `orbit bind` or `/bind-task`:
 
     ```bash
     orbit init-task --task hello --goal "Make a small one-line improvement and verify it" --by planner --mode solo
     ```
 
-*What you should see:* Confirmation that `.orbit/tasks/<id>/state.md` was created with `State: ready` and your seat bound.
+*What you should see:* Confirmation that `.orbit/tasks/<id>/state.md` was created with `State: ready` (plus your bound seat if you selected a role in `/create-task`).
 
 ---
 

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
 
 use crate::OrbitError;
-use crate::root::validate_canonical_root;
+use crate::root::{strip_windows_verbatim_prefix, validate_canonical_root};
 use crate::v5::schema::{ExecutionMode, LivenessState, RoleSeat, TaskStateV5, WorkState};
 use crate::v5::{evaluate_pid_liveness, now_rfc3339};
 
@@ -43,27 +43,43 @@ impl Default for TrustRegistry {
     }
 }
 
-/// Resolve `~/.config/orbit/trust.json` (respecting `ORBIT_TRUST_FILE` and `XDG_CONFIG_HOME`).
+/// Resolve `~/.config/orbit/trust.json` consistently with `OrbitGlobalPaths`:
+/// `ORBIT_TRUST_FILE` > `ORBIT_CONFIG_DIR` > `XDG_CONFIG_HOME` > `ORBIT_HOME` > `HOME` > `USERPROFILE` > temp fallback.
 pub fn resolve_trust_file_path() -> PathBuf {
-    if let Ok(explicit) = std::env::var("ORBIT_TRUST_FILE") {
+    resolve_trust_file_path_from(|key| std::env::var(key).ok())
+}
+
+fn resolve_trust_file_path_from<F>(get_env: F) -> PathBuf
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(explicit) = get_env("ORBIT_TRUST_FILE") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+    if let Some(cfg_dir) = get_env("ORBIT_CONFIG_DIR") {
+        let trimmed = cfg_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("trust.json");
+        }
+    }
+    if let Some(xdg) = get_env("XDG_CONFIG_HOME") {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed).join("orbit").join("trust.json");
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed)
-                .join(".config")
-                .join("orbit")
-                .join("trust.json");
+    for home_var in ["ORBIT_HOME", "HOME", "USERPROFILE"] {
+        if let Some(home) = get_env(home_var) {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join(".config")
+                    .join("orbit")
+                    .join("trust.json");
+            }
         }
     }
     std::env::temp_dir().join("orbit-config").join("trust.json")
@@ -120,9 +136,12 @@ pub fn save_trust_registry(
 
 pub fn is_root_trusted(root: &Path, explicit_path: Option<&Path>) -> Result<bool, OrbitError> {
     let canonical = validate_canonical_root(root)?;
-    let canon_str = canonical.to_string_lossy();
+    let canon_key = strip_windows_verbatim_prefix(&canonical.to_string_lossy());
     let reg = load_trust_registry(explicit_path)?;
-    Ok(reg.trusted_roots.iter().any(|e| e.root == canon_str))
+    Ok(reg
+        .trusted_roots
+        .iter()
+        .any(|e| strip_windows_verbatim_prefix(&e.root) == canon_key))
 }
 
 pub fn trust_root(
@@ -131,9 +150,14 @@ pub fn trust_root(
     explicit_path: Option<&Path>,
 ) -> Result<TrustRegistry, OrbitError> {
     let canonical = validate_canonical_root(root)?;
-    let canon_str = canonical.to_string_lossy().into_owned();
+    let canon_str = strip_windows_verbatim_prefix(&canonical.to_string_lossy());
     let mut reg = load_trust_registry(explicit_path)?;
-    if let Some(existing) = reg.trusted_roots.iter_mut().find(|e| e.root == canon_str) {
+    if let Some(existing) = reg
+        .trusted_roots
+        .iter_mut()
+        .find(|e| strip_windows_verbatim_prefix(&e.root) == canon_str)
+    {
+        existing.root = canon_str;
         existing.trusted_at = now_rfc3339();
         if note.is_some() {
             existing.note = note;
@@ -155,9 +179,10 @@ pub fn untrust_root(
     explicit_path: Option<&Path>,
 ) -> Result<TrustRegistry, OrbitError> {
     let canonical = validate_canonical_root(root)?;
-    let canon_str = canonical.to_string_lossy();
+    let canon_key = strip_windows_verbatim_prefix(&canonical.to_string_lossy());
     let mut reg = load_trust_registry(explicit_path)?;
-    reg.trusted_roots.retain(|e| e.root != canon_str);
+    reg.trusted_roots
+        .retain(|e| strip_windows_verbatim_prefix(&e.root) != canon_key);
     save_trust_registry(&reg, explicit_path)?;
     Ok(reg)
 }
@@ -291,5 +316,92 @@ pub fn evaluate_wake_policy(state: &TaskStateV5, target_role: &str, trusted: boo
             ),
             block_task: false,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn trust_path_resolution_honors_config_dir_and_windows_userprofile() {
+        let env_from = |pairs: &[(&str, &str)]| {
+            let map: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            move |k: &str| map.get(k).cloned()
+        };
+
+        assert_eq!(
+            resolve_trust_file_path_from(env_from(&[
+                ("ORBIT_TRUST_FILE", "/custom/trust.json"),
+                ("ORBIT_CONFIG_DIR", "/cfg"),
+                ("USERPROFILE", r"C:\Users\alice"),
+            ])),
+            PathBuf::from("/custom/trust.json")
+        );
+        assert_eq!(
+            resolve_trust_file_path_from(env_from(&[
+                ("ORBIT_CONFIG_DIR", "/cfg"),
+                ("HOME", "/home/alice"),
+            ])),
+            PathBuf::from("/cfg").join("trust.json")
+        );
+        assert_eq!(
+            resolve_trust_file_path_from(env_from(&[("USERPROFILE", r"C:\Users\alice")])),
+            PathBuf::from(r"C:\Users\alice")
+                .join(".config")
+                .join("orbit")
+                .join("trust.json")
+        );
+    }
+
+    #[test]
+    fn trust_registry_matches_verbatim_and_plain_windows_entries() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("orbit-trust-test-{nanos}"));
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let canon = fs::canonicalize(&repo).unwrap();
+        let trust_file = base.join("trust.json");
+
+        // Pre-seed a legacy Windows verbatim entry when on Windows (or canonical on Unix)
+        // and verify `is_root_trusted` + `trust_root` + `untrust_root` normalize cleanly.
+        let seeded = TrustRegistry {
+            schema_version: TRUST_SCHEMA_VERSION,
+            trusted_roots: vec![TrustEntry {
+                root: if cfg!(windows) {
+                    format!(
+                        r"\\?\{}",
+                        strip_windows_verbatim_prefix(&canon.to_string_lossy())
+                    )
+                } else {
+                    canon.to_string_lossy().into_owned()
+                },
+                trusted_at: now_rfc3339(),
+                note: Some("legacy".to_string()),
+            }],
+        };
+        save_trust_registry(&seeded, Some(&trust_file)).unwrap();
+        assert!(is_root_trusted(&canon, Some(&trust_file)).unwrap());
+
+        let updated = trust_root(&canon, Some("updated".to_string()), Some(&trust_file)).unwrap();
+        assert_eq!(updated.trusted_roots.len(), 1);
+        assert_eq!(
+            updated.trusted_roots[0].root,
+            strip_windows_verbatim_prefix(&canon.to_string_lossy())
+        );
+
+        let after_remove = untrust_root(&canon, Some(&trust_file)).unwrap();
+        assert!(after_remove.trusted_roots.is_empty());
+        assert!(!is_root_trusted(&canon, Some(&trust_file)).unwrap());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

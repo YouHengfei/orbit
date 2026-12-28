@@ -100,6 +100,19 @@ fn detect_git_common_root(base: &Path) -> Result<Option<PathBuf>, OrbitError> {
     Ok(Some(resolved))
 }
 
+/// Strip Windows verbatim prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\s\sh` -> `\\s\sh`)
+/// so stored trust/config entries and cross-tool comparisons stay consistent across ordinary
+/// and `fs::canonicalize()`-returned Windows paths. No-op on Unix paths.
+pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
 #[cfg(windows)]
 fn matches_verbatim_root(canonical: &Path, expanded: &Path) -> bool {
     use std::path::Prefix;
@@ -297,10 +310,35 @@ mod tests {
     #[test]
     fn accepts_normal_windows_root_and_returns_canonical_path() {
         let base = temp_dir("windows");
-        let input = std::env::temp_dir().join(base.file_name().unwrap());
+        // Strip the verbatim prefix directly from `base` rather than using raw
+        // `std::env::temp_dir()`, which may use an 8.3 short name (e.g. RUNNER~1) on CI.
+        let base_str = base.to_string_lossy();
+        let plain = strip_windows_verbatim_prefix(&base_str);
+        assert_ne!(
+            plain,
+            base_str.as_ref(),
+            "expected verbatim prefix on Windows"
+        );
+        let input = PathBuf::from(&plain);
         assert_eq!(validate_canonical_root(&input).unwrap(), base);
         assert_eq!(validate_canonical_root(&base).unwrap(), base);
         fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes_cleanly() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\alice\repo"),
+            r"C:\Users\alice\repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/Users/alice/repo"),
+            "/Users/alice/repo"
+        );
     }
 
     #[cfg(windows)]

@@ -24,14 +24,26 @@ orbit update --yes --force
 
 ### 通过一行更新脚本
 
-```bash
-# macOS / Linux（更新二进制、校验 SHA256SUMS 并自动使用新版二进制刷新全局技能与模板）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+=== "macOS / Linux"
 
-# 仅预演或无人值守执行：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
-```
+    ```bash
+    # 更新二进制、校验 SHA256SUMS 并自动使用新版二进制刷新全局技能与模板：
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+
+    # 仅预演或无人值守执行：
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
+    ```
+
+=== "Windows（PowerShell）"
+
+    ```powershell
+    # 推荐：直接使用内置校验更新命令：
+    orbit update --yes
+
+    # 或重新运行 PowerShell 安装脚本以拉取最新版并刷新技能：
+    irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    ```
 
 ### 离线 / 内网目录更新
 
@@ -77,14 +89,24 @@ orbit uninstall --repo --purge-tasks
 
 当 `orbit` 二进制已损坏或丢失时，可直接通过脚本完成清理：
 
-```bash
-# 安全默认（保留 ~/.config/orbit/ 及全部项目内的 .orbit/ 目录）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+=== "macOS / Linux"
 
-# 预演，或非交互彻底清除 ~/.config/orbit/：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
-```
+    ```bash
+    # 安全默认（保留 ~/.config/orbit/ 及全部项目内的 .orbit/ 目录）：
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+
+    # 预演，或非交互彻底清除 ~/.config/orbit/：
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
+    ```
+
+=== "Windows（PowerShell）"
+
+    ```powershell
+    # 当 orbit.exe 正常时直接使用（默认保留 %USERPROFILE%\.config\orbit\ 及项目内 .orbit\）：
+    orbit uninstall --dry-run
+    orbit uninstall --yes
+    ```
 
 ---
 

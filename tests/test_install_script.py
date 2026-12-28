@@ -711,6 +711,8 @@ class ReleaseContractTests(unittest.TestCase):
             "orbit.exe",
             "Invoke-WebRequest",
             "-NoSetup",
+            'GetEnvironmentVariable("Path", "User")',
+            'SetEnvironmentVariable("Path", $NewUserPath, "User")',
         ):
             self.assertIn(required, script)
         self.assertIn("exit 3", lower)
