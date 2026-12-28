@@ -54,7 +54,7 @@
     在单屏选择中确认：
 
     - **协作模式：** `cowork（推荐）`
-    - **唤醒模式：** `always_on（推荐）` *（无需 `trust.json` 即可直接启用）*
+    - **唤醒模式：** `auto-wake（推荐）` *（无需 `trust.json` 即可直接启用）*
     - **绑定角色：** `planner（推荐）`
     - **传输协议：** 选择当前终端传输（`herdr_pane`、`rex_block` 或 `tmux_pane`）
 
@@ -99,7 +99,7 @@ orbit tui
 
 若 `orbitd` 尚未运行，在启动弹出的 **`orbitd Health Check`** 对话框直接按 **`Enter`** 即可后台启动*（无 TUI 场景可手动运行 `orbit daemon start --background --root .`）*。
 
-*你应该看到：* `startup_latency` 的看板同时列出已绑定的 `planner` 与 `executor`、**`always-on`**，以及左下角状态栏运行中的 `● orbitd`。
+*你应该看到：* `startup_latency` 的看板同时列出已绑定的 `planner` 与 `executor`，以及左下角状态栏中的 **`● orbitd · auto-wake 0/10`**。
 
 ---
 

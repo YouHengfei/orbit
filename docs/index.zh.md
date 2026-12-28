@@ -46,14 +46,14 @@ cd /path/to/your-repo && orbit init
 ### 3. 创建并绑定第一个 `task`（任务）
 
 **为什么需要：** **`task`**（`.orbit/tasks/<id>/`）是 Orbit 的基本工作单元——每个任务拥有独立的 `state.md` 任务板、决策和交接记录，既可由单 Agent 独立推进（`solo`），也可由多角色协同（`cowork`：Planner / Executor / Reviewer），且绝不串读兄弟任务。
-**运行后会发生什么：** 生成 `.orbit/tasks/<task_id>/state.md`（默认启用 **`always-on`** 自动唤醒模式），并将你当前的 Agent 会话绑定为一个角色**席位（seat）**。
+**运行后会发生什么：** 生成 `.orbit/tasks/<task_id>/state.md`（默认启用 **`auto-wake`** 自动唤醒模式），并将你当前的 Agent 会话绑定为一个角色**席位（seat）**。
 
 打开一个新的编程 Agent CLI 对话（**Antigravity、Pi、Codex CLI 或 Claude Code**；如已打开先重载技能：Antigravity `/skills reload`、Pi `/reload`），运行 **`/create-task`**：
 
 === "通过 Agent 技能（推荐）"
 
     ```text
-    # 交互式创建新任务并自动绑定当前会话（协作模式、角色、always-on 与传输协议）：
+    # 交互式创建新任务并自动绑定当前会话（协作模式、角色、auto-wake 与传输协议）：
     /create-task
 
     # 将另一个会话（如 Executor）绑定到已有任务：
@@ -73,13 +73,13 @@ cd /path/to/your-repo && orbit init
 ### 4. 打开伴随式终端驾驶舱（`orbit tui`）——自动检测并拉起 `orbitd`
 
 **为什么需要：** **`orbit tui`** 是纯 Rust 伴随式任务控制面板，放在你的编程 Agent CLI 旁边的侧栏窗格里一起使用——它**不会替代** Antigravity、Pi、Codex 或 Claude Code 原生的对话 TUI。你依然在自己熟悉的 Agent CLI 里对话和编码，`orbit tui` 负责集中展示所有任务、角色席位、文件与差异。
-**运行后会发生什么：** 启动 4 标签终端驾驶舱（`看板`、`实时`、`文件`、`差异`），并在启动时自动执行 `<1ms` 的 **`orbitd`** 健康检测。由于新任务默认处于 **`always-on`** 模式，若 `orbitd` 尚未运行，`orbit tui` 会直接弹出单键 **`orbitd Health Check`** 对话框——按 **`Enter`** 即可一键后台启动*（无需再手动执行 `orbit daemon start`；仅在无 TUI 的纯命令行场景才需手动运行 `orbit daemon start --background --root .`）*。
+**运行后会发生什么：** 启动 4 标签终端驾驶舱（`看板`、`实时`、`文件`、`差异`），并在启动时自动执行 `<1ms` 的 **`orbitd`** 健康检测。由于新任务默认处于 **`auto-wake`** 模式，若 `orbitd` 尚未运行，`orbit tui` 会直接弹出单键 **`orbitd Health Check`** 对话框——按 **`Enter`** 即可一键后台启动*（无需再手动执行 `orbit daemon start`；仅在无 TUI 的纯命令行场景才需手动运行 `orbit daemon start --background --root .`）*。
 
 ```bash
 orbit tui
 ```
 
-*你应该看到：* 左侧栏按 `NEEDS YOU` / `ACTIVE` 列出任务，右侧展示 **Role Seat Roster（角色席位）**、实时 **State** 与 **Next** 下一步动作，左下角常驻显示 **`● orbitd`** / **`⚠ orbitd off`** 健康状态：
+*你应该看到：* 左侧栏按 `NEEDS YOU` / `ACTIVE` 列出任务，右侧展示 **Role Seat Roster（角色席位）**、实时 **State** 与 **Next** 下一步动作，左下角常驻显示 **`● orbitd · auto-wake 0/10`**（点击即可启动 `orbitd` 或切换 `auto-wake` / `manual`）：
 
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](assets/tui-board-annotated.svg)
 

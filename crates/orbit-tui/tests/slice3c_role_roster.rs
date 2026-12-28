@@ -371,7 +371,7 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
     increment_task_hop_count(root, "roster_task", 5.0).expect("increment hop count");
     let auto = fixture_state(root, "roster_task", false, 220, 50);
     let auto_screen = render_screen(&auto, 220, 50);
-    assert!(auto_screen.contains("always-on · wakes 1/6"));
+    assert!(auto_screen.contains("auto-wake 1/6"));
     for token in [
         "planner",
         "planner/p1",
@@ -447,7 +447,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
         ExecutionMode::AlwaysOn
     );
     let trusted_screen = render_screen(&state, 160, 50);
-    assert!(trusted_screen.contains("always-on · wakes 0/10"));
+    assert!(trusted_screen.contains("auto-wake 0/10"));
     assert!(!trusted_screen.contains("untrusted"));
 
     // Toggle back to manual.
@@ -625,7 +625,7 @@ fn scenario_03_wake_modal_enqueues_live_seat_and_fails_closed_unbound_offline() 
         1
     );
     assert!(
-        render_screen(&state, 180, 55).contains("always-on · wakes 1/4"),
+        render_screen(&state, 180, 55).contains("auto-wake 1/4"),
         "roster should reflect incremented hop count"
     );
 

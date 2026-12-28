@@ -199,6 +199,7 @@ pub struct UiLayout {
     pub logs_scrollbar: Option<ScrollbarHit>,
     pub status_bar: Rect,
     pub status_daemon_chip: Option<Rect>,
+    pub status_mode_chip: Option<Rect>,
     pub status_mouse_chip: Option<Rect>,
     pub status_theme_chip: Option<Rect>,
     pub modal_popup: Option<Rect>,
@@ -440,30 +441,66 @@ pub fn daemon_status_chip_label(state: &AppState) -> String {
     }
 }
 
+/// Shared label for the focused task's execution mode chip (`auto-wake X/Y` or `manual`)
+/// rendered right next to `orbitd` in the bottom status bar.
+pub fn mode_status_chip_label(state: &AppState, compact: bool) -> Option<String> {
+    let v5 = state.selected_v5_task.as_ref()?;
+    let sym = SymbolSet::for_ascii(state.ascii);
+    match v5.execution_mode {
+        orbit_core::v5::schema::ExecutionMode::Manual => Some("manual".to_string()),
+        orbit_core::v5::schema::ExecutionMode::AlwaysOn => {
+            let at_limit = v5.hop_count >= v5.max_hops;
+            if compact {
+                if at_limit {
+                    Some(format!("{} auto-wake", sym.blocked))
+                } else {
+                    Some("auto-wake".to_string())
+                }
+            } else if at_limit {
+                Some(format!(
+                    "{} auto-wake {}/{} (limit)",
+                    sym.blocked, v5.hop_count, v5.max_hops
+                ))
+            } else {
+                Some(format!("auto-wake {}/{}", v5.hop_count, v5.max_hops))
+            }
+        }
+    }
+}
+
 fn compute_status_bar_chips(state: &AppState, ui: &mut UiLayout) {
+    let sep = if state.ascii { " | " } else { " · " };
+    let sep_w = UnicodeWidthStr::width(sep) as u16;
+    let compact_bar = ui.status_bar.width < 64;
     if ui.status_bar.width >= 20 {
         let daemon_lbl = daemon_status_chip_label(state);
         let daemon_w = UnicodeWidthStr::width(daemon_lbl.as_str()) as u16;
         let daemon_x = ui.status_bar.x.saturating_add(1);
         if daemon_x.saturating_add(daemon_w) <= ui.status_bar.right() {
-            ui.status_daemon_chip = Some(Rect::new(daemon_x, ui.status_bar.y, daemon_w, 1));
+            let daemon_rect = Rect::new(daemon_x, ui.status_bar.y, daemon_w, 1);
+            ui.status_daemon_chip = Some(daemon_rect);
+            if let Some(mode_lbl) = mode_status_chip_label(state, compact_bar) {
+                let mode_w = UnicodeWidthStr::width(mode_lbl.as_str()) as u16;
+                let mode_x = daemon_rect.right().saturating_add(sep_w);
+                if mode_x.saturating_add(mode_w) <= ui.status_bar.right() {
+                    ui.status_mode_chip = Some(Rect::new(mode_x, ui.status_bar.y, mode_w, 1));
+                }
+            }
         }
     }
     if ui.status_bar.width < 48 {
         return;
     }
-    let sep = if state.ascii { " | " } else { " · " };
     let mouse_chip = if state.mouse_capture {
         "m mouse:on"
     } else {
         "m mouse:off"
     };
     let theme_chip = format!("T {}", state.theme.kind.as_str());
-    let tail = format!("{sep}Ctrl-P palette{sep}? help ");
+    let tail = format!("{sep}Ctrl-P{sep}? help ");
 
     let tail_w = UnicodeWidthStr::width(tail.as_str()) as u16;
     let theme_w = UnicodeWidthStr::width(theme_chip.as_str()) as u16;
-    let sep_w = UnicodeWidthStr::width(sep) as u16;
     let mouse_w = UnicodeWidthStr::width(mouse_chip) as u16;
 
     let total_needed = mouse_w + sep_w + theme_w + tail_w;
@@ -472,10 +509,12 @@ fn compute_status_bar_chips(state: &AppState, ui: &mut UiLayout) {
     }
     let theme_x = ui.status_bar.right().saturating_sub(tail_w + theme_w);
     let mouse_x = theme_x.saturating_sub(sep_w + mouse_w);
-    if ui
-        .status_daemon_chip
-        .is_some_and(|d| mouse_x <= d.right().saturating_add(4))
-    {
+    let left_edge = ui
+        .status_mode_chip
+        .or(ui.status_daemon_chip)
+        .map(|r| r.right())
+        .unwrap_or(ui.status_bar.x);
+    if mouse_x <= left_edge.saturating_add(4) {
         return;
     }
     ui.status_mouse_chip = Some(Rect::new(mouse_x, ui.status_bar.y, mouse_w, 1));

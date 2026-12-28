@@ -37,7 +37,7 @@ orbit init-task --task hello --goal "one-line change" --by planner --mode solo
 orbit tui                                                   # 4. 打开伴随驾驶舱（自动检测 `orbitd` 并提示按 Enter 一键启动）
 ```
 
-> **唤醒传输协议与安全边界：** 显式选择 `always-on` 模式即代表你的自动化授权（旧版 `trust.json` 门槛已下线），可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`（绝不从仓库读取；Orbit **并非** OS 内核沙箱，详见 [SECURITY.md](SECURITY.md)）。同一任务内的角色可通过 **Rex（`rex_block`）、Herdr（`herdr_pane`）或 tmux（`tmux_pane`）** 在已打开的终端窗格中互相唤醒并**实时观看**，亦可通过 **ACP v1** 在后台无头唤醒*（ACP 暂不支持终端实时观看，需在 `orbit tui` `实时` 标签观察进度并在需要对话时恢复对应 Agent 会话）*。
+> **唤醒传输协议与安全边界：** 显式选择 `auto-wake` 模式即代表你的自动化授权（旧版 `trust.json` 门槛已下线），可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`（绝不从仓库读取；Orbit **并非** OS 内核沙箱，详见 [SECURITY.md](SECURITY.md)）。同一任务内的角色可通过 **Rex（`rex_block`）、Herdr（`herdr_pane`）或 tmux（`tmux_pane`）** 在已打开的终端窗格中互相唤醒并**实时观看**，亦可通过 **ACP v1** 在后台无头唤醒*（ACP 暂不支持终端实时观看，需在 `orbit tui` `实时` 标签观察进度并在需要对话时恢复对应 Agent 会话）*。
 
 ## 定位：Orbit 与原生 Subagent 的边界
 
@@ -54,7 +54,7 @@ orbit tui                                                   # 4. 打开伴随驾
 
 - **以单个 `task` 为工作单元（分档模型协同与 Solo）：** 每个任务收拢在 `.orbit/tasks/<id>/`（`state.md`、`README.md`、`stages/`、`assets/`、`runs/`）。单会话用 `solo`，复杂任务用 `cowork` 让高推理 **Planner** 与低成本 **Executor** 跨工具接力，绝不串读兄弟任务。
 - **原生 4 标签终端驾驶舱（`orbit tui`）：** `1 看板`（顶部聚焦任务胶囊、`NEEDS YOU`/`ACTIVE` 实时 `working` 动画与审批自动切 `review`、阶段进度、实时角色席位、决策卡）、`2 实时`（ACP 实时执行流、`Single`/`Merged`、`v` 思考过程开关、行内 `[PERM]` `a/y/n` 审批）、`3 文件`（折叠 Git 树 + Markdown 渲染）、`4 差异`（并排 + 6 层视图栏），支持多主题、鼠标、`--ascii` 与中英文界面。
-- **实时终端与 ACP Always-On 自动唤醒（`orbitd` + `orbit transport`）：** 新建任务默认启用 `always-on`（可随时用 `orbit mode` 切换）。推荐通过 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 直接在已打开的交互终端内同会话唤醒（配合 `orbit watch` / `orbit transport doctor`），亦支持覆盖 14 个 **ACP v1** Harness 的无头后台唤醒（`orbit acp models`、`supervised`/`workspace_auto` 与 `max_hops` 熔断器）。
+- **实时终端与 ACP Auto-Wake 自动唤醒（`orbitd` + `orbit transport`）：** 新建任务默认启用 `auto-wake`（随时用 `orbit mode --task <id> --execution manual|auto-wake` 或点击 `orbit tui` 左下角切换）。推荐通过 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 直接在已打开的交互终端内同会话唤醒（配合 `orbit watch` / `orbit transport doctor`），亦支持覆盖 14 个 **ACP v1** Harness 的无头后台唤醒（`orbit acp models`、`supervised`/`workspace_auto` 与 `max_hops` 熔断器）。
 - **显式按需技能：** `create-task`、`bind-task`、`fork-task`、`task-cleaner`、`learn-from-target`、`dream-reflect`、`report-issue`、`pre-pr-review`，支持自然语言灵活调用，绝不静默触发。
 
 ## 模块化架构 — 按需选用，轻装上阵

@@ -115,8 +115,8 @@ enum Commands {
         by: String,
         #[arg(long, default_value = "cowork")]
         mode: String,
-        /// Initial wake execution mode (`always-on` default, or `manual`)
-        #[arg(long, default_value = "always-on")]
+        /// Initial wake execution mode (`auto-wake` default, or `manual`; `always-on` accepted as alias)
+        #[arg(long, default_value = "auto-wake")]
         execution: String,
         #[arg(long, default_value = "single_stage")]
         stage: String,
@@ -395,12 +395,14 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Configure task execution mode (`manual` vs `always-on`) and loop breakers
+    /// Configure task execution mode (`auto-wake` vs `manual`) and loop breakers
     Mode {
         #[arg(long)]
         task: String,
-        #[arg(long)]
+        /// Actor recording the mode change (defaults to `human`)
+        #[arg(long, default_value = "human")]
         by: String,
+        /// Wake execution mode (`auto-wake` or `manual`; `always-on` accepted as alias)
         #[arg(long)]
         execution: Option<String>,
         #[arg(long = "acp-permissions")]
@@ -438,7 +440,7 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Optional always-on wake daemon (`orbitd`: isolated per-role EffectWorker lanes)
+    /// Optional auto-wake daemon (`orbitd`: isolated per-role EffectWorker lanes)
     Daemon {
         #[command(subcommand)]
         action: DaemonCommands,
@@ -1384,7 +1386,7 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         );
         println!("  3. Open orbit tui in a side pane:   orbit tui");
         println!(
-            "  4. Optional always-on wake:       orbit transport doctor && orbit daemon start --background"
+            "  4. Optional auto-wake daemon:     orbit transport doctor && orbit daemon start --background"
         );
         println!();
         println!("Docs & config reference: https://orbit-harness.github.io/orbit/");
@@ -1411,7 +1413,7 @@ fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         println!("下一步：");
         println!("  1. 打开终端驾驶舱查看任务板：  orbit tui");
         println!("  2. 新开 Agent 会话创建或绑定任务： /create-task 或 /bind-task");
-        println!("  3. 可选开启 always-on 唤醒：  orbit daemon start --background");
+        println!("  3. 可选开启 auto-wake 自动唤醒：orbit daemon start --background");
         println!(
             "  配置位置：{}（全局）· {}/.orbit/settings.json（仓库级覆盖）",
             global_settings.display(),
@@ -1439,7 +1441,7 @@ fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         println!("Next steps:");
         println!("  1. Open the 4-tab TUI cockpit:  orbit tui");
         println!("  2. Start a fresh agent chat:    /create-task or /bind-task");
-        println!("  3. Optional always-on wake:     orbit daemon start --background");
+        println!("  3. Optional auto-wake daemon:   orbit daemon start --background");
         println!(
             "  Config files: {} (global) · {}/.orbit/settings.json (repo override)",
             global_settings.display(),

@@ -1700,7 +1700,7 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
     );
 
     let board_screen = render_text(&app, 120, 36);
-    assert!(board_screen.contains("wakes 3/10"), "{board_screen}");
+    assert!(board_screen.contains("auto-wake 3/10"), "{board_screen}");
     assert!(
         board_screen.contains("◐ running (executor)")
             || board_screen.contains("◓ running (executor)")

@@ -187,7 +187,7 @@ fn format_runtime_mode_plain(_state: &AppState, v5: &TaskStateV5) -> String {
                 ""
             };
             format!(
-                "always-on · wakes {}/{}{limit_suffix}",
+                "auto-wake · wakes {}/{}{limit_suffix}",
                 v5.hop_count, v5.max_hops
             )
         }
@@ -264,7 +264,8 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
     let bg = theme.panel_bg;
     let sep = if state.ascii { " | " } else { " · " };
 
-    // Left: bold Role Seat Roster + task-scoped execution mode (`orbitd` lives permanently in the bottom status bar)
+    // Left: clean bold Role Seat Roster (`orbitd` + `auto-wake`/`manual` live in the bottom status bar);
+    // Right: muted action hints.
     let mut header_spans: Vec<Span<'static>> = vec![Span::styled(
         state.lang.role_roster_title(),
         Style::default()
@@ -272,39 +273,6 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             .bg(bg)
             .add_modifier(Modifier::BOLD),
     )];
-    header_spans.push(Span::styled("   ", Style::default().bg(bg)));
-    match v5.execution_mode {
-        ExecutionMode::AlwaysOn => {
-            let at_limit = v5.hop_count >= v5.max_hops;
-            let (ao_label, ao_color) = if at_limit {
-                (
-                    format!(
-                        "{} always-on · wakes {}/{} (limit)",
-                        sym.blocked, v5.hop_count, v5.max_hops
-                    ),
-                    theme.warning,
-                )
-            } else {
-                (
-                    format!("always-on · wakes {}/{}", v5.hop_count, v5.max_hops),
-                    theme.success,
-                )
-            };
-            header_spans.push(Span::styled(
-                ao_label,
-                Style::default()
-                    .fg(ao_color)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
-        ExecutionMode::Manual => {
-            header_spans.push(Span::styled(
-                "manual",
-                Style::default().fg(theme.muted).bg(bg),
-            ));
-        }
-    }
 
     let right_hint = "M mode · W wake · U unbind ";
     let left_w: usize = header_spans

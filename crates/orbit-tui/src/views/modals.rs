@@ -188,7 +188,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     Span::styled("> ", Style::default().fg(theme.accent)),
                     Span::styled(query.as_str(), Style::default().fg(theme.fg)),
                 ]))
-                .style(theme.surface_style()),
+                .style(theme.modal_surface_style()),
                 chunks[0],
             );
 
@@ -207,7 +207,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ls.select(Some((*selected).min(items.len() - 1)));
             }
             let list = List::new(list_items)
-                .style(theme.surface_style())
+                .style(theme.modal_surface_style())
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
             render_modal_scrollbar(frame, chunks[1], state, items.len(), *selected);
@@ -233,7 +233,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     Span::styled("f> ", Style::default().fg(theme.accent)),
                     Span::styled(query.as_str(), Style::default().fg(theme.fg)),
                 ]))
-                .style(theme.surface_style()),
+                .style(theme.modal_surface_style()),
                 chunks[0],
             );
 
@@ -256,7 +256,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ls.select(Some((*selected).min(matches.len() - 1)));
             }
             let list = List::new(list_items)
-                .style(theme.surface_style())
+                .style(theme.modal_surface_style())
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
             render_modal_scrollbar(frame, chunks[1], state, matches.len(), *selected);
@@ -287,7 +287,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     Span::styled("grep> ", Style::default().fg(theme.warning)),
                     Span::styled(query.as_str(), Style::default().fg(theme.fg)),
                 ]))
-                .style(theme.surface_style()),
+                .style(theme.modal_surface_style()),
                 chunks[0],
             );
 
@@ -319,7 +319,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ls.select(Some((*selected).min(hits.len() - 1)));
             }
             let list = List::new(list_items)
-                .style(theme.surface_style())
+                .style(theme.modal_surface_style())
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
             if *executed {
@@ -354,7 +354,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::raw("  h / D / S        Floating Handoff / Decide / Set-State modal"),
                 Line::raw("  a                Answer pending Decision Card (v5)"),
                 Line::raw(
-                    "  M / W / U        Toggle manual/always-on · Confirm & Wake · Unbind seat",
+                    "  M / W / U        Toggle manual/auto-wake · Confirm & Wake · Unbind seat",
                 ),
                 Line::raw("  x                Confirm release of selected claim"),
                 Line::raw("  p                Copy canonical pickup prompt (OSC 52)"),
@@ -531,7 +531,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::default(),
                 Line::from(vec![
                     Span::styled(
-                        "  Always-on tasks: ",
+                        "  Auto-wake tasks: ",
                         Style::default().fg(theme.muted).bg(modal_bg),
                     ),
                     Span::styled(
@@ -649,7 +649,7 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
     }
     frame.render_widget(
         Paragraph::new(header_lines)
-            .style(theme.surface_style())
+            .style(theme.modal_surface_style())
             .wrap(Wrap { trim: true }),
         chunks[0],
     );
@@ -698,7 +698,7 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
                         .borders(Borders::ALL)
                         .border_set(sym.border_set)
                         .border_style(Style::default().fg(theme.accent))
-                        .style(theme.surface_style()),
+                        .style(theme.modal_surface_style()),
                 )
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
@@ -736,14 +736,14 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
             ]);
             frame.render_widget(
                 Paragraph::new(vec![Line::default(), line])
-                    .style(theme.surface_style())
+                    .style(theme.modal_surface_style())
                     .block(
                         Block::default()
                             .title(" Confirm (←/→ / y / n · Enter: submit) ")
                             .borders(Borders::ALL)
                             .border_set(sym.border_set)
                             .border_style(Style::default().fg(theme.accent))
-                            .style(theme.surface_style()),
+                            .style(theme.modal_surface_style()),
                     ),
                 chunks[1],
             );
@@ -768,14 +768,14 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
             };
             frame.render_widget(
                 Paragraph::new(Line::from(vec![Span::raw(" "), display]))
-                    .style(theme.surface_style())
+                    .style(theme.modal_surface_style())
                     .block(
                         Block::default()
                             .title(title)
                             .borders(Borders::ALL)
                             .border_set(sym.border_set)
                             .border_style(Style::default().fg(theme.accent))
-                            .style(theme.surface_style()),
+                            .style(theme.modal_surface_style()),
                     ),
                 chunks[1],
             );
@@ -790,7 +790,7 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
                 .collect();
             frame.render_widget(
                 Paragraph::new(lines)
-                    .style(theme.surface_style())
+                    .style(theme.modal_surface_style())
                     .wrap(Wrap { trim: false })
                     .block(
                         Block::default()
@@ -798,7 +798,7 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
                             .borders(Borders::ALL)
                             .border_set(sym.border_set)
                             .border_style(Style::default().fg(theme.accent))
-                            .style(theme.surface_style()),
+                            .style(theme.modal_surface_style()),
                     ),
                 chunks[1],
             );
@@ -820,7 +820,7 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
     };
     frame.render_widget(
         Paragraph::new(footer)
-            .style(theme.surface_style())
+            .style(theme.modal_surface_style())
             .wrap(Wrap { trim: true }),
         chunks[2],
     );
@@ -878,7 +878,7 @@ fn render_handoff_modal(
                 st_style.add_modifier(Modifier::BOLD),
             ),
         ]))
-        .style(theme.surface_style()),
+        .style(theme.modal_surface_style()),
         chunks[0],
     );
 
@@ -888,7 +888,7 @@ fn render_handoff_modal(
             Span::styled("Next: ", nxt_style),
             Span::styled(next_input, Style::default().fg(theme.fg)),
         ]))
-        .style(theme.surface_style()),
+        .style(theme.modal_surface_style()),
         chunks[1],
     );
 
@@ -900,7 +900,7 @@ fn render_handoff_modal(
         .collect();
     frame.render_widget(
         Paragraph::new(msg_lines)
-            .style(theme.surface_style())
+            .style(theme.modal_surface_style())
             .wrap(Wrap { trim: false })
             .block(
                 Block::default()
@@ -911,7 +911,7 @@ fn render_handoff_modal(
                     .borders(Borders::ALL)
                     .border_set(sym.border_set)
                     .border_style(msg_border)
-                    .style(theme.surface_style()),
+                    .style(theme.modal_surface_style()),
             ),
         chunks[2],
     );
@@ -931,7 +931,7 @@ fn render_handoff_modal(
     };
     frame.render_widget(
         Paragraph::new(footer)
-            .style(theme.surface_style())
+            .style(theme.modal_surface_style())
             .wrap(Wrap { trim: true }),
         chunks[3],
     );
@@ -979,7 +979,7 @@ fn render_decide_modal(
                 k_style.add_modifier(Modifier::BOLD),
             ),
         ]))
-        .style(theme.surface_style()),
+        .style(theme.modal_surface_style()),
         chunks[0],
     );
 
@@ -991,7 +991,7 @@ fn render_decide_modal(
         .collect();
     frame.render_widget(
         Paragraph::new(msg_lines)
-            .style(theme.surface_style())
+            .style(theme.modal_surface_style())
             .wrap(Wrap { trim: false })
             .block(
                 Block::default()
@@ -999,7 +999,7 @@ fn render_decide_modal(
                     .borders(Borders::ALL)
                     .border_set(sym.border_set)
                     .border_style(msg_border)
-                    .style(theme.surface_style()),
+                    .style(theme.modal_surface_style()),
             ),
         chunks[1],
     );
@@ -1019,7 +1019,7 @@ fn render_decide_modal(
     };
     frame.render_widget(
         Paragraph::new(footer)
-            .style(theme.surface_style())
+            .style(theme.modal_surface_style())
             .wrap(Wrap { trim: true }),
         chunks[2],
     );

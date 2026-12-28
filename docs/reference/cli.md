@@ -64,7 +64,7 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | `orbit acp config` | View/set default ACP model/thinking profiles and Live tab settings (`--live-thoughts`, `--live-history`) |
 | `orbit acp logs --task <id>` | Print coalesced ACP live transcript blocks from `acp_events.jsonl` |
 | `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`) |
-| `orbit mode` | Configure `always_on` (default) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` |
+| `orbit mode` | Configure `auto-wake` (default; `always-on` accepted as alias) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` (`--by` optional, defaults to `human`) |
 | `orbit wake` | Explicitly enqueue a wake for a bound role (`--force` bypasses soft draft/busy deferrals while keeping policy & seat checks) |
 | `orbit daemon start\|status\|stop\|tick` | Manage the optional background `orbitd` wake daemon (`start --background`) |
 | `orbit run` | Run a wrapped persistent session (binds seat on start, auto-unbinds on exit) |

@@ -33,7 +33,7 @@ orbit init                           # 如需纯 Python 兜底，可附加 --ven
 
 按 Harness 重载技能（**Pi：** `/reload` + `/trust`；**Antigravity：** `/skills reload`；**Codex CLI / Claude Code：** 新开会话），然后**新开一个会话**用 **`/create-task`** / **`/bind-task`** 一键冷启动。
 
-> **唤醒传输协议（默认 `always-on`）：** 推荐优先选择 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 在已打开的交互终端内同会话实时唤醒——打开 `orbit tui` 时会自动扫描 `orbitd` 健康状态并提示按 `Enter` 一键启动。**`acp`** 唤醒在后台无头运行（在 `orbit tui` `Live` 监控），**不支持热加载到已打开的交互式 Agent 会话**，如需后续对话请重新进入该 Agent 自身会话。
+> **唤醒传输协议（默认 `auto-wake`）：** 推荐优先选择 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 在已打开的交互终端内同会话实时唤醒——打开 `orbit tui` 时会自动扫描 `orbitd` 健康状态并提示按 `Enter` 一键启动。**`acp`** 唤醒在后台无头运行（在 `orbit tui` `Live` 监控），**不支持热加载到已打开的交互式 Agent 会话**，如需后续对话请重新进入该 Agent 自身会话。
 
 ---
 
@@ -116,7 +116,7 @@ orbit acp use antigravity pi --format text           # 保存你常用的默认 
 orbit acp doctor --format text                       # 零 Token 探测本地 ACP 适配器能力
 orbit bind --task startup_latency --role executor --session executor/pi-acp \
   --harness pi --transport acp --new-session --replace
-orbit mode --task startup_latency --by planner --execution always_on --acp-permissions workspace_auto
+orbit mode --task startup_latency --execution auto-wake --acp-permissions workspace_auto
 orbit daemon start --background --root .             # 后台守护进程：驱动唤醒并实时推流到 Live 标签
 ```
 

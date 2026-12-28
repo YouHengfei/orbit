@@ -1798,7 +1798,7 @@ impl AppState {
         let mut all = vec![
             PaletteItem {
                 id: "act:mode".into(),
-                label: "Toggle always-on / manual mode".into(),
+                label: "Toggle auto-wake / manual mode".into(),
                 hint: "M".into(),
             },
             PaletteItem {
@@ -2535,12 +2535,18 @@ impl AppState {
                 return Vec::new();
             }
         }
-        // Status bar project `orbitd` chip (left) + mouse/theme chips (right).
+        // Status bar project `orbitd` + focused task `auto-wake`/`manual` chips (left) + mouse/theme chips (right).
         if ui
             .status_daemon_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
             return self.handle_daemon_chip_click();
+        }
+        if ui
+            .status_mode_chip
+            .is_some_and(|r| rect_contains(r, col, row))
+        {
+            return self.trigger_toggle_mode();
         }
         if ui
             .status_mouse_chip

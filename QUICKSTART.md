@@ -33,7 +33,7 @@ orbit init                           # add --vendor if you also want standalone 
 
 Reload skills in your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** start a **fresh session**), then open a **fresh session** and use **`/create-task`** / **`/bind-task`** to cold-start.
 
-> **Wake transports (`always-on` is default):** Choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (Recommended) for live same-session wakes inside your open terminal panes — opening `orbit tui` automatically scans `orbitd` health and offers a 1-key `[Enter]` start. **`acp`** wakes run headlessly in `orbit tui` `Live` and **do not hot-load into an already-open interactive agent session** (resume the agent session to chat directly afterwards).
+> **Wake transports (`auto-wake` is default):** Choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (Recommended) for live same-session wakes inside your open terminal panes — opening `orbit tui` automatically scans `orbitd` health and offers a 1-key `[Enter]` start. **`acp`** wakes run headlessly in `orbit tui` `Live` and **do not hot-load into an already-open interactive agent session** (resume the agent session to chat directly afterwards).
 
 ---
 
@@ -116,7 +116,7 @@ orbit acp use antigravity pi --format text           # save your preferred harne
 orbit acp doctor --format text                       # probe ACP capabilities (zero LLM spend)
 orbit bind --task startup_latency --role executor --session executor/pi-acp \
   --harness pi --transport acp --new-session --replace
-orbit mode --task startup_latency --by planner --execution always_on --acp-permissions workspace_auto
+orbit mode --task startup_latency --execution auto-wake --acp-permissions workspace_auto
 orbit daemon start --background --root .             # watch handoffs & stream to `orbit tui` Live tab
 ```
 

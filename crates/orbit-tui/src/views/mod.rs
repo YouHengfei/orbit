@@ -604,10 +604,11 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         CasBadge::Error(e) => (sym.error, format!("ERR {e}"), theme.error),
     };
 
-    // Left zone: pinned project-level `orbitd` chip (`● orbitd` / `▲ orbitd off`) is ALWAYS
-    // visible in the bottom-left corner across Board, Live, Files, Diff, and empty-task repos,
+    // Left zone: pinned project-level `orbitd` chip + focused task `auto-wake`/`manual` chip
+    // live together in the bottom-left corner across Board, Live, Files, Diff, and empty repos,
     // separated from view/task status by `│`.
     let mut left_spans: Vec<Span<'static>> = Vec::new();
+    let compact_bar = area.width < 64;
     let daemon_lbl = layout::daemon_status_chip_label(state);
     let daemon_col = if state.live_runtime.daemon_running {
         theme.success
@@ -622,6 +623,29 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
             .bg(theme.bar_bg)
             .add_modifier(Modifier::BOLD),
     ));
+    if let Some(mode_lbl) = layout::mode_status_chip_label(state, compact_bar)
+        && let Some(v5) = state.selected_v5_task.as_ref()
+    {
+        let (mode_col, mode_bold) = match v5.execution_mode {
+            orbit_core::v5::schema::ExecutionMode::Manual => (theme.muted, false),
+            orbit_core::v5::schema::ExecutionMode::AlwaysOn => {
+                if v5.hop_count >= v5.max_hops {
+                    (theme.warning, true)
+                } else {
+                    (theme.success, true)
+                }
+            }
+        };
+        let mut mode_style = Style::default().fg(mode_col).bg(theme.bar_bg);
+        if mode_bold {
+            mode_style = mode_style.add_modifier(Modifier::BOLD);
+        }
+        left_spans.push(Span::styled(
+            sep,
+            Style::default().fg(theme.muted).bg(theme.bar_bg),
+        ));
+        left_spans.push(Span::styled(mode_lbl, mode_style));
+    }
     left_spans.push(Span::styled(
         format!(" {} ", sym.separator),
         Style::default().fg(theme.muted).bg(theme.bar_bg),
@@ -680,7 +704,6 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ));
 
-        let compact_bar = area.width < 64;
         if !compact_bar && let Some(t) = state.selected_task_summary() {
             left_spans.push(Span::styled(
                 sep,
@@ -753,12 +776,13 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
     } else {
         (
             format!(
-                "q quit{sep}h handoff{sep}{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help "
+                "q quit{sep}h handoff{sep}{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P{sep}? help "
             ),
-            format!("{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help "),
+            format!("q quit{sep}{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P{sep}? help "),
         )
     };
     let short_hints = format!("q quit{sep}? help ");
+    let tiny_hints = "q quit ".to_string();
 
     let left_w: usize = left_spans
         .iter()
@@ -769,6 +793,8 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
     let right_text = if state.toast.is_some() {
         if left_w + UnicodeWidthStr::width(short_hints.as_str()) + 2 <= total_w {
             short_hints
+        } else if left_w + UnicodeWidthStr::width(tiny_hints.as_str()) < total_w {
+            tiny_hints
         } else {
             String::new()
         }
@@ -778,6 +804,8 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         compact_hints
     } else if left_w + UnicodeWidthStr::width(short_hints.as_str()) + 2 <= total_w {
         short_hints
+    } else if left_w + UnicodeWidthStr::width(tiny_hints.as_str()) < total_w {
+        tiny_hints
     } else {
         String::new()
     };

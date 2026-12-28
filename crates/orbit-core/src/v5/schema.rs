@@ -61,6 +61,7 @@ impl TaskMode {
 pub enum ExecutionMode {
     Manual,
     #[default]
+    #[serde(alias = "auto_wake", alias = "auto-wake")]
     AlwaysOn,
 }
 
@@ -72,12 +73,20 @@ impl ExecutionMode {
         }
     }
 
+    /// Human-facing label for CLI text output, TUI chrome, and docs.
+    pub fn display_str(&self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::AlwaysOn => "auto-wake",
+        }
+    }
+
     pub fn parse_str(value: &str) -> Result<Self, OrbitError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "manual" => Ok(Self::Manual),
-            "always_on" | "always-on" => Ok(Self::AlwaysOn),
+            "auto-wake" | "auto_wake" | "always_on" | "always-on" => Ok(Self::AlwaysOn),
             other => Err(OrbitError::invalid(format!(
-                "invalid execution mode '{other}'; expected manual or always-on"
+                "invalid execution mode '{other}'; expected auto-wake or manual"
             ))),
         }
     }

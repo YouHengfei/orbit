@@ -46,14 +46,14 @@ cd /path/to/your-repo && orbit init
 ### 3. Create & bind your first `task`
 
 **Why:** A **`task`** (`.orbit/tasks/<id>/`) is Orbit's working unit — one isolated folder that holds the task's `state.md` board, decisions, and handoffs so one agent (`solo`) or multiple roles (`cowork`: Planner / Executor / Reviewer) collaborate without polluting sibling tasks.
-**What happens:** Creates `.orbit/tasks/<task_id>/state.md` (defaulting to **`always-on`** wake mode) and binds your current agent session to a role **seat** (`planner`, `executor`, or `solo`).
+**What happens:** Creates `.orbit/tasks/<task_id>/state.md` (defaulting to **`auto-wake`** mode) and binds your current agent session to a role **seat** (`planner`, `executor`, or `solo`).
 
 Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and run **`/create-task`**:
 
 === "Agent skills (Recommended)"
 
     ```text
-    # Create a new task & bind this session interactively (mode, role, always-on, transport):
+    # Create a new task & bind this session interactively (mode, role, auto-wake, transport):
     /create-task
 
     # Attach another session (e.g. Executor) to an existing task:
@@ -73,13 +73,13 @@ Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Cla
 ### 4. Open the companion cockpit (`orbit tui`) — automatically checks `orbitd`
 
 **Why:** **`orbit tui`** is a pure-Rust mission-control cockpit that runs in a side terminal pane **alongside** your coding-agent CLIs — it does **not** replace Antigravity, Pi, Codex, or Claude Code's own interactive TUI. Keep chatting and coding directly in your agent CLI while `orbit tui` gives you one shared live view of all tasks, role seats, files, and diffs.
-**What happens:** Opens the 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) synced live with `.orbit/`, and runs an instant `<1ms` **`orbitd`** health scan on startup. Because new tasks default to **`always-on`**, if `orbitd` is not running yet, `orbit tui` shows a 1-key **`orbitd Health Check`** dialog — press **`Enter`** to start `orbitd` in the background *(no need to run `orbit daemon start` manually; headless/CLI-only setups can still use `orbit daemon start --background --root .`)*.
+**What happens:** Opens the 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) synced live with `.orbit/`, and runs an instant `<1ms` **`orbitd`** health scan on startup. Because new tasks default to **`auto-wake`**, if `orbitd` is not running yet, `orbit tui` shows a 1-key **`orbitd Health Check`** dialog — press **`Enter`** to start `orbitd` in the background *(no need to run `orbit daemon start` manually; headless/CLI-only setups can still use `orbit daemon start --background --root .`)*.
 
 ```bash
 orbit tui
 ```
 
-*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), its **Role Seat Roster**, live **State**, and **Next** action on the right, and a permanent **`● orbitd`** / **`⚠ orbitd off`** health indicator in the bottom-left status bar:
+*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), its **Role Seat Roster**, live **State**, and **Next** action on the right, and a permanent bottom-left **`● orbitd · auto-wake 0/10`** control bar (click either chip to start `orbitd` or toggle `auto-wake` / `manual`):
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](assets/tui-board-annotated.svg)
 

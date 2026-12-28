@@ -54,7 +54,7 @@ Open **3 panes** in **Herdr, Rex, or tmux**:
     In the 1-screen picker, confirm:
 
     - **Mode:** `cowork (Recommended)`
-    - **Wake:** `always_on (Recommended)` *(works directly without `trust.json`)*
+    - **Wake:** `auto-wake (Recommended)` *(works directly without `trust.json`)*
     - **Role:** `planner (Recommended)`
     - **Transport:** your active terminal transport (`herdr_pane`, `rex_block`, or `tmux_pane`)
 
@@ -99,7 +99,7 @@ orbit tui
 
 If `orbitd` isn't running yet, press **`Enter`** on the startup **`orbitd Health Check`** dialog to launch it in the background *(headless setups without `orbit tui` can run `orbit daemon start --background --root .`)*.
 
-*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), **`always-on`**, and `● orbitd` running in the bottom-left status bar.
+*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), and **`● orbitd · auto-wake 0/10`** in the bottom-left status bar.
 
 ---
 

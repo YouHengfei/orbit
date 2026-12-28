@@ -18,7 +18,7 @@ Read these once; every term in Orbit maps to one concrete concept:
 | **`harness`** | The coding-agent CLI you run (Antigravity, Pi, Codex CLI, Claude Code, or any ACP v1 host). |
 | **`transport`** | How Orbit wakes a bound seat on handoff: **live terminal** (`herdr_pane`, `rex_block`, `tmux_pane`), **headless ACP** (`acp`), or **manual** (`external_card`). |
 | **`always-on` & `orbitd`** | Recommended wake mode (**default for new tasks**): the lightweight local daemon (`orbitd`) automatically wakes the next bound role on `orbit handoff`. |
-| **`always-on` / `manual`** | Task execution mode (`always-on` is default): in `always-on`, `orbitd` auto-wakes the next bound role on `orbit handoff`; switch any task to `manual` anytime with `orbit mode`. |
+| **`auto-wake` / `manual`** | Task execution mode (`auto-wake` is default; `always-on` accepted as alias): in `auto-wake`, `orbitd` wakes the next bound role on `orbit handoff`; switch any task anytime via `orbit mode --task <id> --execution manual\|auto-wake` or by clicking the bottom-left bar in `orbit tui`. |
 | **`worktree` & `claim`** | Optional tools for parallel work: linked Git worktrees isolate parallel branches while sharing one `.orbit/`; `claim` locks shared resources like a GPU or port. |
 
 ---
@@ -124,14 +124,14 @@ Open your coding agent inside **Herdr, Rex, or tmux** (recommended) and run **`/
     2. **Goal & ID:** Asks for your goal *(skipped if given inline)* and derives a clean `snake_case` task ID.
     3. **One compact choice screen** *(native picker in Antigravity/Claude Code, or one numbered reply in Pi/Codex)*:
         - **Mode:** `cowork (Recommended)` or `solo`
-        - **Wake:** `always_on (Recommended)` or `manual` *(works directly without `trust.json`)*
+        - **Wake:** `auto-wake (Recommended)` or `manual` *(works directly without `trust.json`)*
         - **Role:** `planner (Recommended)` / `executor` / `reviewer` / `Skip binding` *(defaults to `solo` in `solo` mode)*
         - **Transport:** lists your enabled terminal transports (`herdr_pane`, `rex_block`, `tmux_pane`) first, followed by `acp` and `external_card`
     4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md` and runs `orbit bind` for the role you chose (verifying the seat is bound via `orbit seats`).
 
 === "Direct CLI (deterministic — board only)"
 
-    Create a task board directly from your shell (defaults to `always_on`; pass `--execution manual` to opt out). Note that `orbit init-task` creates the board only — bind a session in Step 4 with `orbit bind` or `/bind-task`:
+    Create a task board directly from your shell (defaults to `auto-wake`; pass `--execution manual` to opt out). Note that `orbit init-task` creates the board only — bind a session in Step 4 with `orbit bind` or `/bind-task`:
 
     ```bash
     orbit init-task --task hello --goal "Make a small one-line improvement and verify it" --by planner --mode solo
@@ -181,7 +181,7 @@ On startup, `orbit tui` runs an instant `<1ms` **`orbitd`** health scan. If `orb
 - **Top Bar:** Your focused task pill (`◐ hello  working`) on the left and `Board  Live  Files  Diff` on the right.
 - **Left Rail (`Board`):** Tasks grouped into `NEEDS YOU` (blocked, pending approval, or awaiting review) and `ACTIVE` (working/ready), with live working spinners and automatic `review` alerts when an agent pauses for command authorization or a choice.
 - **Right Pane:** Live Role Seat Roster, `state.md`, stage plans, and 6-layer Git `Diff` (`Tab 4`).
-- **Bottom-Left Status Bar:** Permanent **`● orbitd`** / **`⚠ orbitd off`** / **`⚠ orbitd stale`** health chip across all 4 tabs. Press `q` to quit anytime.
+- **Bottom-Left Status Bar:** Permanent **`● orbitd · auto-wake 0/10`** (or `manual` / `⚠ orbitd off` / `⚠ orbitd stale`) control bar across all 4 tabs — click either chip to start `orbitd` or toggle `auto-wake` / `manual`. Press `q` to quit anytime.
 
 *(Prefer CLI-only without `orbit tui`? Start `orbit daemon start --background --root .` and check status with `orbit status --format text`.)*
 

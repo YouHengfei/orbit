@@ -541,12 +541,22 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         last_line.contains("● orbitd"),
         "expected permanent `● orbitd` in bottom status bar, got: {last_line}"
     );
+    assert!(
+        last_line.contains("auto-wake 0/6"),
+        "expected `auto-wake 0/6` chip next to orbitd in bottom status bar, got: {last_line}"
+    );
     assert!(screen.contains("working"));
     assert!(screen.contains("queued"));
     assert!(screen.contains("exited"));
 
-    // Clicking `● orbitd` while running shows PID toast without stopping the daemon.
+    // Clicking the bottom-bar `auto-wake` chip toggles task execution mode (`M`).
     let ui_running = compute_layout(&state, Rect::new(0, 0, 180, 44));
+    let mode_chip = ui_running.status_mode_chip.expect("mode chip rect");
+    let toggle_actions = state.reduce(click(mode_chip.x + 1, mode_chip.y));
+    assert_eq!(toggle_actions.len(), 1);
+    assert!(matches!(toggle_actions[0], AppAction::RunToggleMode(_)));
+
+    // Clicking `● orbitd` while running shows PID toast without stopping the daemon.
     let daemon_chip = ui_running.status_daemon_chip.expect("daemon chip rect");
     let run_actions = state.reduce(click(daemon_chip.x + 1, daemon_chip.y));
     assert!(run_actions.is_empty());
@@ -556,6 +566,75 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
             .as_ref()
             .is_some_and(|t| t.text.contains("orbitd running"))
     );
+
+    // 1b. A pending ACP permission card for planner flips planner from Working -> Review
+    // even while `effects.jsonl` still marks the ACP wake ticket `in_flight`.
+    let perm_card_id = {
+        use orbit_core::storage::{OpenCardRequest, Storage};
+        use orbit_core::v5::schema::{CardOption, DecisionCardKind};
+        let mut storage = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+        storage
+            .open_card(OpenCardRequest {
+                task_id: "live_task".to_string(),
+                actor: "orbitd".to_string(),
+                title: "ACP permission (planner): chained shell command".to_string(),
+                prompt:
+                    "ACP agent 'planner/agy-1' (role 'planner', session 's1') requests permission"
+                        .to_string(),
+                kind: DecisionCardKind::Select {
+                    options: vec![CardOption {
+                        id: "allow".to_string(),
+                        label: "Allow once".to_string(),
+                        description: None,
+                    }],
+                    multi: false,
+                    recommended: Some("allow".to_string()),
+                },
+                slice_id: None,
+                context_refs: Vec::new(),
+                timeout_at: None,
+                op_id: None,
+            })
+            .unwrap()
+            .1
+            .id
+    };
+    let _ = state.reduce(AppEvent::TickWatch);
+    assert_eq!(
+        state.live_runtime.role_activity.get("planner"),
+        Some(&RoleActivity::Review),
+        "pending ACP permission card must flip in_flight planner from Working to Review"
+    );
+    assert!(
+        !state
+            .live_runtime
+            .in_flight_roles
+            .contains(&"planner".to_string())
+    );
+    assert!(
+        state
+            .live_runtime
+            .waiting_user_roles
+            .contains(&"planner".to_string())
+    );
+    // Dismissing the pending ACP permission card restores normal activity tracking for step 2.
+    {
+        use orbit_core::storage::{AnswerCardRequest, Storage};
+        use orbit_core::v5::schema::CardStatus;
+        let mut storage = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+        storage
+            .answer_card(AnswerCardRequest {
+                task_id: "live_task".to_string(),
+                card_id: perm_card_id,
+                actor: "human".to_string(),
+                status: CardStatus::Dismissed,
+                value: serde_json::Value::Null,
+                note: None,
+                op_id: None,
+            })
+            .unwrap();
+    }
+    let _ = state.reduce(AppEvent::TickWatch);
 
     // 2. Daemon stops & effect completes -> TickWatch picks up change immediately
     fs::write(
@@ -641,7 +720,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("Always-on tasks: 1"),
+        modal_screen.contains("Auto-wake tasks: 1"),
         "{modal_screen}"
     );
     assert!(

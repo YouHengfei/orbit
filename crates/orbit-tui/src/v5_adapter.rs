@@ -538,6 +538,16 @@ pub fn compute_task_live_runtime(
         }
     }
 
+    // Any role blocked on a pending ACP permission Decision Card is waiting for human approval
+    // (`RoleActivity::Review`), NOT actively working — even though `effects.jsonl` keeps the
+    // ACP wake ticket `in_flight` while awaiting the card answer.
+    if let Some(task) = v5 {
+        for role in pending_acp_permission_roles(task) {
+            in_flight_roles.remove(&role);
+            waiting_user_roles.insert(role);
+        }
+    }
+
     in_flight_roles.retain(|r| !waiting_user_roles.contains(r));
 
     let mut sorted_in_flight: Vec<String> = in_flight_roles.iter().cloned().collect();
@@ -596,58 +606,101 @@ pub fn compute_task_live_runtime(
         let owns_running_next = task_running && next_role_hint.starts_with(role);
         let pending = rt.pending_inbox.get(role).copied().unwrap_or(0);
 
+        let is_waiting_user = waiting_user_roles.contains(role);
         let activity = match liveness {
             None => RoleActivity::Unbound,
             Some(LivenessState::Exited) => RoleActivity::Exited,
-            Some(LivenessState::Unverifiable) => match t_state {
-                HarnessTurnState::WaitingUser => RoleActivity::Review,
-                HarnessTurnState::Working => RoleActivity::Working,
-                HarnessTurnState::Idle => {
-                    if in_flight_roles.contains(role) {
-                        RoleActivity::Working
-                    } else if pending > 0 {
-                        RoleActivity::Queued
-                    } else {
-                        RoleActivity::Idle
+            Some(LivenessState::Unverifiable) => {
+                if is_waiting_user {
+                    RoleActivity::Review
+                } else {
+                    match t_state {
+                        HarnessTurnState::WaitingUser => RoleActivity::Review,
+                        HarnessTurnState::Working => RoleActivity::Working,
+                        HarnessTurnState::Idle => {
+                            if in_flight_roles.contains(role) {
+                                RoleActivity::Working
+                            } else if pending > 0 {
+                                RoleActivity::Queued
+                            } else {
+                                RoleActivity::Idle
+                            }
+                        }
+                        HarnessTurnState::Unavailable => {
+                            if in_flight_roles.contains(role) {
+                                RoleActivity::Working
+                            } else if pending > 0 {
+                                RoleActivity::Queued
+                            } else {
+                                RoleActivity::Unverifiable
+                            }
+                        }
                     }
                 }
-                HarnessTurnState::Unavailable => {
-                    if in_flight_roles.contains(role) {
-                        RoleActivity::Working
-                    } else if pending > 0 {
-                        RoleActivity::Queued
-                    } else {
-                        RoleActivity::Unverifiable
+            }
+            Some(LivenessState::Live) => {
+                if is_waiting_user {
+                    RoleActivity::Review
+                } else {
+                    match t_state {
+                        HarnessTurnState::WaitingUser => RoleActivity::Review,
+                        HarnessTurnState::Working => RoleActivity::Working,
+                        HarnessTurnState::Idle => {
+                            if in_flight_roles.contains(role) {
+                                RoleActivity::Working
+                            } else if pending > 0 {
+                                RoleActivity::Queued
+                            } else {
+                                RoleActivity::Idle
+                            }
+                        }
+                        HarnessTurnState::Unavailable => {
+                            if in_flight_roles.contains(role)
+                                || owns_running_slice
+                                || owns_running_next
+                            {
+                                RoleActivity::Working
+                            } else if pending > 0 {
+                                RoleActivity::Queued
+                            } else {
+                                RoleActivity::Idle
+                            }
+                        }
                     }
                 }
-            },
-            Some(LivenessState::Live) => match t_state {
-                HarnessTurnState::WaitingUser => RoleActivity::Review,
-                HarnessTurnState::Working => RoleActivity::Working,
-                HarnessTurnState::Idle => {
-                    if in_flight_roles.contains(role) {
-                        RoleActivity::Working
-                    } else if pending > 0 {
-                        RoleActivity::Queued
-                    } else {
-                        RoleActivity::Idle
-                    }
-                }
-                HarnessTurnState::Unavailable => {
-                    if in_flight_roles.contains(role) || owns_running_slice || owns_running_next {
-                        RoleActivity::Working
-                    } else if pending > 0 {
-                        RoleActivity::Queued
-                    } else {
-                        RoleActivity::Idle
-                    }
-                }
-            },
+            }
         };
         rt.role_activity.insert(role.to_string(), activity);
     }
 
     rt
+}
+
+/// Extract roles blocked on a pending ACP permission Decision Card (`ACP permission (<role>): ...`).
+fn pending_acp_permission_roles(v5: &TaskStateV5) -> Vec<String> {
+    let mut roles = Vec::new();
+    for card in v5.pending_cards() {
+        let title_lower = card.title.to_ascii_lowercase();
+        if let Some(rest) = title_lower.strip_prefix("acp permission (")
+            && let Some((role_raw, _)) = rest.split_once(')')
+        {
+            let role = role_raw.trim();
+            if matches!(role, "planner" | "executor" | "reviewer" | "solo")
+                && !roles.iter().any(|r| r == role)
+            {
+                roles.push(role.to_string());
+                continue;
+            }
+        }
+        let prompt_lower = card.prompt.to_ascii_lowercase();
+        for role in ["planner", "executor", "reviewer", "solo"] {
+            if prompt_lower.contains(&format!("(role '{role}'")) && !roles.iter().any(|r| r == role)
+            {
+                roles.push(role.to_string());
+            }
+        }
+    }
+    roles
 }
 
 /// Strictly read-only live runtime probe (`<1ms`): checks `.orbit/daemon/pid.json`,

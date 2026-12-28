@@ -18,7 +18,7 @@
 | **`harness`（宿主）** | 你使用的编程 Agent CLI（如 Antigravity、Pi、Codex CLI、Claude Code 或任意 ACP v1 宿主）。 |
 | **`transport`（传输协议）** | 交接时唤醒目标席位的方式：**实时终端同会话唤醒**（`herdr_pane`、`rex_block`、`tmux_pane`）、**无头 ACP**（`acp`）或**纯手动**（`external_card`）。 |
 | **`always-on` 与 `orbitd`** | 推荐的自动唤醒模式（**新建任务默认开启**）：轻量级本地守护进程 `orbitd` 会在 `orbit handoff` 时自动唤醒下一位已绑定角色。 |
-| **`always-on` / `manual`** | 任务执行模式（默认 `always-on`）：开启 `always-on` 时 `orbitd` 会在 `orbit handoff` 后自动唤醒下一角色；随时可通过 `orbit mode` 切回 `manual`。 |
+| **`auto-wake` / `manual`** | 任务执行模式（默认 `auto-wake`，兼容别名 `always-on`）：开启 `auto-wake` 时 `orbitd` 会在 `orbit handoff` 后自动唤醒下一角色；随时可通过 `orbit mode --task <id> --execution manual\|auto-wake` 或点击 `orbit tui` 左下角切换。 |
 | **`worktree` 与 `claim`** | 并行协作工具：Git linked worktree 隔离并行分支且自动共享同一 `.orbit/`；`claim` 用于给 GPU、端口等共享资源加互斥锁。 |
 
 ---
@@ -124,14 +124,14 @@ orbit init
     2. **确定目标与 ID：** 询问目标 *（若已附带则自动跳过）* 并生成规范的 `snake_case` 任务 ID。
     3. **单屏批量选择** *（Antigravity/Claude Code 为原生选择器，Pi/Codex 为一条编号回复）*：
         - **协作模式：** `cowork（推荐）` 或 `solo`
-        - **唤醒模式：** `always_on（推荐）` 或 `manual` *（无需 `trust.json` 即可直接启用）*
+        - **唤醒模式：** `auto-wake（推荐）` 或 `manual` *（无需 `trust.json` 即可直接启用）*
         - **绑定角色：** `planner（推荐）` / `executor` / `reviewer` / `跳过绑定` *（`solo` 模式自动绑定 `solo`）*
         - **传输协议：** 优先列出已启用的实时终端传输（`herdr_pane`、`rex_block`、`tmux_pane`），其次为 `acp` 与 `external_card`
     4. **原子落盘：** 自动生成 `.orbit/tasks/<id>/state.md`，并为所选角色执行 `orbit bind`（并通过 `orbit seats` 确认绑定成功）。
 
 === "直接用 CLI（确定性路径 — 仅建任务板）"
 
-    也可以直接从终端创建任务板（默认 `always_on`；传入 `--execution manual` 可切回手动）。注意：`orbit init-task` 只创建任务板，不会自动绑定会话——如需绑定席位请在下一步运行 `orbit bind` 或 `/bind-task`：
+    也可以直接从终端创建任务板（默认 `auto-wake`；传入 `--execution manual` 可切回手动）。注意：`orbit init-task` 只创建任务板，不会自动绑定会话——如需绑定席位请在下一步运行 `orbit bind` 或 `/bind-task`：
 
     ```bash
     orbit init-task --task hello --goal "完成一处小改动并验证" --by planner --mode solo
@@ -181,7 +181,7 @@ orbit tui
 - **顶部栏：** 左侧高对比度胶囊突出显示当前聚焦任务（`◐ hello  working`），右侧固定展示 `看板  实时  文件  差异`。
 - **左侧任务栏（看板模式）：** 按 `NEEDS YOU`（阻塞、待审批或待审核）与 `ACTIVE`（运行中/就绪）分组，实时旋转动画展示工作状态；当 Agent 停下请求授权脚本或让你做选择时，自动切为 `review` 并上浮到 `NEEDS YOU`。
 - **右侧主区：** 实时角色席位表、`state.md`、阶段计划以及 6 层 Git `差异`（标签 `4`）。
-- **左下角状态栏：** 跨 4 个标签页永久展示 **`● orbitd`** / **`⚠ orbitd off`** / **`⚠ orbitd stale`** 健康状态。随时按 `q` 退出。
+- **左下角状态栏：** 跨 4 个标签页永久展示 **`● orbitd · auto-wake 0/10`**（或 `manual` / `⚠ orbitd off` / `⚠ orbitd stale`）——点击即可启动 `orbitd` 或切换 `auto-wake` / `manual`。随时按 `q` 退出。
 
 *（仅用纯命令行不打开 `orbit tui`？可手动执行 `orbit daemon start --background --root .` 并用 `orbit status --format text` 查看状态。）*
 

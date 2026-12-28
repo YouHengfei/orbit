@@ -82,7 +82,7 @@ class AssetTests(unittest.TestCase):
             "one numbered message",
             "(Recommended)",
             "settings.json",
-            "always_on (Recommended)",
+            "auto-wake (Recommended)",
             "orbit mode",
             "transport.default",
             "herdr_pane",

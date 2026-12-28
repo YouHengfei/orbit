@@ -64,7 +64,7 @@
 | `orbit acp config` | 查看/设置默认模型、思考档位及 Live 面板显示参数 |
 | `orbit acp logs --task <id>` | 输出合并后的 ACP 实时日志（`acp_events.jsonl`） |
 | `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`） |
-| `orbit mode` | 设置 `always_on`（默认）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops` |
+| `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops`（`--by` 可省略，默认 `human`） |
 | `orbit wake` | 为已绑定角色显式入队唤醒（`--force` 可绕过草稿/忙碌软延迟，仍保留策略与席位检查） |
 | `orbit daemon start\|status\|stop\|tick` | 管理后台唤醒守护进程 `orbitd` |
 | `orbit run` | 托管运行会话（启动自动绑定、退出自动解绑） |
