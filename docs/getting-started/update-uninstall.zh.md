@@ -26,11 +26,11 @@ orbit update --yes --force
 
 ```bash
 # macOS / Linux（更新二进制、校验 SHA256SUMS 并自动使用新版二进制刷新全局技能与模板）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
 
 # 仅预演或无人值守执行：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
 ```
 
 ### 离线 / 内网目录更新
@@ -79,11 +79,11 @@ orbit uninstall --repo --purge-tasks
 
 ```bash
 # 安全默认（保留 ~/.config/orbit/ 及全部项目内的 .orbit/ 目录）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 
 # 预演，或非交互彻底清除 ~/.config/orbit/：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
 ```
 
 ---

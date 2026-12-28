@@ -1,10 +1,13 @@
 # One-command Orbit CLI installer for Windows (PowerShell) with fail-closed SHA256SUMS verification.
 # Usage:
-#   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+#   $installer = Join-Path $env:TEMP "orbit-install.ps1"; try { Invoke-WebRequest -Uri "https://github.com/orbit-harness/orbit/releases/latest/download/install.ps1" -OutFile $installer -TimeoutSec 30 } catch { Invoke-WebRequest -Uri "https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1" -OutFile $installer -TimeoutSec 30 }; & $installer
 #   .\scripts\install.ps1 [-Version v0.3.5] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes] [-Force]
+# Environment:
+#   ORBIT_DOWNLOAD_BASE   Optional mirror replacing https://github.com/<repo>/releases/download
 
 [CmdletBinding()]
 param(
+    # DEFAULT_VERSION is rewritten to the release tag when this script is published as a release asset.
     [string]$Version = "latest",
     [string]$Prefix = $(Join-Path $env:LOCALAPPDATA "orbit\bin"),
     [string]$SourceDir = "",
@@ -17,6 +20,46 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Target = "x86_64-pc-windows-msvc"
+$DownloadRetry = 3
+if ($env:ORBIT_CURL_RETRY) { $DownloadRetry = [int]$env:ORBIT_CURL_RETRY }
+$DownloadTimeoutSec = 30
+if ($env:ORBIT_CURL_CONNECT_TIMEOUT) { $DownloadTimeoutSec = [Math]::Max(30, [int]$env:ORBIT_CURL_CONNECT_TIMEOUT) }
+
+function Invoke-OrbitWebRequest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [string]$OutFile = "",
+        [switch]$RestMethod,
+        [int]$MaximumRedirection = -1
+    )
+    $lastError = $null
+    for ($attempt = 1; $attempt -le $DownloadRetry; $attempt++) {
+        try {
+            if ($RestMethod) {
+                return Invoke-RestMethod -Uri $Uri -TimeoutSec $DownloadTimeoutSec
+            }
+            $params = @{
+                Uri        = $Uri
+                TimeoutSec = $DownloadTimeoutSec
+            }
+            if ($OutFile -ne "") { $params.OutFile = $OutFile }
+            if ($MaximumRedirection -ge 0) { $params.MaximumRedirection = $MaximumRedirection }
+            return Invoke-WebRequest @params
+        } catch {
+            $lastError = $_
+            if ($attempt -eq $DownloadRetry) { throw }
+            Start-Sleep -Seconds $attempt
+        }
+    }
+    throw $lastError
+}
+
+function Get-OrbitDownloadBase {
+    if ($env:ORBIT_DOWNLOAD_BASE -and $env:ORBIT_DOWNLOAD_BASE.Trim() -ne "") {
+        return $env:ORBIT_DOWNLOAD_BASE.Trim().TrimEnd("/")
+    }
+    return "https://github.com/$Repo/releases/download"
+}
 
 if ($SourceDir -ne "") {
     if ($Version -eq "latest") {
@@ -37,7 +80,7 @@ if ($SourceDir -ne "") {
 } else {
     if ($Version -eq "latest") {
         try {
-            $Resp = Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
+            $Resp = Invoke-OrbitWebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0
             if ($Resp.Headers.Location -and $Resp.Headers.Location -match '/releases/tag/([^/?#]+)') {
                 $Version = $Matches[1]
             }
@@ -48,7 +91,7 @@ if ($SourceDir -ne "") {
             }
         }
         if ($Version -eq "latest" -or -not $Version) {
-            $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
+            $Release = Invoke-OrbitWebRequest -Uri "https://api.github.com/repos/$Repo/releases/latest" -RestMethod
             $Version = $Release.tag_name
         }
         if (-not $Version -or $Version -eq "latest") {
@@ -56,7 +99,7 @@ if ($SourceDir -ne "") {
         }
     }
     $Asset = "orbit-$Version-$Target.zip"
-    $BaseUrl = "https://github.com/$Repo/releases/download/$Version"
+    $BaseUrl = "$(Get-OrbitDownloadBase)/$Version"
     $ArchiveRef = "$BaseUrl/$Asset"
     $SumsRef = "$BaseUrl/SHA256SUMS"
 }
@@ -113,8 +156,8 @@ try {
         Copy-Item -Path $SumsPath -Destination $SumsLocal -Force
     } else {
         Write-Host "[1/3] Downloading $Asset..." -ForegroundColor Cyan
-        Invoke-WebRequest -Uri $ArchiveRef -OutFile $ArchiveLocal
-        Invoke-WebRequest -Uri $SumsRef -OutFile $SumsLocal
+        Invoke-OrbitWebRequest -Uri $ArchiveRef -OutFile $ArchiveLocal | Out-Null
+        Invoke-OrbitWebRequest -Uri $SumsRef -OutFile $SumsLocal | Out-Null
     }
 
     Write-Host "[2/3] Verifying SHA256SUMS..." -ForegroundColor Cyan

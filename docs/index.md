@@ -15,7 +15,7 @@ Run these 5 steps to create your first task, start automatic wake-ups, and see i
 Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the companion `orbit tui` cockpit, the `orbitd` wake daemon, and agent skills) into `~/.local/bin/orbit`, then launches the interactive EN/ZH setup wizard so you can pick your harnesses and wake transport.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
 ```
 
 *What you should see:* `✓ Installed orbit (...) -> ~/.local/bin/orbit`, followed by the interactive setup wizard and `✓ Orbit global install complete (v0.3.5)`.

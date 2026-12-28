@@ -1,7 +1,7 @@
 #!/bin/sh
 # Safe-by-default Orbit CLI uninstaller.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+#   curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 #   sh scripts/uninstall.sh [--prefix ~/.local/bin] [--purge] [--dry-run] [--yes]
 set -eu
 

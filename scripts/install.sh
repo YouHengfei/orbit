@@ -1,14 +1,22 @@
 #!/bin/sh
 # One-command Orbit CLI installer with fail-closed SHA256SUMS verification.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+#   installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
 #   sh scripts/install.sh [--version v0.3.5] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes] [--force]
+# Environment:
+#   ORBIT_DOWNLOAD_BASE   Optional mirror replacing https://github.com/<repo>/releases/download
+#   ORBIT_CURL_RETRY      Download retry count (default: 3)
+#   ORBIT_CURL_CONNECT_TIMEOUT  Connect timeout seconds (default: 10)
 set -eu
 
 REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"
+# DEFAULT_VERSION is rewritten to the release tag when this script is published as a release asset.
 VERSION="${ORBIT_VERSION:-latest}"
 PREFIX="${ORBIT_PREFIX:-${HOME}/.local/bin}"
 CONFIG_DIR="${ORBIT_CONFIG_DIR:-${HOME}/.config/orbit}"
+DOWNLOAD_BASE="${ORBIT_DOWNLOAD_BASE:-https://github.com/${REPO}/releases/download}"
+CURL_RETRY="${ORBIT_CURL_RETRY:-3}"
+CURL_CONNECT_TIMEOUT="${ORBIT_CURL_CONNECT_TIMEOUT:-10}"
 SOURCE_DIR=""
 TARGET_OVERRIDE=""
 DRY_RUN=0
@@ -54,6 +62,14 @@ step() {
   fi
 }
 
+orbit_curl() {
+  curl --retry "$CURL_RETRY" --retry-delay 1 --connect-timeout "$CURL_CONNECT_TIMEOUT" "$@"
+}
+
+download_base_trimmed() {
+  printf '%s\n' "${DOWNLOAD_BASE%/}"
+}
+
 usage() {
   cat <<'EOF'
 Orbit CLI installer (verifies SHA256SUMS before installing)
@@ -68,6 +84,10 @@ Options:
   --yes                 Run non-interactive 'orbit install --global --yes' after installing binary
   --force               Re-download binary and re-run setup even if this version is already installed
   -h, --help            Show this help message
+
+Environment:
+  ORBIT_DOWNLOAD_BASE   Mirror base URL for release assets (default: GitHub Releases)
+  ORBIT_VERSION         Default release tag when --version is omitted
 EOF
 }
 
@@ -211,7 +231,7 @@ else
   if [ "$VERSION" = "latest" ]; then
     command -v curl >/dev/null 2>&1 || { echo "error: curl is required to download releases" >&2; exit 2; }
     # Prefer the rate-limit-free GitHub /releases/latest redirect before falling back to the REST API.
-    EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+    EFFECTIVE_URL="$(orbit_curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
     case "$EFFECTIVE_URL" in
       */releases/tag/*)
         VERSION="${EFFECTIVE_URL##*/releases/tag/}"
@@ -221,7 +241,7 @@ else
         ;;
     esac
     if [ -z "$VERSION" ]; then
-      VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+      VERSION="$(orbit_curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
     fi
     if [ -z "$VERSION" ]; then
@@ -230,7 +250,7 @@ else
     fi
   fi
   ASSET="orbit-${VERSION}-${TARGET}.tar.gz"
-  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+  BASE_URL="$(download_base_trimmed)/${VERSION}"
   ARCHIVE_URL="${BASE_URL}/${ASSET}"
   SUMS_URL="${BASE_URL}/SHA256SUMS"
 fi
@@ -311,11 +331,11 @@ else
   command -v curl >/dev/null 2>&1 || { echo "error: curl is required to download releases" >&2; exit 2; }
   step "[1/3]" "Downloading ${ASSET}..."
   if [ "$IS_TTY" -eq 1 ]; then
-    curl -fL --progress-bar -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
+    orbit_curl -fL --progress-bar -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
   else
-    curl -fsSL -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
+    orbit_curl -fsSL -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
   fi
-  curl -fsSL -o "$SUMS_LOCAL" "$SUMS_URL"
+  orbit_curl -fsSL -o "$SUMS_LOCAL" "$SUMS_URL"
 fi
 
 step "[2/3]" "Verifying SHA256SUMS..."

@@ -4,6 +4,14 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [Unreleased]
+
+### Added
+- **Release-asset installers with retrying downloads:** Future GitHub Releases publish `install.sh` and `install.ps1` with the default version pinned to that tag. Installer and `orbit update` downloads retry transient failures, honor `ORBIT_DOWNLOAD_BASE`, and keep fail-closed `SHA256SUMS` verification. Until the next release ships those assets, documented install commands fall back to `main` so they do not 404 against `v0.3.5`.
+
+### Fixed
+- **Homebrew install docs:** Stop advertising the unpublished `orbit-harness/tap` formula. Each release still publishes `orbit.rb`; a public tap repository is required before `brew install` can work.
+
 ## [0.3.5] - 2026-12-27
 
 Parallel task worktree isolation & collision safety (PR #24), self-update skill-refresh hardening, and revamped onboarding & roadmap documentation:

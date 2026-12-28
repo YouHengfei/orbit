@@ -55,7 +55,7 @@ New tasks default to **`always-on`** so role handoffs wake automatically once yo
 Run the one-command installer — it verifies `SHA256SUMS`, installs `~/.local/bin/orbit`, and launches the interactive EN/ZH setup wizard (re-run `orbit install --global` anytime):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
 ```
 
 *What you should see:* `✓ Orbit global install complete (v0.3.5)` listing your configured harnesses, transports, and skills.

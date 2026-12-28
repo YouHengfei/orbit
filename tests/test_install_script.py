@@ -6,6 +6,7 @@ POSIX `scripts/install.sh`.
 """
 
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import unittest
 
 try:
@@ -594,6 +596,9 @@ class ReleaseContractTests(unittest.TestCase):
             "LC_ALL=C sha256sum",
             "packaging/homebrew/orbit.rb.template",
             "CHANGELOG.md",
+            "dist/install.sh",
+            "dist/install.ps1",
+            "ORBIT_VERSION:-${TAG}",
             "softprops/action-gh-release@v2",
         ):
             self.assertIn(required, text)
@@ -710,6 +715,9 @@ class ReleaseContractTests(unittest.TestCase):
             "Expand-Archive",
             "orbit.exe",
             "Invoke-WebRequest",
+            "Invoke-OrbitWebRequest",
+            "ORBIT_DOWNLOAD_BASE",
+            "TimeoutSec",
             "-NoSetup",
         ):
             self.assertIn(required, script)
@@ -752,7 +760,9 @@ class ReleaseContractTests(unittest.TestCase):
             re.MULTILINE,
         )
         self.assertIsNotNone(ver_match, "could not find [workspace.package] version in Cargo.toml")
-        self.assertIn(ver_match.group(1), headings[0])
+        versioned = [line for line in headings if not line.startswith("## [Unreleased]")]
+        self.assertTrue(versioned, "changelog must contain a versioned release heading")
+        self.assertIn(ver_match.group(1), versioned[0])
         self.assertIn("0.2.0", headings[-1])
 
     def test_security_trust_boundary_contract(self):
@@ -818,7 +828,10 @@ class ReleaseContractTests(unittest.TestCase):
         for required in (
             "scripts/install.sh",
             "scripts/install.ps1",
-            "brew install orbit-harness/tap/orbit",
+            "releases/latest/download/install.sh",
+            "--retry 3",
+            "ORBIT_DOWNLOAD_BASE",
+            "api.github.com/repos/orbit-harness/orbit/contents/scripts/install.sh",
             "cargo binstall orbit-cli",
             "orbit install --global",
             "orbit init",
@@ -830,9 +843,244 @@ class ReleaseContractTests(unittest.TestCase):
         ):
             self.assertIn(required, install)
 
+        self.assertNotIn("brew install orbit-harness/tap/orbit", install)
+        for path in (
+            ROOT / "README.md",
+            ROOT / "README.zh-CN.md",
+            ROOT / "QUICKSTART.md",
+            ROOT / "QUICKSTART.zh-CN.md",
+            ROOT / "docs/getting-started/install.md",
+            ROOT / "docs/getting-started/install.zh.md",
+        ):
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("releases/latest/download/install.sh", text, path)
+            self.assertIn("--retry 3", text, path)
+            self.assertIn(
+                "raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh",
+                text,
+                path,
+            )
+
         # Smoke check `sh` is available for installer docs on POSIX CI.
         if os.name == "posix":
             self.assertIsNotNone(shutil.which("sh"))
+
+
+class InstallerDownloadResilienceTests(unittest.TestCase):
+    def test_install_sh_declares_retry_timeout_and_mirror_override(self):
+        text = INSTALL_SH.read_text(encoding="utf-8")
+        for required in (
+            "ORBIT_DOWNLOAD_BASE",
+            "--retry",
+            "--connect-timeout",
+            "orbit_curl",
+            "SHA256SUMS",
+        ):
+            self.assertIn(required, text)
+        update = UPDATE_SH.read_text(encoding="utf-8")
+        for required in (
+            "releases/latest/download/install.sh",
+            "raw.githubusercontent.com/${REPO}/main/scripts/install.sh",
+            "Accept: application/vnd.github.raw",
+            "--retry",
+            "--connect-timeout",
+        ):
+            self.assertIn(required, update)
+        cli = (ROOT / "crates/orbit-cli/src/main.rs").read_text(encoding="utf-8")
+        self.assertIn("fn curl_retry_args()", cli)
+        self.assertIn("ORBIT_DOWNLOAD_BASE", cli)
+        self.assertIn("--connect-timeout", cli)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX install.sh download E2E")
+    def test_install_sh_dry_run_honors_download_base_override(self):
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp = Path(tmp_raw)
+            env = os.environ.copy()
+            env["TMPDIR"] = str(tmp)
+            env["ORBIT_DOWNLOAD_BASE"] = "https://mirror.example/orbit/"
+            result = subprocess.run(
+                [
+                    "sh",
+                    str(INSTALL_SH),
+                    "--version",
+                    "v0.3.0",
+                    "--target",
+                    TARGET,
+                    "--prefix",
+                    str(tmp / "prefix"),
+                    "--dry-run",
+                    "--no-setup",
+                ],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                "archive:  https://mirror.example/orbit/v0.3.0/orbit-v0.3.0-" + TARGET + ".tar.gz",
+                result.stdout,
+            )
+            self.assertIn("sums:     https://mirror.example/orbit/v0.3.0/SHA256SUMS", result.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX install.sh retry E2E")
+    def test_install_sh_retries_transient_http_failures_and_keeps_checksum_mandatory(self):
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp = Path(tmp_raw)
+            staging = tmp / "staging"
+            staging.mkdir()
+            prefix = tmp / "prefix"
+            payload = b"#!/bin/sh\necho retry-orbit-v0.3.0\n"
+            asset = f"orbit-v0.3.0-{TARGET}.tar.gz"
+            archive_sha = _make_tarball_archive(staging, asset, payload)
+            _write_sums(staging, [f"{archive_sha}  {asset}"])
+            archive_bytes = (staging / asset).read_bytes()
+            sums_bytes = (staging / "SHA256SUMS").read_bytes()
+
+            class Handler(BaseHTTPRequestHandler):
+                hits = {"archive": 0, "sums": 0}
+
+                def log_message(self, format, *args):  # noqa: A003
+                    return
+
+                def do_GET(self):  # noqa: N802
+                    if self.path.endswith("/" + asset):
+                        Handler.hits["archive"] += 1
+                        if Handler.hits["archive"] < 3:
+                            self.send_error(503, "temporary unavailable")
+                            return
+                        body = archive_bytes
+                    elif self.path.endswith("/SHA256SUMS"):
+                        Handler.hits["sums"] += 1
+                        body = sums_bytes
+                    else:
+                        self.send_error(404, "missing")
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                host, port = server.server_address[:2]
+                env = os.environ.copy()
+                env["TMPDIR"] = str(tmp)
+                env["ORBIT_DOWNLOAD_BASE"] = f"http://{host}:{port}"
+                env["ORBIT_CURL_RETRY"] = "3"
+                result = subprocess.run(
+                    [
+                        "sh",
+                        str(INSTALL_SH),
+                        "--version",
+                        "v0.3.0",
+                        "--target",
+                        TARGET,
+                        "--prefix",
+                        str(prefix),
+                        "--no-setup",
+                    ],
+                    cwd=str(ROOT),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertGreaterEqual(Handler.hits["archive"], 3)
+                self.assertEqual((prefix / "orbit").read_bytes(), payload)
+
+                Handler.hits = {"archive": 0, "sums": 0}
+                sums_bytes = b"deadbeef  other.tar.gz\n"
+                tampered = subprocess.run(
+                    [
+                        "sh",
+                        str(INSTALL_SH),
+                        "--version",
+                        "v0.3.0",
+                        "--target",
+                        TARGET,
+                        "--prefix",
+                        str(prefix),
+                        "--no-setup",
+                        "--force",
+                    ],
+                    cwd=str(ROOT),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(tampered.returncode, 3, tampered.stdout + tampered.stderr)
+                self.assertIn("missing checksum entry", tampered.stderr.lower())
+                self.assertEqual((prefix / "orbit").read_bytes(), payload)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX update.sh installer fallback")
+    def test_update_sh_fallback_tries_release_asset_then_raw_then_contents_api(self):
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp = Path(tmp_raw)
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            log = tmp / "curl.log"
+            fake_curl = bindir / "curl"
+            fake_curl.write_text(
+                f"""#!/bin/sh
+set -eu
+out=""
+url=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then
+    out="$arg"
+  fi
+  case "$arg" in
+    http*) url="$arg" ;;
+  esac
+  prev="$arg"
+done
+printf '%s\\n' "$url" >> "{log}"
+case "$url" in
+  *releases/latest/download/install.sh)
+    exit 22
+    ;;
+  *raw.githubusercontent.com/*/main/scripts/install.sh)
+    printf '%s\\n' '#!/bin/sh' 'echo fallback-install "$@"' > "$out"
+    exit 0
+    ;;
+esac
+exit 22
+""",
+                encoding="utf-8",
+            )
+            fake_curl.chmod(0o755)
+            script_dir = tmp / "scripts"
+            script_dir.mkdir()
+            copied = script_dir / "update.sh"
+            shutil.copy(UPDATE_SH, copied)
+            copied.chmod(0o755)
+            env = {
+                "PATH": f"{bindir}:/usr/bin:/bin",
+                "HOME": str(tmp / "home"),
+                "ORBIT_PREFIX": str(tmp / "missing-prefix"),
+                "TMPDIR": str(tmp),
+            }
+            result = subprocess.run(
+                ["sh", str(copied), "--version", "v0.3.0", "--yes"],
+                cwd=str(tmp),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("fallback-install --version v0.3.0", result.stdout)
+            urls = log.read_text(encoding="utf-8")
+            self.assertIn("releases/latest/download/install.sh", urls)
+            self.assertIn("raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh", urls)
+            self.assertNotIn("api.github.com/repos/orbit-harness/orbit/contents/scripts/install.sh", urls)
 
 
 if __name__ == "__main__":

@@ -10,8 +10,8 @@
 
 ```bash
 # 1. 安装单二进制 orbit CLI（校验 SHA256SUMS）并自动启动中英文引导安装向导：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-# 或：brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
+# 或：cargo binstall orbit-cli   |   详情与备用下载方式见 INSTALL.md
 # 之后随时可重跑向导：orbit install --global
 
 # 2. 在目标目录 1 秒初始化（Git 仓库、worktree 或普通文件夹均可）：

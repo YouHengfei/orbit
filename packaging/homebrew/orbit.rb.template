@@ -1,4 +1,5 @@
-# Homebrew formula template for orbit-harness/homebrew-tap (rendered by .github/workflows/release.yml)
+# Homebrew formula template rendered by .github/workflows/release.yml and published as the orbit.rb release asset.
+# A GitHub tap repository is required before `brew install <org>/<tap>/orbit` can work; none is published yet.
 class Orbit < Formula
   desc "Local-first multi-agent coordination CLI, TUI cockpit, and optional wake daemon"
   homepage "https://github.com/orbit-harness/orbit"

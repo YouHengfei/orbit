@@ -26,7 +26,7 @@
 支持任意 Git 仓库**或**普通空目录。**`orbit tui` 是配合编程 Agent CLI（Antigravity / Pi / Codex / Claude Code）使用的伴随驾驶舱**，并不替代它们原生的终端界面。完整上手指南、TUI 手册、唤醒协议、技能详解与配置文件说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
 # 1. 下载二进制并启动交互式中英文向导（之后随时可用 `orbit install --global` 重配）
 
 cd /path/to/your-repo && orbit init                         # 2. 创建 ORBIT.md 与 .orbit/（Git 仓库、worktree 或普通目录）

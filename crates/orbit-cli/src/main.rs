@@ -1537,11 +1537,33 @@ fn current_release_target() -> Result<String, OrbitError> {
     Ok(target.to_string())
 }
 
+fn curl_retry_args() -> [&'static str; 6] {
+    [
+        "--retry",
+        "3",
+        "--retry-delay",
+        "1",
+        "--connect-timeout",
+        "10",
+    ]
+}
+
+fn release_download_base(repo: &str, tag: &str) -> String {
+    if let Ok(base) = std::env::var("ORBIT_DOWNLOAD_BASE") {
+        let trimmed = base.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return format!("{trimmed}/{tag}");
+        }
+    }
+    format!("https://github.com/{repo}/releases/download/{tag}")
+}
+
 fn resolve_latest_release_tag(repo: &str) -> Result<String, OrbitError> {
     // 1. Prefer rate-limit-free GitHub /releases/latest HTTP redirect.
     let redirect = std::process::Command::new("curl")
+        .args(["-fsSLI"])
+        .args(curl_retry_args())
         .args([
-            "-fsSLI",
             "-o",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
             "-w",
@@ -1563,10 +1585,11 @@ fn resolve_latest_release_tag(repo: &str) -> Result<String, OrbitError> {
 
     // 2. Fallback to GitHub REST API.
     let api = std::process::Command::new("curl")
-        .args([
-            "-fsSL",
-            &format!("https://api.github.com/repos/{repo}/releases/latest"),
-        ])
+        .args(["-fsSL"])
+        .args(curl_retry_args())
+        .arg(format!(
+            "https://api.github.com/repos/{repo}/releases/latest"
+        ))
         .output()
         .map_err(|e| OrbitError::invalid(format!("curl failed resolving latest release: {e}")))?;
     if api.status.success()
@@ -1603,7 +1626,7 @@ fn fetch_online_update_staging(
         "tar.gz"
     };
     let asset = format!("orbit-{tag}-{target}.{ext}");
-    let base_url = format!("https://github.com/{repo}/releases/download/{tag}");
+    let base_url = release_download_base(repo, tag);
     let archive_url = format!("{base_url}/{asset}");
     let sums_url = format!("{base_url}/SHA256SUMS");
     let changelog_url = format!("{base_url}/CHANGELOG.md");
@@ -1619,7 +1642,9 @@ fn fetch_online_update_staging(
     let sums_local = root.join("SHA256SUMS");
 
     let dl_archive = std::process::Command::new("curl")
-        .args(["-fsSL", "-o"])
+        .args(["-fsSL"])
+        .args(curl_retry_args())
+        .args(["-o"])
         .arg(&archive_local)
         .arg(&archive_url)
         .output()
@@ -1632,7 +1657,9 @@ fn fetch_online_update_staging(
         )));
     }
     let dl_sums = std::process::Command::new("curl")
-        .args(["-fsSL", "-o"])
+        .args(["-fsSL"])
+        .args(curl_retry_args())
+        .args(["-o"])
         .arg(&sums_local)
         .arg(&sums_url)
         .output()
@@ -1702,7 +1729,9 @@ fn fetch_online_update_staging(
     // Best-effort CHANGELOG.md download for delta display.
     let changelog_local = extract_dir.join("CHANGELOG.md");
     let _ = std::process::Command::new("curl")
-        .args(["-fsSL", "-o"])
+        .args(["-fsSL"])
+        .args(curl_retry_args())
+        .args(["-o"])
         .arg(&changelog_local)
         .arg(&changelog_url)
         .status();

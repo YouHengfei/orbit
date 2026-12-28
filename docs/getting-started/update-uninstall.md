@@ -26,11 +26,11 @@ orbit update --yes --force
 
 ```bash
 # macOS / Linux (updates binary, verifies SHA256SUMS, and refreshes global skills/templates):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
 
 # Preview or run unattended:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --dry-run
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh -s -- --yes
 ```
 
 ### Offline / air-gapped update
@@ -79,11 +79,11 @@ Use this if the `orbit` binary is already missing or broken:
 
 ```bash
 # Safe default (preserves ~/.config/orbit/ and all project .orbit/ directories):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 
 # Preview or purge ~/.config/orbit/ non-interactively:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --dry-run
+curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh -s -- --yes --purge
 ```
 
 ---

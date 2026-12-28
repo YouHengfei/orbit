@@ -9,23 +9,45 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 === "macOS / Linux (curl)"
 
     ```bash
-    # Recommended — installs binary AND launches guided EN/ZH setup wizard automatically:
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    # Recommended — prefers the release installer, then falls back to main while v0.3.5 has no install.sh asset.
+    # After the next release publishes install.sh, the first URL is enough on its own.
+    installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
 
-    # Auto-resolve latest release (pass --no-setup to install binary only, or --yes for unattended):
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+    # To pass installer flags, keep the downloaded script and invoke it explicitly:
+    # installer="$(mktemp)" && curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh && sh "$installer" --no-setup
+    ```
+
+    If both GitHub hosts fail, fetch the script through the contents API. Use this only as a fallback: unauthenticated requests share a low rate limit.
+
+    ```bash
+    curl -fsSL --retry 3 --connect-timeout 10 -H "Accept: application/vnd.github.raw" \
+      "https://api.github.com/repos/orbit-harness/orbit/contents/scripts/install.sh?ref=main" | sh
+    ```
+
+    Optional mirror for the binary and `SHA256SUMS` downloads inside the installer:
+
+    ```bash
+    ORBIT_DOWNLOAD_BASE=https://mirror.example/orbit sh scripts/install.sh --version v0.3.5
+    # expects https://mirror.example/orbit/v0.3.5/<asset>
     ```
 
 === "Homebrew"
 
-    ```bash
-    brew install orbit-harness/tap/orbit
-    ```
+    Each release publishes a Homebrew formula as `orbit.rb`, but Orbit does **not** currently have a public tap (`orbit-harness/tap` and `orbit-harness/homebrew-tap` are unpublished). Homebrew requires formulae to live in a tap, so `brew install` is unavailable until a maintainer creates that repository and copies `orbit.rb` on each release.
+
+    Until then, use the curl installer above or `cargo binstall orbit-cli`.
 
 === "Windows (PowerShell)"
 
     ```powershell
-    irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    # Prefer the release installer; fall back to main while the current latest release has no install.ps1 asset.
+    $installer = Join-Path $env:TEMP "orbit-install.ps1"
+    try {
+      Invoke-WebRequest -Uri "https://github.com/orbit-harness/orbit/releases/latest/download/install.ps1" -OutFile $installer -TimeoutSec 30
+    } catch {
+      Invoke-WebRequest -Uri "https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1" -OutFile $installer -TimeoutSec 30
+    }
+    & $installer
     ```
 
 === "Cargo / Source"
@@ -135,12 +157,12 @@ For full update, safe uninstall, `--purge`, `--repo`, and removal-vs-preservatio
 ```bash
 # Update globally (verifies SHA256SUMS & refreshes skills):
 orbit update
-# or: curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+# or: curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
 
 # Safe global uninstall (preserves ~/.config/orbit/ and all repo .orbit/ tasks):
 orbit uninstall --dry-run
 orbit uninstall
-# or: curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+# or: curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 ```
 
 ### Vendored / manual agent-driven setup

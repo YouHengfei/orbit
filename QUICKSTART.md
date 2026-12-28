@@ -10,8 +10,8 @@ A 5-minute walkthrough to go from zero to running **Orbit v0.3.5** — single-bi
 
 ```bash
 # 1. Install the SHA256SUMS-verified binary AND launch the guided EN/ZH setup wizard:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-# Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
+# Or: cargo binstall orbit-cli   |   details and fallbacks: INSTALL.md
 # Re-run setup anytime: orbit install --global
 
 # 2. Initialize your project repository (~1 second, Git repo, worktree, or plain folder):

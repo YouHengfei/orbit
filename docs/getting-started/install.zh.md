@@ -9,23 +9,45 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
 === "macOS / Linux (curl)"
 
     ```bash
-    # 推荐 —— 下载二进制并自动启动中英文引导安装向导：
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    # 推荐：优先下载 Release 安装脚本；在 v0.3.5 尚未附带 install.sh 期间回退到 main。
+    # 下一个正式版发布 install.sh 之后，只需使用第一条 URL。
+    installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
 
-    # 或自动获取最新正式版（传 --no-setup 仅装二进制，传 --yes 无人值守安装）：
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+    # 如需附加安装参数，请保留下载后的脚本再显式执行：
+    # installer="$(mktemp)" && curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh && sh "$installer" --no-setup
+    ```
+
+    若上述两个 GitHub 地址都失败，可通过 contents API 获取脚本。仅作为备用：未认证请求共用较低的速率限额。
+
+    ```bash
+    curl -fsSL --retry 3 --connect-timeout 10 -H "Accept: application/vnd.github.raw" \
+      "https://api.github.com/repos/orbit-harness/orbit/contents/scripts/install.sh?ref=main" | sh
+    ```
+
+    安装脚本下载二进制与 `SHA256SUMS` 时可用镜像：
+
+    ```bash
+    ORBIT_DOWNLOAD_BASE=https://mirror.example/orbit sh scripts/install.sh --version v0.3.5
+    # 期望路径为 https://mirror.example/orbit/v0.3.5/<asset>
     ```
 
 === "Homebrew"
 
-    ```bash
-    brew install orbit-harness/tap/orbit
-    ```
+    每个 Release 都会发布 Homebrew formula 文件 `orbit.rb`，但目前还没有公开 tap（`orbit-harness/tap` 与 `orbit-harness/homebrew-tap` 均未发布）。Homebrew 要求 formula 位于 tap 中，因此在维护者创建该仓库并在每次发版时同步 `orbit.rb` 之前，无法使用 `brew install`。
+
+    在此之前请使用上方的 curl 安装命令，或 `cargo binstall orbit-cli`。
 
 === "Windows (PowerShell)"
 
     ```powershell
-    irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    # 优先使用 Release 安装脚本；当前最新版尚未附带 install.ps1 时回退到 main。
+    $installer = Join-Path $env:TEMP "orbit-install.ps1"
+    try {
+      Invoke-WebRequest -Uri "https://github.com/orbit-harness/orbit/releases/latest/download/install.ps1" -OutFile $installer -TimeoutSec 30
+    } catch {
+      Invoke-WebRequest -Uri "https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1" -OutFile $installer -TimeoutSec 30
+    }
+    & $installer
     ```
 
 === "Cargo / 源码编译"
@@ -132,12 +154,12 @@ orbit trust add --root /path/to/your-repo
 ```bash
 # 全局升级（自动校验 SHA256SUMS 并刷新技能）：
 orbit update
-# 或：curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+# 或：curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
 
 # 安全全局卸载（默认保留 ~/.config/orbit/ 与所有项目的 .orbit/ 任务板）：
 orbit uninstall --dry-run
 orbit uninstall
-# 或：curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
+# 或：curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 ```
 
 如需纯文件拷贝 / Agent 审阅式手动安装，请参阅 GitHub 仓库根目录 [INSTALL.md](https://github.com/orbit-harness/orbit/blob/main/INSTALL.md)。

@@ -1,7 +1,7 @@
 #!/bin/sh
 # One-command Orbit CLI updater (delegates to `orbit update` with SHA256SUMS verification).
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+#   curl -fsSL --retry 3 --connect-timeout 10 https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
 #   sh scripts/update.sh [--version v0.3.5] [--prefix ~/.local/bin] [--dry-run] [--yes] [--force]
 set -eu
 
@@ -9,9 +9,27 @@ REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"
 VERSION="${ORBIT_VERSION:-latest}"
 PREFIX="${ORBIT_PREFIX:-${HOME}/.local/bin}"
 CONFIG_DIR="${ORBIT_CONFIG_DIR:-${HOME}/.config/orbit}"
+CURL_RETRY="${ORBIT_CURL_RETRY:-3}"
+CURL_CONNECT_TIMEOUT="${ORBIT_CURL_CONNECT_TIMEOUT:-10}"
 DRY_RUN=0
 AUTO_YES=0
 FORCE=0
+
+orbit_curl() {
+  curl --retry "$CURL_RETRY" --retry-delay 1 --connect-timeout "$CURL_CONNECT_TIMEOUT" "$@"
+}
+
+fetch_install_sh() {
+  dest="$1"
+  if orbit_curl -fsSL -o "$dest" "https://github.com/${REPO}/releases/latest/download/install.sh"; then
+    return 0
+  fi
+  if orbit_curl -fsSL -o "$dest" "https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh"; then
+    return 0
+  fi
+  orbit_curl -fsSL -H "Accept: application/vnd.github.raw" \
+    -o "$dest" "https://api.github.com/repos/${REPO}/contents/scripts/install.sh?ref=main"
+}
 
 usage() {
   cat <<'EOF'
@@ -86,7 +104,7 @@ resolve_target_version() {
     printf '\n'
     return
   fi
-  eff="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+  eff="$(orbit_curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
   case "$eff" in
     */releases/tag/*)
       tag="${eff##*/releases/tag/}"
@@ -154,4 +172,10 @@ command -v curl >/dev/null 2>&1 || { echo "error: curl is required to update Orb
 set -- --version "$VERSION" --prefix "$PREFIX" --no-setup
 [ "$DRY_RUN" -eq 1 ] && set -- "$@" --dry-run
 [ "$FORCE" -eq 1 ] && set -- "$@" --force
-curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh" | sh -s -- "$@"
+INSTALL_TMP="$(mktemp "${TMPDIR:-/tmp}/orbit-install.XXXXXX")"
+cleanup_install_tmp() {
+  rm -f "$INSTALL_TMP"
+}
+trap cleanup_install_tmp EXIT INT TERM
+fetch_install_sh "$INSTALL_TMP" || { echo "error: could not download install.sh from GitHub Releases, raw.githubusercontent.com, or the GitHub contents API" >&2; exit 2; }
+sh "$INSTALL_TMP" "$@"

@@ -13,9 +13,15 @@ For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embed
 
 ```bash
 # 1. Install the binary (SHA256SUMS-verified) AND launch the bilingual EN/ZH guided wizard:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
-# Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
-# Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
+# Prefer the release installer; fall back to main until the next release publishes install.sh (v0.3.5 does not include it).
+installer="$(mktemp)" && { curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://github.com/orbit-harness/orbit/releases/latest/download/install.sh || curl -fsSL --retry 3 --connect-timeout 10 -o "$installer" https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh; } && sh "$installer"; rm -f "$installer"
+# After the next release ships install.sh, this shorter command is enough:
+# curl -fsSL --retry 3 --connect-timeout 10 https://github.com/orbit-harness/orbit/releases/latest/download/install.sh | sh
+# If both GitHub hosts fail, fetch via the contents API (unauthenticated rate limit applies):
+# curl -fsSL --retry 3 --connect-timeout 10 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/orbit-harness/orbit/contents/scripts/install.sh?ref=main" | sh
+# Windows PowerShell: download scripts/install.ps1 from the latest release asset, falling back to main while v0.3.5 has no installer asset.
+# Optional mirror: ORBIT_DOWNLOAD_BASE=https://mirror.example/orbit  (expects $ORBIT_DOWNLOAD_BASE/<tag>/<asset>)
+# Homebrew: each release publishes orbit.rb, but no public tap exists yet; use the curl installer or cargo binstall orbit-cli
 # Re-run wizard anytime: orbit install --global (non-interactive: --yes --profile full --lang en)
 
 # 2. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
