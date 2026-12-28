@@ -634,19 +634,30 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     // 1. Stopped daemon with active `always-on` task -> opens 1-key Health Check modal.
     let mut state = new_state(root, "ao_task", false, 140, 34);
     assert!(state.check_startup_daemon_health());
-    let modal_screen = buf_text(&render_buf(&state, 140, 34));
+    let modal_buf = render_buf(&state, 140, 34);
+    let modal_screen = buf_text(&modal_buf);
     assert!(
         modal_screen.contains("orbitd Health Check"),
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("Always-on tasks:  1"),
+        modal_screen.contains("Always-on tasks: 1"),
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("[ Start orbitd (background) ]"),
+        modal_screen.contains("Start orbitd (background)"),
         "{modal_screen}"
     );
+    assert!(modal_screen.contains("[ Keep stopped ]"), "{modal_screen}");
+    // Backdrop outside popup must be dimmed for clear foreground/background separation.
+    assert!(
+        modal_buf[(2, 2)]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM),
+        "expected dimmed modal backdrop outside popup"
+    );
+    // Double-line border distinguishes modal frame from pane borders.
+    assert!(modal_screen.contains('╔'), "{modal_screen}");
     // Pressing Enter starts orbitd and closes the modal.
     let actions = state.reduce(key(KeyCode::Enter));
     assert_eq!(actions, vec![AppAction::StartDaemon]);
@@ -713,7 +724,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     assert!(stale_state.check_startup_daemon_health());
     let stale_screen = buf_text(&render_buf(&stale_state, 140, 34));
     assert!(
-        stale_screen.contains(&format!("stale PID {dead_pid}")),
+        stale_screen.contains(&format!("dead PID {dead_pid}")),
         "{stale_screen}"
     );
     assert!(

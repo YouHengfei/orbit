@@ -3285,13 +3285,15 @@ impl AppState {
                 start_selected,
             } => {
                 let inner = inner_rect(popup);
-                let btn_y = inner.y.saturating_add(8);
-                let start_lbl = " [ Start orbitd (background) ] ";
-                let keep_lbl = " [ Keep stopped ] ";
+                let btn_y = inner
+                    .y
+                    .saturating_add(crate::views::modals::DAEMON_HEALTH_BTN_ROW);
                 let start_x = inner.x.saturating_add(2);
-                let start_w = UnicodeWidthStr::width(start_lbl) as u16;
+                let start_w =
+                    UnicodeWidthStr::width(crate::views::modals::DAEMON_HEALTH_START_BTN) as u16;
                 let keep_x = start_x.saturating_add(start_w).saturating_add(3);
-                let keep_w = UnicodeWidthStr::width(keep_lbl) as u16;
+                let keep_w =
+                    UnicodeWidthStr::width(crate::views::modals::DAEMON_HEALTH_KEEP_BTN) as u16;
                 if row == btn_y && col >= start_x && col < start_x.saturating_add(start_w) {
                     return self.trigger_start_daemon();
                 }

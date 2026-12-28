@@ -14,33 +14,70 @@ use crate::symbols::SymbolSet;
 use crate::theme::Theme;
 use crate::views::files::fuzzy_filter_files;
 
+/// Shared button labels & row index for `ModalState::DaemonHealthCheck` so mouse click
+/// hit-testing in `app.rs` stays byte-for-byte aligned with `views::modals::render`.
+pub const DAEMON_HEALTH_BTN_ROW: u16 = 4;
+pub const DAEMON_HEALTH_START_BTN: &str = "  Start orbitd (background)  ";
+pub const DAEMON_HEALTH_KEEP_BTN: &str = "[ Keep stopped ]";
+
+fn dim_modal_backdrop(frame: &mut Frame, area: Rect, theme: &Theme) {
+    let buf = frame.buffer_mut();
+    let area = area.intersection(buf.area);
+    let backdrop_bg = match theme.kind {
+        crate::theme::ThemeKind::Terminal => theme.bg,
+        _ => theme.bar_bg,
+    };
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let cell = &mut buf[(x, y)];
+            cell.set_fg(theme.muted);
+            cell.set_bg(backdrop_bg);
+            cell.modifier.remove(Modifier::BOLD);
+            cell.modifier.remove(Modifier::REVERSED);
+            cell.modifier.remove(Modifier::UNDERLINED);
+            cell.modifier.insert(Modifier::DIM);
+        }
+    }
+}
+
 fn modal_block<'a>(
     title: String,
     border_style: Style,
     theme: &Theme,
     sym: &SymbolSet,
 ) -> Block<'a> {
+    let title_bg = border_style.fg.unwrap_or(theme.accent);
+    let border_set = if sym.border_set.top_left == "+" {
+        sym.border_set
+    } else {
+        ratatui::symbols::border::DOUBLE
+    };
+    let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
     Block::default()
         .title(Span::styled(
             title,
-            border_style.add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.accent_fg)
+                .bg(title_bg)
+                .add_modifier(Modifier::BOLD),
         ))
         .title_top(
             Line::from(Span::styled(
                 format!(" [{}] ", sym.close),
-                Style::default().fg(theme.muted),
+                Style::default().fg(theme.fg).bg(modal_bg),
             ))
             .right_aligned(),
         )
         .borders(Borders::ALL)
-        .border_set(sym.border_set)
-        .border_style(border_style)
-        .style(theme.surface_style())
+        .border_set(border_set)
+        .border_style(border_style.add_modifier(Modifier::BOLD))
+        .style(theme.modal_surface_style())
 }
 
 pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
+    dim_modal_backdrop(frame, area, theme);
 
     match modal {
         ModalState::Handoff {
@@ -456,62 +493,85 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             deferred_wakes,
             start_selected,
         } => {
-            let popup = centered_rect(68, 13, area);
+            let popup = centered_rect(66, 11, area);
             frame.render_widget(Clear, popup);
-            let (headline, status_line) = match stale_pid {
-                Some(pid) => (
-                    format!("{} orbitd is not running (stale PID {pid}).", sym.blocked),
-                    format!("  Status:           stale (dead PID {pid})"),
-                ),
-                None => (
-                    format!("{} orbitd daemon is not running.", sym.blocked),
-                    "  Status:           stopped".to_string(),
-                ),
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
+            let headline = match stale_pid {
+                Some(pid) => format!("{} orbitd is stale (dead PID {pid})", sym.blocked),
+                None => format!("{} orbitd daemon is stopped", sym.blocked),
             };
             let start_style = if *start_selected {
+                Style::default()
+                    .fg(theme.accent_fg)
+                    .bg(theme.success)
+                    .add_modifier(Modifier::BOLD)
+            } else {
                 Style::default()
                     .fg(theme.success)
                     .bg(theme.selected_bg)
                     .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.fg)
             };
             let keep_style = if !*start_selected {
                 Style::default()
-                    .fg(theme.accent)
+                    .fg(theme.selected_fg)
                     .bg(theme.selected_bg)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(theme.muted)
+                Style::default().fg(theme.muted).bg(modal_bg)
             };
+            let sep = if state.ascii { " | " } else { " · " };
             let lines = vec![
                 Line::styled(
-                    headline,
+                    format!("  {headline}"),
                     Style::default()
                         .fg(theme.warning)
+                        .bg(modal_bg)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Line::default(),
-                Line::styled(status_line, Style::default().fg(theme.warning)),
-                Line::raw(format!("  Always-on tasks:  {always_on_tasks}")),
-                Line::raw(format!(
-                    "  Pending wakes:    {queued_wakes} queued · {deferred_wakes} deferred"
-                )),
-                Line::default(),
-                Line::styled(
-                    "  Auto-wake handoffs will not fire until orbitd is running.",
-                    Style::default().fg(theme.muted),
-                ),
+                Line::from(vec![
+                    Span::styled(
+                        "  Always-on tasks: ",
+                        Style::default().fg(theme.muted).bg(modal_bg),
+                    ),
+                    Span::styled(
+                        always_on_tasks.to_string(),
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(modal_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{sep}Pending wakes: "),
+                        Style::default().fg(theme.muted).bg(modal_bg),
+                    ),
+                    Span::styled(
+                        format!("{queued_wakes} queued{sep}{deferred_wakes} deferred"),
+                        Style::default()
+                            .fg(if *queued_wakes + *deferred_wakes > 0 {
+                                theme.warning
+                            } else {
+                                theme.fg
+                            })
+                            .bg(modal_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
                 Line::default(),
                 Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(" [ Start orbitd (background) ] ", start_style),
-                    Span::raw("   "),
-                    Span::styled(" [ Keep stopped ] ", keep_style),
+                    Span::styled("  ", Style::default().bg(modal_bg)),
+                    Span::styled(DAEMON_HEALTH_START_BTN, start_style),
+                    Span::styled("   ", Style::default().bg(modal_bg)),
+                    Span::styled(DAEMON_HEALTH_KEEP_BTN, keep_style),
                 ]),
+                Line::default(),
                 Line::styled(
-                    "  [Enter / s] start · [Esc / n] keep stopped · [Tab] switch",
-                    Style::default().fg(theme.accent),
+                    "  Auto-wake handoffs require orbitd running.",
+                    Style::default().fg(theme.muted).bg(modal_bg),
+                ),
+                Line::styled(
+                    "  Enter / s start · Esc / n keep stopped · Tab switch",
+                    Style::default().fg(theme.accent).bg(modal_bg),
                 ),
             ];
             let p = Paragraph::new(lines).block(modal_block(

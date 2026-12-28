@@ -329,6 +329,17 @@ impl Theme {
         Style::default().fg(self.fg).bg(self.surface_bg)
     }
 
+    /// Elevated interior style for centered modal dialogs, creating clear visual separation
+    /// against the dimmed `bar_bg` modal backdrop across all 4 themes.
+    pub fn modal_surface_style(&self) -> Style {
+        let bg = match self.kind {
+            ThemeKind::Dark | ThemeKind::Gray => self.subtle_bg,
+            ThemeKind::Light => self.panel_bg,
+            ThemeKind::Terminal => self.surface_bg,
+        };
+        Style::default().fg(self.fg).bg(bg)
+    }
+
     pub fn bar_style(&self) -> Style {
         Style::default().fg(self.bar_fg).bg(self.bar_bg)
     }
