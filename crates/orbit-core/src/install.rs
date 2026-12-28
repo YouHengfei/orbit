@@ -17,7 +17,7 @@ use crate::bundle::{
     ORBIT_TEMPLATE_MD, ROUTER_PROJECT_MD, SHARED_TEMPLATE_MD, SUPPORTED_HARNESSES,
     TASKS_INDEX_TEMPLATE_MD, TMUX_POPUP_SNIPPET, WORKFLOW_MD, find_skill, skills_for_profile,
 };
-use crate::root::validate_canonical_root;
+use crate::root::{safe_relative_path, validate_canonical_root};
 use crate::v4::reader::sha256_hex;
 use crate::v5::now_board_timestamp;
 use crate::v5::policy::TrustRegistry;
@@ -478,8 +478,10 @@ pub fn load_global_settings_strict() -> Result<Option<GlobalSettingsV5>, OrbitEr
 }
 
 /// Strictly load repo settings: returns `Ok(None)` only when `.orbit/settings.json` does not exist.
+/// Uses `safe_relative_path` to reject symlink escapes outside the repository root.
 pub fn load_repo_settings_strict(root: &Path) -> Result<Option<RepoSettingsV5>, OrbitError> {
-    let path = root.join(".orbit").join("settings.json");
+    let canonical = validate_canonical_root(root)?;
+    let path = safe_relative_path(&canonical, ".orbit/settings.json", false)?;
     match fs::read(&path) {
         Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(|e| {
             OrbitError::invalid(format!(
@@ -492,9 +494,11 @@ pub fn load_repo_settings_strict(root: &Path) -> Result<Option<RepoSettingsV5>, 
     }
 }
 
-/// Load repo-local Orbit settings from `<root>/.orbit/settings.json`.
+/// Load repo-local Orbit settings from `<root>/.orbit/settings.json` (rejecting symlink escapes).
 pub fn load_repo_settings(root: &Path) -> Option<RepoSettingsV5> {
-    let raw = fs::read(root.join(".orbit").join("settings.json")).ok()?;
+    let canonical = validate_canonical_root(root).ok()?;
+    let path = safe_relative_path(&canonical, ".orbit/settings.json", false).ok()?;
+    let raw = fs::read(path).ok()?;
     serde_json::from_slice(&raw).ok()
 }
 
@@ -530,7 +534,7 @@ pub fn save_acp_harnesses(
 ) -> Result<PathBuf, OrbitError> {
     if let Some(root) = repo_root {
         let canonical = validate_canonical_root(root)?;
-        let path = canonical.join(".orbit").join("settings.json");
+        let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
         let mut settings = load_repo_settings(&canonical).unwrap_or_default();
         settings.acp_harnesses = acp_harnesses;
         write_atomic_json(&path, &settings)?;
@@ -608,7 +612,7 @@ pub fn save_acp_profile(
 ) -> Result<PathBuf, OrbitError> {
     if let Some(root) = repo_root {
         let canonical = validate_canonical_root(root)?;
-        let path = canonical.join(".orbit").join("settings.json");
+        let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
         let mut settings = load_repo_settings(&canonical).unwrap_or_default();
         match profile {
             Some(p) if !p.is_empty() => {
@@ -697,7 +701,7 @@ pub fn save_live_display_config(
 ) -> Result<PathBuf, OrbitError> {
     if let Some(root) = repo_root {
         let canonical = validate_canonical_root(root)?;
-        let path = canonical.join(".orbit").join("settings.json");
+        let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
         let mut settings = load_repo_settings(&canonical).unwrap_or_default();
         if let Some(h) = history_lines {
             settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
@@ -739,7 +743,8 @@ pub fn save_live_display_config(
 /// Resolve effective wake transport settings with precedence:
 /// `env (ORBIT_TRANSPORT / ORBIT_*_BIN / ORBIT_TERMD_SOCKET) > .orbit/settings.json > ~/.config/orbit/settings.json > defaults`.
 ///
-/// Repo-level `backends.*.bin` / `backends.*.socket` are honored only when the root is trusted.
+/// Repo-level `backends.*.bin` / `backends.*.socket` are NEVER honored from `.orbit/settings.json`;
+/// executable and socket paths are global-only (`~/.config/orbit/settings.json` or env vars).
 pub fn resolve_effective_transport_settings(root: Option<&Path>) -> EffectiveTransportSettings {
     let global = load_global_settings().map(|g| g.transport);
     let repo = root.and_then(load_repo_settings).map(|r| r.transport);
@@ -783,12 +788,10 @@ pub fn resolve_effective_transport_settings(root: Option<&Path>) -> EffectiveTra
     };
 
     let mut backends: BTreeMap<String, TransportBackendOverride> = BTreeMap::new();
-    // Security: a repo-local `.orbit/settings.json` is untrusted input until the root is in
-    // `trust.json`. Never let an untrusted checkout redirect backend executables/sockets
-    // (that would be arbitrary command execution on `orbit transport doctor|bind|watch`).
-    let repo_exec_trusted = root
-        .map(|r| crate::v5::policy::is_root_trusted(r, None).unwrap_or(false))
-        .unwrap_or(false);
+    // Security: backend executable/socket paths (`bin`, `socket`) are strictly global-only
+    // (`~/.config/orbit/settings.json` or explicit `ORBIT_*` env vars). A repo-local
+    // `.orbit/settings.json` may configure `default`, `fallback_order`, and `enabled`,
+    // but can NEVER redirect local executables or sockets.
     let merge_map = |dst: &mut BTreeMap<String, TransportBackendOverride>,
                      src: &BTreeMap<String, TransportBackendOverride>,
                      allow_exec_paths: bool| {
@@ -820,7 +823,7 @@ pub fn resolve_effective_transport_settings(root: Option<&Path>) -> EffectiveTra
         merge_map(&mut backends, &g.backends, true);
     }
     if let Some(ref r) = repo {
-        merge_map(&mut backends, &r.backends, repo_exec_trusted);
+        merge_map(&mut backends, &r.backends, false);
     }
 
     for (key, var) in [
@@ -864,7 +867,7 @@ pub fn save_transport_default(
     };
     if let Some(root) = repo_root {
         let canonical = validate_canonical_root(root)?;
-        let path = canonical.join(".orbit").join("settings.json");
+        let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
         let mut settings = load_repo_settings_strict(&canonical)?.unwrap_or_default();
         settings.transport.default = normalized;
         write_atomic_json(&path, &settings)?;
@@ -928,7 +931,7 @@ pub fn save_transport_settings(
 
     if let Some(root) = repo_root {
         let canonical = validate_canonical_root(root)?;
-        let path = canonical.join(".orbit").join("settings.json");
+        let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
         let mut settings = load_repo_settings_strict(&canonical)?.unwrap_or_default();
         settings.transport = transport;
         write_atomic_json(&path, &settings)?;
@@ -1983,6 +1986,14 @@ fn write_atomic_str(path: &Path, content: &str) -> Result<(), OrbitError> {
 }
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), OrbitError> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(OrbitError::invalid(format!(
+            "refusing to overwrite symlink target {}",
+            path.display()
+        )));
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1994,6 +2005,14 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), OrbitError> {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(format!(".{name}.tmp.{}", std::process::id()));
+    if let Ok(meta) = fs::symlink_metadata(&tmp)
+        && meta.file_type().is_symlink()
+    {
+        return Err(OrbitError::invalid(format!(
+            "refusing to write through symlink temp path {}",
+            tmp.display()
+        )));
+    }
     let mut f = OpenOptions::new()
         .write(true)
         .create(true)

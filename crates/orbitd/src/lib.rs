@@ -4,9 +4,9 @@
 //! - `orbit-core` remains 100% pure-Rust sync; all async runtime (`tokio`), PTY
 //!   management (`portable-pty`), subprocess transports, and hook execution live
 //!   strictly inside `crates/orbitd`.
-//! - Zero-daemon `manual` mode remains the default: `orbitd` only dispatches wakes
-//!   and hooks when the project root is explicitly trusted in `~/.config/orbit/trust.json`
-//!   and the task is in `always_on` mode.
+//! - Zero-daemon `manual` mode remains the default: `orbitd` dispatches wakes when
+//!   a task is in `always_on` mode (`trust.json` has been sunset; git-tracked `.orbit/hooks/*`
+//!   and repo-local executable/socket overrides are refused).
 //! - Agents NEVER spawn other agents: `orbitd` only wakes already human-bound role
 //!   seats from `.orbit/sessions.json` and fails closed to Human Gate Decision Cards.
 
@@ -34,7 +34,7 @@ pub use acp_client::{
 };
 pub use effect_log::{
     DaemonPidInfo, EffectJournal, EffectRecord, EffectStatus, V5_DAEMON_DIR, V5_EFFECTS_REL,
-    V5_PID_REL,
+    V5_PID_REL, infer_defer_reason,
 };
 pub use hooks::{
     HookEvent, HookExecution, HookRunReport, NotificationProvider, build_notification_payload,
@@ -49,21 +49,38 @@ pub use remote::{
 };
 pub use transport::{
     AcpTransport, BackendProbe, BoxFuture, ColdResumeTransport, DeliveryReceipt, DeliveryStatus,
-    ExternalCardTransport, HERDR_MIN_PROTOCOL, HerdrPaneInfo, HerdrPaneMeta, HerdrPaneTarget,
-    HerdrPaneTransport, HerdrProcessEntry, HerdrProcessInfo, HerdrScrollInfo, NativeTermdTransport,
-    OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, OrbitPtyTransport,
-    Osc7501BlockedKind, Osc7501Record, Osc7501State, OscPromptState, PiRpcTransport, PtySession,
-    REX_MIN_API_REVISION, ReadinessReport, ReadinessState, RexBlockMeta, RexBlockTarget,
-    RexBlockTransport, RexInputMode, RexProcessEntry, RexProcessInfo, RexProgramStatusOwner,
-    RexProgramStatusRecord, RexProgramStatusResponse, SEAT_MODEL_BOUNDARY_NOTE, SeatCandidate,
-    SeatModel, TmuxPaneMeta, TmuxPaneTransport, TransportConfig, TransportDoctorEntry,
-    TransportDoctorReport, WakeContext, WakeTransport, WatchClientRole, WatchTarget,
-    diagnose_transports, format_herdr_handle, format_rex_handle, has_tui_busy_indicator,
-    has_unsent_draft, parse_herdr_handle, parse_osc_prompt_state, parse_rex_handle,
-    parse_termd_handle, query_herdr_pane_meta_sync, query_rex_block_meta_sync,
+    ExternalCardTransport, HERDR_MIN_PROTOCOL, HarnessInputProfile, HerdrPaneInfo, HerdrPaneMeta,
+    HerdrPaneTarget, HerdrPaneTransport, HerdrProcessEntry, HerdrProcessInfo, HerdrScrollInfo,
+    NativeTermdTransport, OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES,
+    OrbitPtyTransport, Osc7501BlockedKind, Osc7501Record, Osc7501State, OscPromptState,
+    PiRpcTransport, PtySession, REX_MIN_API_REVISION, ReadinessReport, ReadinessState,
+    RexBlockMeta, RexBlockTarget, RexBlockTransport, RexInputMode, RexProcessEntry, RexProcessInfo,
+    RexProgramStatusOwner, RexProgramStatusRecord, RexProgramStatusResponse,
+    SCROLLBACK_POLICY_GUIDANCE, SEAT_MODEL_BOUNDARY_NOTE, SeatCandidate, SeatModel, TmuxPaneMeta,
+    TmuxPaneTransport, TransportConfig, TransportDoctorEntry, TransportDoctorReport, WakeContext,
+    WakeTransport, WatchClientRole, WatchTarget, diagnose_transports, format_herdr_handle,
+    format_rex_handle, harness_input_profile, has_interactive_modal_prompt, has_tui_busy_indicator,
+    has_unsent_draft, has_unsent_draft_for_harness, parse_herdr_handle, parse_osc_prompt_state,
+    parse_rex_handle, parse_termd_handle, query_herdr_pane_meta_sync, query_rex_block_meta_sync,
     query_tmux_pane_meta_sync, resolve_termd_socket, resolve_watch_target, seat_model_for,
     tail_capture_lines,
 };
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeferredWakeSummary {
+    pub ticket_id: String,
+    pub task_id: String,
+    pub target_role: String,
+    pub transport: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_since_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_defers: Option<u32>,
+    pub detail: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatusReport {
@@ -74,6 +91,8 @@ pub struct DaemonStatusReport {
     pub pid_info: Option<DaemonPidInfo>,
     pub effect_counts: BTreeMap<String, usize>,
     pub pending_inbox_by_role: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_wakes: Vec<DeferredWakeSummary>,
     pub total_effects: usize,
 }
 
@@ -107,6 +126,40 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
         pending_inbox_by_role.insert((*role).to_string(), pending);
     }
 
+    let active_task_ids: std::collections::HashSet<String> = ro
+        .list_tasks(false)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| !t.state.is_terminal())
+        .map(|t| t.task_id)
+        .collect();
+    let mut deferred_wakes: Vec<DeferredWakeSummary> = latest
+        .values()
+        .filter(|rec| {
+            rec.status == EffectStatus::Deferred && active_task_ids.contains(&rec.task_id)
+        })
+        .map(|rec| DeferredWakeSummary {
+            ticket_id: rec.ticket_id.clone(),
+            task_id: rec.task_id.clone(),
+            target_role: rec.target_role.clone(),
+            transport: rec.transport.clone(),
+            reason: rec
+                .defer_reason
+                .clone()
+                .unwrap_or_else(|| infer_defer_reason(&rec.detail, None)),
+            deferred_since_ms: rec.deferred_since_ms,
+            next_retry_at_ms: rec.next_retry_at_ms,
+            consecutive_defers: rec.consecutive_defers,
+            detail: rec.detail.clone(),
+        })
+        .collect();
+    deferred_wakes.sort_by(|a, b| {
+        a.task_id
+            .cmp(&b.task_id)
+            .then_with(|| a.target_role.cmp(&b.target_role))
+            .then_with(|| a.ticket_id.cmp(&b.ticket_id))
+    });
+
     Ok(DaemonStatusReport {
         root: canonical.display().to_string(),
         running,
@@ -114,6 +167,7 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
         pid_info,
         effect_counts,
         pending_inbox_by_role,
+        deferred_wakes,
         total_effects: effects.len(),
     })
 }

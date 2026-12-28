@@ -409,7 +409,8 @@ fn scenario_02_trust_gate_and_execution_policy() {
         ],
     ));
 
-    let untrusted_mode = orbit_root(
+    // trust.json is sunset: switching directly to always-on works without `orbit trust add`.
+    let direct_always_on = success_json(&orbit_root(
         &area,
         &[
             "mode",
@@ -420,24 +421,14 @@ fn scenario_02_trust_gate_and_execution_policy() {
             "--execution",
             "always-on",
         ],
-    );
-    assert_exit(&untrusted_mode, 2);
-    let untrusted_err = stderr_json(&untrusted_mode);
-    assert_eq!(untrusted_err["exit_code"], 2);
-    assert_eq!(untrusted_err["code"], "untrusted_project");
+    ));
+    assert_eq!(direct_always_on["execution_mode"], "always_on");
     assert!(
-        untrusted_err["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("not trusted")
+        !area.trust_file.exists(),
+        "mode must not require or create trust.json"
     );
-    assert_eq!(
-        read_json(&state_path(root, "policy_task"))["execution_mode"],
-        "manual"
-    );
-    assert!(!area.trust_file.exists());
 
-    // Manual reads and handoffs work without trust.
+    // Manual reads and handoffs continue working cleanly.
     let status = success_json(&orbit_root(&area, &["status", "--all", "--format", "json"]));
     assert_eq!(status["tasks"].as_array().unwrap().len(), 2);
     let manual_handoff = success_json(&orbit_root(
@@ -454,6 +445,7 @@ fn scenario_02_trust_gate_and_execution_policy() {
             "running",
             "--next",
             "executor/e1 — work",
+            "--no-wake",
         ],
     ));
     assert_eq!(manual_handoff["kind"], "handoff");
@@ -472,26 +464,19 @@ fn scenario_02_trust_gate_and_execution_policy() {
     ));
     assert_eq!(manual_mode["execution_mode"], "manual");
 
+    // Deprecated `orbit trust` commands remain safe no-ops returning sunset metadata.
     let check_before = success_json(&orbit_root(&area, &["trust", "check"]));
-    assert_eq!(check_before["trusted"], false);
+    assert_eq!(check_before["trusted"], true);
+    assert_eq!(check_before["sunset"], true);
     assert_eq!(
         check_before["root"].as_str(),
         Some(root.to_string_lossy().as_ref())
     );
 
     let added = trust_add(&area);
-    assert_eq!(added["total_trusted"], 1);
-    assert!(area.trust_file.is_file());
-    let check_after = success_json(&orbit_root(&area, &["trust", "check"]));
-    assert_eq!(check_after["trusted"], true);
+    assert_eq!(added["sunset"], true);
     let listed = success_json(&orbit_root(&area, &["trust", "list", "--format", "json"]));
-    let roots = listed["trusted_roots"].as_array().expect("trusted roots");
-    assert_eq!(roots.len(), 1);
-    assert_eq!(
-        roots[0]["root"].as_str(),
-        Some(root.to_string_lossy().as_ref())
-    );
-    assert_eq!(roots[0]["note"], "slice3a test root");
+    assert_eq!(listed["sunset"], true);
 
     let mode = success_json(&orbit_root(
         &area,
@@ -525,10 +510,10 @@ fn scenario_02_trust_gate_and_execution_policy() {
     assert_eq!(state["hop_count"], 0);
 
     let removed = success_json(&orbit_root(&area, &["trust", "remove"]));
-    assert_eq!(removed["trusted"], false);
-    assert_eq!(removed["total_trusted"], 0);
+    assert_eq!(removed["sunset"], true);
     let check_removed = success_json(&orbit_root(&area, &["trust", "check"]));
-    assert_eq!(check_removed["trusted"], false);
+    assert_eq!(check_removed["trusted"], true);
+    assert_eq!(check_removed["sunset"], true);
 }
 
 #[test]

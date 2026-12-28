@@ -8,15 +8,16 @@ use std::time::Duration;
 
 use orbit_core::OrbitError;
 use orbit_core::root::validate_canonical_root;
-use orbit_core::storage::{JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
+use orbit_core::storage::{EventQuery, JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
 use orbit_core::v5::now_board_timestamp;
-use orbit_core::v5::policy::require_trusted_for_automation;
-use orbit_core::v5::schema::{DecisionCardKind, ExecutionMode, InboxMessage, LivenessState};
+use orbit_core::v5::schema::{
+    DecisionCardKind, EventKind, ExecutionMode, InboxMessage, LivenessState,
+};
 use orbit_core::v5::sessions::{SessionRecord, TransportKind, list_sessions};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::effect_log::{EffectJournal, EffectRecord, EffectStatus};
+use crate::effect_log::{EffectJournal, EffectRecord, EffectStatus, infer_defer_reason};
 use crate::hooks::{HookEvent, run_transition_hooks};
 use crate::remote::{RemoteWakePayload, execute_remote_wake};
 use crate::transport::{
@@ -142,6 +143,10 @@ pub fn recover_stranded_effects(
                 .to_string(),
             card_id,
             ts,
+            defer_reason: None,
+            deferred_since_ms: None,
+            next_retry_at_ms: None,
+            consecutive_defers: None,
         };
         EffectJournal::append(&canonical, &retired_rec, timeout_secs)?;
         retired.push(retired_rec);
@@ -160,15 +165,82 @@ pub struct DaemonRuntime {
     recovered_startup: bool,
 }
 
-fn compute_defer_backoff(consecutive_defers: u32) -> Duration {
+/// Compute retry backoff after a `Deferred` readiness check:
+/// - 1st defer: snappy `400ms` default (`ORBIT_DEFER_FIRST_RETRY_MS`, clamped `50..=2000ms`)
+///   so short tasks feel responsive immediately.
+/// - 2nd+ defer: exponential backoff `1s -> 2s -> 4s -> 5s` (`ORBIT_DEFER_BACKOFF_BASE_MS`).
+pub(crate) fn compute_defer_backoff(consecutive_defers: u32) -> Duration {
     let base_ms = std::env::var("ORBIT_DEFER_BACKOFF_BASE_MS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(1000)
         .clamp(25, 5000);
-    let shift = consecutive_defers.saturating_sub(1).min(2);
+    if consecutive_defers <= 1 {
+        let first_ms = std::env::var("ORBIT_DEFER_FIRST_RETRY_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or_else(|| base_ms.min(400))
+            .clamp(25, 2000);
+        return Duration::from_millis(first_ms);
+    }
+    let shift = consecutive_defers.saturating_sub(2).min(3);
     let ms = base_ms.saturating_mul(1u64 << shift).min(5000);
     Duration::from_millis(ms)
+}
+
+fn infer_role_token(text: &str) -> Option<String> {
+    let first = text.split_whitespace().next()?.to_ascii_lowercase();
+    let prefix = first
+        .split(['/', ':', '—', '–', '-', '@'])
+        .next()
+        .unwrap_or(&first);
+    match prefix {
+        "planner" | "executor" | "reviewer" | "solo" => Some(prefix.to_string()),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_superseded(
+    cfg: &LaneConfig,
+    root: &Path,
+    ticket: &InboxMessage,
+    role: &str,
+    session_id: Option<&str>,
+    transport: &str,
+    detail: String,
+    local_effects: &mut Vec<EffectRecord>,
+) -> LaneOutcome {
+    let attempt = EffectJournal::attempt_count_for_ticket(local_effects, &ticket.id);
+    let ts = now_board_timestamp();
+    let rec = EffectRecord {
+        effect_id: EffectRecord::make_id(&ticket.id, EffectStatus::Superseded, attempt, &ts),
+        ticket_id: ticket.id.clone(),
+        task_id: ticket.task_id.clone(),
+        target_role: role.to_string(),
+        session_id: session_id.map(str::to_string),
+        transport: transport.to_string(),
+        status: EffectStatus::Superseded,
+        attempt,
+        detail: detail.clone(),
+        card_id: None,
+        ts,
+        defer_reason: None,
+        deferred_since_ms: None,
+        next_retry_at_ms: None,
+        consecutive_defers: None,
+    };
+    let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
+    local_effects.push(rec);
+    LaneOutcome {
+        role: role.to_string(),
+        ticket_id: ticket.id.clone(),
+        task_id: ticket.task_id.clone(),
+        transport: transport.to_string(),
+        status: EffectStatus::Superseded,
+        detail,
+        card_id: None,
+    }
 }
 
 impl DaemonRuntime {
@@ -237,15 +309,6 @@ impl DaemonRuntime {
             }
         }
 
-        if require_trusted_for_automation(&canonical, cfg.trust_file.as_deref()).is_err() {
-            return Ok(TickReport {
-                root: canonical.display().to_string(),
-                skipped_untrusted: true,
-                recovered_stranded,
-                lane_outcomes,
-            });
-        }
-
         let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
         let all_effects = EffectJournal::read_all(&canonical)?;
         let latest_effects = EffectJournal::latest_by_ticket(&all_effects);
@@ -256,17 +319,12 @@ impl DaemonRuntime {
 
         for role in ROLE_LANES {
             let msgs = ro.read_inbox(role).unwrap_or_default();
+            // Group ALL non-terminal wake tickets per `(task_id, role)` BEFORE checking
+            // `deferred_backoff` so a newer/forced wake cleanly supersedes any sleeping deferred
+            // ticket instead of letting the old ticket wake up as a ghost duplicate later.
             let mut by_task: BTreeMap<String, Vec<InboxMessage>> = BTreeMap::new();
             for m in msgs.into_iter().filter(|m| {
-                m.kind == "wake"
-                    && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
-                    && latest_effects
-                        .get(&m.id)
-                        .is_none_or(|rec| rec.status != EffectStatus::InFlight)
-                    && self
-                        .deferred_backoff
-                        .get(&m.id)
-                        .is_none_or(|(until, _)| now >= *until)
+                m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
             }) {
                 by_task.entry(m.task_id.clone()).or_default().push(m);
             }
@@ -274,6 +332,34 @@ impl DaemonRuntime {
                 let lane_key = (task_id, role.to_string());
                 if self.active_lanes.contains_key(&lane_key) {
                     continue;
+                }
+                if task_tickets.iter().any(|t| {
+                    latest_effects
+                        .get(&t.id)
+                        .is_some_and(|rec| rec.status == EffectStatus::InFlight)
+                }) {
+                    continue;
+                }
+                let effective_force = task_tickets.iter().any(|t| t.force);
+                let Some(latest_ticket) = task_tickets.last() else {
+                    continue;
+                };
+                if !effective_force
+                    && self
+                        .deferred_backoff
+                        .get(&latest_ticket.id)
+                        .is_some_and(|(until, _)| now < *until)
+                {
+                    continue;
+                }
+                let prior_defers = self
+                    .deferred_backoff
+                    .get(&latest_ticket.id)
+                    .map(|(_, c)| *c)
+                    .unwrap_or(0);
+                // Prune any older tickets that are about to be superseded by `latest_ticket`.
+                for older in &task_tickets[..task_tickets.len().saturating_sub(1)] {
+                    self.deferred_backoff.remove(&older.id);
                 }
                 let role_name = role.to_string();
                 let lane_cfg = cfg.clone();
@@ -288,6 +374,7 @@ impl DaemonRuntime {
                         task_tickets,
                         lane_sessions,
                         lane_effects,
+                        prior_defers,
                     )
                     .await
                 });
@@ -332,21 +419,11 @@ impl DaemonRuntime {
 
 /// Execute one deterministic `orbitd` cycle:
 /// 1. Recover any stranded `in_flight` effects (`in_flight` -> `unverifiable` + Decision Card).
-/// 2. Enforce explicit `trust.json` gate before dispatching wakes or running hooks.
-/// 3. Spawn isolated concurrent per-`(task_id, role)` `EffectWorker` lanes
+/// 2. Spawn isolated concurrent per-`(task_id, role)` `EffectWorker` lanes
 ///    so a stalled transport in one task or role NEVER blocks other tasks, roles, or `orbit-core`.
 pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
     let canonical = validate_canonical_root(&cfg.root)?;
     let recovered_stranded = recover_stranded_effects(&canonical, cfg.timeout_secs)?;
-
-    if require_trusted_for_automation(&canonical, cfg.trust_file.as_deref()).is_err() {
-        return Ok(TickReport {
-            root: canonical.display().to_string(),
-            skipped_untrusted: true,
-            recovered_stranded,
-            lane_outcomes: Vec::new(),
-        });
-    }
 
     let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
     let all_effects = EffectJournal::read_all(&canonical)?;
@@ -363,6 +440,13 @@ pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
             by_task.entry(m.task_id.clone()).or_default().push(m);
         }
         for (_task_id, task_tickets) in by_task {
+            if task_tickets.iter().any(|t| {
+                latest_effects
+                    .get(&t.id)
+                    .is_some_and(|rec| rec.status == EffectStatus::InFlight)
+            }) {
+                continue;
+            }
             let role_name = role.to_string();
             let lane_cfg = cfg.clone();
             let lane_root = canonical.clone();
@@ -376,6 +460,7 @@ pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
                     task_tickets,
                     lane_sessions,
                     lane_effects,
+                    0,
                 )
                 .await
             }));
@@ -404,13 +489,47 @@ async fn process_role_lane(
     tickets: Vec<InboxMessage>,
     sessions: Vec<SessionRecord>,
     initial_effects: Vec<EffectRecord>,
+    prior_consecutive_defers: u32,
 ) -> Vec<LaneOutcome> {
     let mut outcomes = Vec::new();
     let mut local_effects = initial_effects;
+    let effective_force = tickets.iter().any(|t| t.force);
 
-    for ticket in tickets {
-        let outcome =
-            process_single_ticket(&cfg, &root, &role, &ticket, &sessions, &mut local_effects).await;
+    // Coalesce multiple pending wake tickets for the same `(task_id, role)`: retire all older
+    // tickets as `Superseded` and deliver only the latest ticket (preserving `force` if any
+    // ticket in the coalesced batch requested `--force`).
+    if tickets.len() > 1 {
+        let latest_id = tickets.last().map(|t| t.id.clone()).unwrap_or_default();
+        for older in &tickets[..tickets.len() - 1] {
+            let outcome = record_superseded(
+                &cfg,
+                &root,
+                older,
+                &role,
+                None,
+                "coalesced",
+                format!("superseded by newer wake ticket '{latest_id}'"),
+                &mut local_effects,
+            );
+            outcomes.push(outcome);
+        }
+    }
+
+    if let Some(latest_ticket) = tickets.last() {
+        let mut ticket = latest_ticket.clone();
+        if effective_force {
+            ticket.force = true;
+        }
+        let outcome = process_single_ticket(
+            &cfg,
+            &root,
+            &role,
+            &ticket,
+            &sessions,
+            &mut local_effects,
+            prior_consecutive_defers,
+        )
+        .await;
         outcomes.push(outcome);
     }
     outcomes
@@ -423,6 +542,7 @@ async fn process_single_ticket(
     ticket: &InboxMessage,
     sessions: &[SessionRecord],
     local_effects: &mut Vec<EffectRecord>,
+    prior_consecutive_defers: u32,
 ) -> LaneOutcome {
     let ro = match JsonlDirStorage::open(root, OpenMode::ReadOnly) {
         Ok(s) => s,
@@ -470,6 +590,62 @@ async fn process_single_ticket(
             local_effects,
         )
         .await;
+    }
+
+    // Pre-injection stale/superseded guard:
+    // 1. If the task is already closed (`done` / `cancelled`), retire without injecting.
+    if task.state.is_terminal() {
+        return record_superseded(
+            cfg,
+            root,
+            ticket,
+            role,
+            None,
+            "policy",
+            format!(
+                "superseded: task '{}' is already in terminal state '{}'",
+                task.task_id,
+                task.state.as_str()
+            ),
+            local_effects,
+        );
+    }
+
+    // 2. If `!ticket.force` and the board moved past `ticket.board_revision`, check using the
+    //    exact `origin_event_id` (or `wake_<ev_id>`) whether `role` already recorded a newer
+    //    handoff after `ticket`'s originating event AND ownership (`task.next`) moved away from
+    //    `role`. Never guess by minute-precision timestamps.
+    if !ticket.force
+        && !ticket.board_revision.is_empty()
+        && task.board_revision != ticket.board_revision
+        && infer_role_token(&task.next).as_deref() != Some(role)
+        && let Some(origin_ev_id) = ticket
+            .origin_event_id
+            .as_deref()
+            .or_else(|| ticket.id.strip_prefix("wake_"))
+        && let Ok(events) = ro.get_events(&ticket.task_id, &EventQuery::default())
+        && let Some(idx) = events.iter().position(|e| e.id == origin_ev_id)
+    {
+        let role_acted_after = events[idx + 1..].iter().any(|e| {
+            e.kind == EventKind::Handoff && infer_role_token(&e.actor).as_deref() == Some(role)
+        });
+        if role_acted_after {
+            let short_old = &ticket.board_revision[..ticket.board_revision.len().min(8)];
+            let short_cur = &task.board_revision[..task.board_revision.len().min(8)];
+            return record_superseded(
+                cfg,
+                root,
+                ticket,
+                role,
+                None,
+                "policy",
+                format!(
+                    "superseded: role '{role}' already advanced task '{}' from rev {short_old} to {short_cur}",
+                    task.task_id
+                ),
+                local_effects,
+            );
+        }
     }
 
     let Some(seat) = sessions
@@ -534,6 +710,10 @@ async fn process_single_ticket(
                 ),
                 card_id: None,
                 ts: now_board_timestamp(),
+                defer_reason: None,
+                deferred_since_ms: None,
+                next_retry_at_ms: None,
+                consecutive_defers: None,
             };
             let _ = EffectJournal::append(root, &in_flight, cfg.timeout_secs);
             local_effects.push(in_flight);
@@ -574,6 +754,10 @@ async fn process_single_ticket(
                         detail: resp.detail.clone(),
                         card_id: None,
                         ts,
+                        defer_reason: None,
+                        deferred_since_ms: None,
+                        next_retry_at_ms: None,
+                        consecutive_defers: None,
                     };
                     let _ = EffectJournal::append(root, &delivered, cfg.timeout_secs);
                     local_effects.push(delivered);
@@ -664,12 +848,12 @@ async fn process_single_ticket(
     let attempt = EffectJournal::attempt_count_for_ticket(local_effects, &ticket.id) + 1;
     let prior_cold_resumes =
         EffectJournal::cold_resume_attempts(local_effects, &ticket.task_id, role);
-    let prev_deferred_detail = local_effects
+    let prev_deferred = local_effects
         .iter()
         .rev()
         .find(|e| e.ticket_id == ticket.id)
         .filter(|e| e.status == EffectStatus::Deferred)
-        .map(|e| e.detail.clone());
+        .cloned();
 
     let wake_ctx = WakeContext {
         root: root.to_path_buf(),
@@ -692,38 +876,79 @@ async fn process_single_ticket(
     match readiness.state {
         ReadinessState::Ready => {}
         ReadinessState::Deferred => {
-            if prev_deferred_detail.as_deref() != Some(readiness.detail.as_str()) {
-                let ts = now_board_timestamp();
-                let rec = EffectRecord {
-                    effect_id: EffectRecord::make_id(
-                        &ticket.id,
-                        EffectStatus::Deferred,
+            let is_tmux_copy_mode = readiness
+                .payload
+                .as_ref()
+                .and_then(|p| p.get("tmux_copy_mode"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            // `--force` skips soft deferral gates (`draft`, `busy`, `modal`, `scroll`, `streaming`),
+            // while still protecting `tmux` copy-mode (where `send-keys` cannot reach the agent)
+            // and all `FailedClosed` invariants (seat liveness, bare-shell, password prompt).
+            if !(ticket.force && !is_tmux_copy_mode) {
+                let now_ms = EffectRecord::now_epoch_ms();
+                let reason = infer_defer_reason(&readiness.detail, readiness.payload.as_ref());
+                let prev_count = prior_consecutive_defers.max(
+                    prev_deferred
+                        .as_ref()
+                        .and_then(|e| e.consecutive_defers)
+                        .unwrap_or(0),
+                );
+                let next_count = prev_count.saturating_add(1);
+                let deferred_since_ms = prev_deferred
+                    .as_ref()
+                    .and_then(|e| e.deferred_since_ms)
+                    .unwrap_or(now_ms);
+                let retry_delay_ms = compute_defer_backoff(next_count).as_millis() as u64;
+                let next_retry_at_ms = now_ms.saturating_add(retry_delay_ms);
+
+                let reason_changed = prev_deferred
+                    .as_ref()
+                    .and_then(|e| e.defer_reason.as_deref())
+                    != Some(reason.as_str());
+                let detail_changed = prev_deferred.as_ref().map(|e| e.detail.as_str())
+                    != Some(readiness.detail.as_str());
+                let prev_retry_stale = prev_deferred
+                    .as_ref()
+                    .and_then(|e| e.next_retry_at_ms)
+                    .is_none_or(|prev_at| now_ms >= prev_at.saturating_add(15_000));
+                if prev_deferred.is_none() || reason_changed || detail_changed || prev_retry_stale {
+                    let ts = now_board_timestamp();
+                    let rec = EffectRecord {
+                        effect_id: EffectRecord::make_id(
+                            &ticket.id,
+                            EffectStatus::Deferred,
+                            next_count,
+                            &ts,
+                        ),
+                        ticket_id: ticket.id.clone(),
+                        task_id: ticket.task_id.clone(),
+                        target_role: role.to_string(),
+                        session_id: Some(seat.session_id.clone()),
+                        transport: seat.transport.as_str().to_string(),
+                        status: EffectStatus::Deferred,
                         attempt,
-                        &ts,
-                    ),
+                        detail: readiness.detail.clone(),
+                        card_id: None,
+                        ts,
+                        defer_reason: Some(reason),
+                        deferred_since_ms: Some(deferred_since_ms),
+                        next_retry_at_ms: Some(next_retry_at_ms),
+                        consecutive_defers: Some(next_count),
+                    };
+                    let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
+                    local_effects.push(rec);
+                }
+                return LaneOutcome {
+                    role: role.to_string(),
                     ticket_id: ticket.id.clone(),
                     task_id: ticket.task_id.clone(),
-                    target_role: role.to_string(),
-                    session_id: Some(seat.session_id.clone()),
                     transport: seat.transport.as_str().to_string(),
                     status: EffectStatus::Deferred,
-                    attempt,
-                    detail: readiness.detail.clone(),
+                    detail: readiness.detail,
                     card_id: None,
-                    ts,
                 };
-                let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
-                local_effects.push(rec);
             }
-            return LaneOutcome {
-                role: role.to_string(),
-                ticket_id: ticket.id.clone(),
-                task_id: ticket.task_id.clone(),
-                transport: seat.transport.as_str().to_string(),
-                status: EffectStatus::Deferred,
-                detail: readiness.detail,
-                card_id: None,
-            };
         }
         ReadinessState::FailedClosed { reason } => {
             return record_fail_closed(
@@ -756,12 +981,42 @@ async fn process_single_ticket(
         transport: seat.transport.as_str().to_string(),
         status: EffectStatus::InFlight,
         attempt,
-        detail: format!("dispatching via {}", seat.transport.as_str()),
+        detail: if ticket.force {
+            format!("dispatching via {} (--force)", seat.transport.as_str())
+        } else {
+            format!("dispatching via {}", seat.transport.as_str())
+        },
         card_id: None,
         ts: now_board_timestamp(),
+        defer_reason: None,
+        deferred_since_ms: None,
+        next_retry_at_ms: None,
+        consecutive_defers: None,
     };
-    let _ = EffectJournal::append(root, &in_flight, cfg.timeout_secs);
-    local_effects.push(in_flight);
+    // Atomically claim `InFlight` under lock after async `check_readiness`: if a concurrent
+    // `handoff` retired this ticket as `Superseded` (or another worker claimed it) while
+    // `check_readiness` ran, abort cleanly with ZERO bytes injected!
+    match EffectJournal::try_transition_to_in_flight(root, &in_flight, cfg.timeout_secs) {
+        Ok(Some(existing)) => {
+            local_effects.push(existing.clone());
+            return LaneOutcome {
+                role: role.to_string(),
+                ticket_id: ticket.id.clone(),
+                task_id: ticket.task_id.clone(),
+                transport: existing.transport,
+                status: existing.status,
+                detail: existing.detail,
+                card_id: existing.card_id,
+            };
+        }
+        Ok(None) => {
+            local_effects.push(in_flight);
+        }
+        Err(_) => {
+            let _ = EffectJournal::append(root, &in_flight, cfg.timeout_secs);
+            local_effects.push(in_flight);
+        }
+    }
 
     let receipt = transport.deliver_verified(&wake_ctx, readiness).await;
 
@@ -780,6 +1035,10 @@ async fn process_single_ticket(
                 detail: receipt.detail.clone(),
                 card_id: None,
                 ts,
+                defer_reason: None,
+                deferred_since_ms: None,
+                next_retry_at_ms: None,
+                consecutive_defers: None,
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
@@ -810,9 +1069,28 @@ async fn process_single_ticket(
             }
         }
         DeliveryStatus::DraftWaitDeferred => {
+            let now_ms = EffectRecord::now_epoch_ms();
+            let reason = infer_defer_reason(&receipt.detail, receipt.response_payload.as_ref());
+            let prev_count = prior_consecutive_defers.max(
+                prev_deferred
+                    .as_ref()
+                    .and_then(|e| e.consecutive_defers)
+                    .unwrap_or(0),
+            );
+            let next_count = prev_count.saturating_add(1);
+            let deferred_since_ms = prev_deferred
+                .as_ref()
+                .and_then(|e| e.deferred_since_ms)
+                .unwrap_or(now_ms);
+            let retry_delay_ms = compute_defer_backoff(next_count).as_millis() as u64;
             let ts = now_board_timestamp();
             let rec = EffectRecord {
-                effect_id: EffectRecord::make_id(&ticket.id, EffectStatus::Deferred, attempt, &ts),
+                effect_id: EffectRecord::make_id(
+                    &ticket.id,
+                    EffectStatus::Deferred,
+                    next_count,
+                    &ts,
+                ),
                 ticket_id: ticket.id.clone(),
                 task_id: ticket.task_id.clone(),
                 target_role: role.to_string(),
@@ -823,6 +1101,10 @@ async fn process_single_ticket(
                 detail: receipt.detail.clone(),
                 card_id: None,
                 ts,
+                defer_reason: Some(reason),
+                deferred_since_ms: Some(deferred_since_ms),
+                next_retry_at_ms: Some(now_ms.saturating_add(retry_delay_ms)),
+                consecutive_defers: Some(next_count),
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
@@ -910,6 +1192,10 @@ async fn record_fail_closed(
         detail: detail.clone(),
         card_id: card_id.clone(),
         ts,
+        defer_reason: None,
+        deferred_since_ms: None,
+        next_retry_at_ms: None,
+        consecutive_defers: None,
     };
     let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
     local_effects.push(rec);

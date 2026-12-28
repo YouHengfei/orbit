@@ -252,7 +252,9 @@ fn enqueue_wake(root: &Path, role: &str, task_id: &str, ticket_id: &str, summary
             kind: "wake".to_string(),
             summary: summary.to_string(),
             board_revision: state.board_revision,
+            origin_event_id: None,
             op_id: None,
+            force: false,
         },
     )
     .expect("append wake ticket");
@@ -1284,6 +1286,10 @@ async fn scenario_05_crash_recovery_stranded_effect_and_restart_limit_cutoff() {
         detail: "simulated daemon SIGKILL while delivery in flight".to_string(),
         card_id: None,
         ts: now_board_timestamp(),
+        defer_reason: None,
+        deferred_since_ms: None,
+        next_retry_at_ms: None,
+        consecutive_defers: None,
     };
     EffectJournal::append(root, &in_flight, 5.0).expect("append stranded in_flight record");
 
@@ -1353,6 +1359,7 @@ async fn scenario_05_crash_recovery_stranded_effect_and_restart_limit_cutoff() {
         Some(format!("cmd:/bin/sh {}", resume_fail.display())),
         None,
     );
+    let mut outcomes = Vec::new();
     for idx in 1..=3 {
         enqueue_wake(
             root,
@@ -1361,16 +1368,26 @@ async fn scenario_05_crash_recovery_stranded_effect_and_restart_limit_cutoff() {
             &format!("wake_cold_{idx}"),
             &format!("cold resume attempt {idx}"),
         );
+        let rep = run_tick(&cfg).await.expect("restart limit tick");
+        outcomes.extend(rep.lane_outcomes);
     }
-    let restart_report = run_tick(&cfg).await.expect("restart limit tick");
     assert_eq!(
-        restart_report.lane_outcomes.len(),
+        outcomes.len(),
         3,
-        "all three tickets processed sequentially in executor lane"
+        "all three sequential cold-resume tickets processed in executor lane"
     );
-    let out1 = outcome_for(&restart_report, "executor", "wake_cold_1");
-    let out2 = outcome_for(&restart_report, "executor", "wake_cold_2");
-    let out3 = outcome_for(&restart_report, "executor", "wake_cold_3");
+    let out1 = outcomes
+        .iter()
+        .find(|o| o.role == "executor" && o.ticket_id == "wake_cold_1")
+        .expect("wake_cold_1");
+    let out2 = outcomes
+        .iter()
+        .find(|o| o.role == "executor" && o.ticket_id == "wake_cold_2")
+        .expect("wake_cold_2");
+    let out3 = outcomes
+        .iter()
+        .find(|o| o.role == "executor" && o.ticket_id == "wake_cold_3")
+        .expect("wake_cold_3");
     assert_eq!(out1.status, EffectStatus::Failed);
     assert_eq!(out2.status, EffectStatus::Failed);
     assert_eq!(out3.status, EffectStatus::Failed);
@@ -1413,10 +1430,9 @@ printf 'hook-ok'
         fs::write(hook_dir.join(name), hook_body).expect("write hook script");
     }
 
-    trust_root_file(&area);
     create_task(root, "hook_task");
     configure_always_on(&area, "hook_task", 10, 2);
-    // Start from an untrusted registry to prove tick/hooks fail closed.
+    // trust.json is sunset: untrusting or omitting trust.json still executes always-on ticks and hooks.
     untrust_root(root, Some(&area.trust_file)).expect("untrust fixture root");
     let capture = area.base.join("hook_pi_capture.jsonl");
     let pi_mock = area.write_script("pi_ok.sh", pi_rpc_mock_script());
@@ -1433,36 +1449,21 @@ printf 'hook-ok'
         )),
         None,
     );
-    enqueue_wake(root, "executor", "hook_task", "wake_hook_1", "trusted wake");
+    enqueue_wake(
+        root,
+        "executor",
+        "hook_task",
+        "wake_hook_1",
+        "always-on wake",
+    );
     let hook_capture = root.join(".orbit/hook-capture.log");
 
     let cfg = LaneConfig::new(root)
         .with_trust_file(&area.trust_file)
         .with_timeout_secs(4.0);
 
-    // Untrusted: tick skips lanes + hooks; direct hook call skips cleanly.
-    let untrusted_report = run_tick(&cfg).await.expect("untrusted tick");
-    assert!(untrusted_report.skipped_untrusted);
-    assert!(untrusted_report.lane_outcomes.is_empty());
-    assert!(!capture.exists());
-    assert!(!hook_capture.exists());
-    let untrusted_hook = run_transition_hooks(
-        root,
-        HookEvent::OnWake,
-        "hook_task",
-        &json!({"ticket_id": "wake_hook_1"}),
-        Some(&area.trust_file),
-        5.0,
-    )
-    .await
-    .expect("untrusted hook call");
-    assert!(untrusted_hook.skipped_untrusted);
-    assert!(untrusted_hook.executed.is_empty());
-    assert!(!hook_capture.exists());
-
-    // Trust the project: tick delivers wake + runs on-wake hook.
-    trust_root_file(&area);
-    let trusted_report = run_tick(&cfg).await.expect("trusted tick");
+    // Tick delivers wake + runs on-wake hook directly without requiring trust.json.
+    let trusted_report = run_tick(&cfg).await.expect("always-on tick");
     assert!(!trusted_report.skipped_untrusted);
     let wake_out = outcome_for(&trusted_report, "executor", "wake_hook_1");
     assert_eq!(wake_out.status, EffectStatus::Delivered);

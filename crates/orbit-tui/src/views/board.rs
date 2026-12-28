@@ -181,11 +181,6 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
 fn format_runtime_mode_plain(state: &AppState, v5: &TaskStateV5) -> String {
     let sym = SymbolSet::for_ascii(state.ascii);
     let sep = if state.ascii { " | " } else { " · " };
-    let trust_lbl = if state.repo_trusted {
-        "trusted"
-    } else {
-        "untrusted"
-    };
     match v5.execution_mode {
         ExecutionMode::AlwaysOn => {
             let (d_icon, d_lbl) = if state.live_runtime.daemon_running {
@@ -199,11 +194,11 @@ fn format_runtime_mode_plain(state: &AppState, v5: &TaskStateV5) -> String {
                 ""
             };
             format!(
-                "{d_icon} {d_lbl}{sep}always-on · wakes {}/{}{limit_suffix}{sep}{trust_lbl}",
+                "{d_icon} {d_lbl}{sep}always-on · wakes {}/{}{limit_suffix}",
                 v5.hop_count, v5.max_hops
             )
         }
-        ExecutionMode::Manual => format!("manual{sep}{trust_lbl}"),
+        ExecutionMode::Manual => "manual".to_string(),
     }
 }
 
@@ -327,16 +322,6 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             ));
         }
     }
-    let (trust_lbl, trust_col) = if state.repo_trusted {
-        ("trusted", theme.success)
-    } else {
-        ("untrusted", theme.warning)
-    };
-    header_spans.push(Span::styled(sep, Style::default().fg(theme.muted).bg(bg)));
-    header_spans.push(Span::styled(
-        trust_lbl,
-        Style::default().fg(trust_col).bg(bg),
-    ));
 
     let right_hint = "M mode · W wake · U unbind ";
     let left_w: usize = header_spans
@@ -423,8 +408,8 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             sym.state_icon(status_lbl)
         };
         let color = theme.state_color(status_lbl);
-
-        lines.push(Line::from(vec![
+        let now_ms = orbit_core::v5::acp_events::now_epoch_ms();
+        let mut row_spans = vec![
             Span::styled(
                 format!("  {role:<10} "),
                 Style::default().fg(theme.muted).bg(bg),
@@ -441,9 +426,64 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
                 Style::default().fg(theme.fg).bg(bg),
             ),
             Span::styled(transport_lbl, Style::default().fg(theme.muted).bg(bg)),
+        ];
+        if let Some(dw) = state.live_runtime.deferred_wakes.get(role) {
+            let badge = if area.width < 95 {
+                format!(
+                    "  [{}]",
+                    dw.short_inline_label(now_ms, state.live_runtime.daemon_running)
+                )
+            } else {
+                format!(
+                    "  [{}]",
+                    dw.compact_label(now_ms, state.live_runtime.daemon_running, state.ascii)
+                )
+            };
+            row_spans.push(Span::styled(
+                badge,
+                Style::default()
+                    .fg(theme.warning)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+
+        lines.push(Line::from(row_spans));
+    }
+    if state.live_runtime.deferred_wakes.is_empty() {
+        lines.push(Line::styled("", theme.panel_style()));
+    } else {
+        let now_ms = orbit_core::v5::acp_events::now_epoch_ms();
+        let hints: Vec<String> = state
+            .live_runtime
+            .deferred_wakes
+            .values()
+            .map(|dw| {
+                format!(
+                    "{} {}",
+                    dw.target_role,
+                    dw.compact_label(now_ms, state.live_runtime.daemon_running, state.ascii)
+                )
+            })
+            .collect();
+        let prefix = if state.ascii {
+            "  ! Wake deferred: "
+        } else {
+            "  ⏳ Wake deferred: "
+        };
+        let avail = (area.width as usize).saturating_sub(UnicodeWidthStr::width(prefix));
+        let body = crate::views::truncate_display(&hints.join(sep), avail, state.ascii);
+        lines.push(Line::from(vec![
+            Span::styled(
+                prefix,
+                Style::default()
+                    .fg(theme.warning)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(body, Style::default().fg(theme.warning).bg(bg)),
         ]));
     }
-    lines.push(Line::styled("", theme.panel_style()));
 
     frame.render_widget(Paragraph::new(lines).style(theme.panel_style()), area);
 }

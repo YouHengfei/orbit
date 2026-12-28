@@ -513,6 +513,7 @@ fn unnormalized_next_role_and_wake_role_target_role_normalize_cleanly() {
             summary: "wake executor via unnormalized role".to_string(),
             ticket_prefix: None,
             trust_file: Some(fixture.trust_file.clone()),
+            force: false,
         },
         2.0,
     )
@@ -539,6 +540,7 @@ fn unnormalized_next_role_and_wake_role_target_role_normalize_cleanly() {
             summary: "wake planner via padded/case role".to_string(),
             ticket_prefix: None,
             trust_file: Some(fixture.trust_file.clone()),
+            force: false,
         },
         2.0,
     )

@@ -703,6 +703,10 @@ impl ClaimsFileV5 {
     }
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InboxMessage {
     pub id: String,
@@ -716,7 +720,11 @@ pub struct InboxMessage {
     pub summary: String,
     pub board_revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub force: bool,
 }
 
 pub fn check_slice_id(value: &str) -> Result<(), OrbitError> {

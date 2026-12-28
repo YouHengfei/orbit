@@ -598,7 +598,9 @@ pub(crate) fn apply_handoff_transition(
             kind: "handoff".to_string(),
             summary: msg,
             board_revision: state.board_revision.clone(),
+            origin_event_id: Some(ev_id),
             op_id: req.op_id,
+            force: false,
         };
         Some((role, inbox_msg))
     } else {

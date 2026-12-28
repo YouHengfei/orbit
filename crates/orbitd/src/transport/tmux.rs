@@ -19,8 +19,8 @@ use serde_json::json;
 use tokio::process::Command;
 
 use crate::transport::osc::{
-    has_tui_busy_indicator, has_unsent_draft, normalize_screen_for_stability,
-    parse_osc_prompt_state, prompt_contains_unsent_text,
+    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft_for_harness,
+    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
 };
 use crate::transport::{
     BackendProbe, BoxFuture, DeliveryReceipt, DeliveryStatus, ReadinessReport, ReadinessState,
@@ -114,7 +114,7 @@ fn resolve_tmux_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_TMUX_BIN")
         && !env_bin.trim().is_empty()
     {
-        return env_bin;
+        return env_bin.trim().to_string();
     }
     if let Some(c) = cfg
         && let Some(bin) = c.tmux_bin.as_deref().filter(|s| !s.trim().is_empty())
@@ -340,15 +340,6 @@ impl WakeTransport for TmuxPaneTransport {
                         payload: Some(json!({ "pane": pane, "meta": m })),
                     };
                 }
-                if m.pane_in_mode {
-                    return ReadinessReport {
-                        state: ReadinessState::Deferred,
-                        detail: format!(
-                            "draft_wait deferred tmux injection on pane {pane} (tmux_copy_mode=true)"
-                        ),
-                        payload: Some(json!({ "pane": pane, "tmux_copy_mode": true, "meta": m })),
-                    };
-                }
                 if is_known_agent_harness(ctx.session.harness.as_deref())
                     && is_bare_shell_command(&m.current_command)
                 {
@@ -362,6 +353,15 @@ impl WakeTransport for TmuxPaneTransport {
                             ctx.session.harness.as_deref().unwrap_or("agent")
                         ),
                         payload: Some(json!({ "pane": pane, "meta": m })),
+                    };
+                }
+                if m.pane_in_mode {
+                    return ReadinessReport {
+                        state: ReadinessState::Deferred,
+                        detail: format!(
+                            "draft_wait deferred tmux injection on pane {pane} (tmux_copy_mode=true)"
+                        ),
+                        payload: Some(json!({ "pane": pane, "tmux_copy_mode": true, "meta": m })),
                     };
                 }
             }
@@ -399,16 +399,20 @@ impl WakeTransport for TmuxPaneTransport {
             };
 
             let osc = parse_osc_prompt_state(&capture);
-            let draft_detected = osc.draft_non_empty || has_unsent_draft(&capture);
+            let modal_detected = has_interactive_modal_prompt(&capture);
+            let draft_detected = osc.draft_non_empty
+                || (!osc.has_explicit_empty_draft()
+                    && has_unsent_draft_for_harness(&capture, ctx.session.harness.as_deref()));
             let busy_detected = osc.is_busy_or_blocked() || has_tui_busy_indicator(&capture);
-            if draft_detected || busy_detected {
+            if modal_detected || draft_detected || busy_detected {
                 return ReadinessReport {
                     state: ReadinessState::Deferred,
                     detail: format!(
-                        "draft_wait deferred tmux injection on pane {pane} (draft_non_empty={draft_detected}, busy={busy_detected})"
+                        "draft_wait deferred tmux injection on pane {pane} (modal_prompt={modal_detected}, draft_non_empty={draft_detected}, busy={busy_detected})"
                     ),
                     payload: Some(json!({
                         "pane": pane,
+                        "modal_prompt": modal_detected,
                         "draft_non_empty": draft_detected,
                         "busy": busy_detected,
                         "osc": osc,
@@ -433,19 +437,26 @@ impl WakeTransport for TmuxPaneTransport {
                 {
                     let capture2 = String::from_utf8_lossy(&out2.stdout).to_string();
                     let osc2 = parse_osc_prompt_state(&capture2);
-                    let draft2 = osc2.draft_non_empty || has_unsent_draft(&capture2);
+                    let modal2 = has_interactive_modal_prompt(&capture2);
+                    let draft2 = osc2.draft_non_empty
+                        || (!osc2.has_explicit_empty_draft()
+                            && has_unsent_draft_for_harness(
+                                &capture2,
+                                ctx.session.harness.as_deref(),
+                            ));
                     let busy2 = osc2.is_busy_or_blocked() || has_tui_busy_indicator(&capture2);
                     let second_norm = normalize_screen_for_stability(&capture2);
-                    if draft2 || busy2 || second_norm != first_norm {
+                    if modal2 || draft2 || busy2 || second_norm != first_norm {
                         let streaming = second_norm != first_norm;
                         return ReadinessReport {
                             state: ReadinessState::Deferred,
                             detail: format!(
-                                "draft_wait deferred tmux injection on pane {pane} (pane_streaming={streaming}, draft_non_empty={draft2}, busy={busy2})"
+                                "draft_wait deferred tmux injection on pane {pane} (pane_streaming={streaming}, modal_prompt={modal2}, draft_non_empty={draft2}, busy={busy2})"
                             ),
                             payload: Some(json!({
                                 "pane": pane,
                                 "pane_streaming": streaming,
+                                "modal_prompt": modal2,
                                 "draft_non_empty": draft2,
                                 "busy": busy2,
                                 "osc": osc2,

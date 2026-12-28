@@ -3,7 +3,7 @@
 Orbit is a local-first, file-based coworker layer. The default Layer 0 stack is plain
 Markdown/JSON state plus the `orbit` CLI (or vendored stdlib `coord.py`); it requires no
 background daemon or network service. This page explains how to report vulnerabilities and
-what Orbit's local-first threat model and `~/.config/orbit/trust.json` gate do and do not cover.
+what Orbit's local-first threat model and safety boundaries do and do not cover.
 
 ## Reporting a vulnerability
 
@@ -40,20 +40,24 @@ what Orbit's local-first threat model and `~/.config/orbit/trust.json` gate do a
   instructions by default; they do not grant trust to arbitrary repositories or execute
   remote code. Refer to `CONTRIBUTING.md` and `INSTALL.md` for preserve-first procedures.
 
-## Trust boundary (`~/.config/orbit/trust.json`)
+## Trust boundary (Sunset of `trust.json` & Global-Only Executable Paths)
 
-Orbit uses an explicit per-user allowlist at `~/.config/orbit/trust.json` (managed via
-`orbit trust add | list | remove | check`) to gate automatic local side effects:
+Orbit sunset the legacy `~/.config/orbit/trust.json` allowlist (`orbit trust` is retained
+only as a deprecated no-op) in favor of simpler, direct safety boundaries:
 
-- **Works without trust (default):** Passive reads (`orbit status`, `orbit doctor`,
-  `orbit tui` inspection), `manual` mode handoffs, and read-only board checks.
-- **Requires explicit trust:** Enabling `always-on` execution mode, `orbitd` wake dispatch,
-  executing repository `.orbit/hooks/*` scripts, and remote authority handshakes. Untrusted
-  workspaces fail closed (`exit 2`, `untrusted_project`) and never auto-spawn agents.
-- **Honest limit — NOT an OS kernel sandbox:** `trust.json` is strictly an **input-loading
-  and consent boundary, not an OS kernel sandbox**. Once you trust a workspace, local hooks,
-  commands, and agents run with your OS user privileges. Use OS-level isolation, containers,
-  or separate accounts when real containment is required.
+- **Explicit `always-on` consent & local-only hooks:** Layer 0 reads (`orbit status`,
+  `orbit doctor`, `orbit tui` inspection) and `manual` mode work without a daemon. Selecting
+  `always-on` on a local task authorizes `orbitd` wake dispatch; `.orbit/hooks/*` scripts
+  refuse to execute if force-committed into Git, and Orbit never auto-spawns agents and fails
+  closed on exited, bare-shell, or unverifiable seats, as well as remote authority handshakes.
+- **Global-only executable & socket overrides:** Backend binary and socket paths
+  (`backends.*.bin`, `backends.*.socket`) are honored **only** from global
+  `~/.config/orbit/settings.json` (or explicit environment variables) — never from
+  repo-local `.orbit/settings.json` — so untrusted checkouts cannot redirect executables.
+- **Honest limit — NOT an OS kernel sandbox:** Orbit's consent and path boundaries are
+  **input-loading guards, not an OS kernel sandbox**. Local hooks, commands, and agents run
+  with your OS user privileges. Use OS-level isolation, containers, or separate accounts when
+  real containment is required.
 - **Verified binary installs & updates:** `scripts/install.sh`, `scripts/install.ps1`, and
   `orbit update` verify release artifacts against `SHA256SUMS` and fail closed (`exit 3`,
   `checksum_mismatch`) without modifying the existing binary on any mismatch.

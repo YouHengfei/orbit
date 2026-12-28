@@ -30,8 +30,8 @@ use serde_json::json;
 use tokio::process::Command;
 
 use crate::transport::osc::{
-    has_tui_busy_indicator, has_unsent_draft, normalize_screen_for_stability,
-    parse_osc_prompt_state, prompt_contains_unsent_text,
+    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft_for_harness,
+    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
 };
 use crate::transport::tmux::{is_bare_shell_command, is_known_agent_harness};
 use crate::transport::{
@@ -287,7 +287,7 @@ fn resolve_herdr_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_HERDR_BIN")
         && !env_bin.trim().is_empty()
     {
-        return env_bin;
+        return env_bin.trim().to_string();
     }
     if let Some(c) = cfg
         && let Some(bin) = c.herdr_bin.as_deref().filter(|s| !s.trim().is_empty())
@@ -726,26 +726,8 @@ impl WakeTransport for HerdrPaneTransport {
                 };
             };
 
-            if pane_info
-                .scroll
-                .as_ref()
-                .is_some_and(|s| s.offset_from_bottom > 0)
-            {
-                return ReadinessReport {
-                    state: ReadinessState::Deferred,
-                    detail: format!(
-                        "draft_wait deferred herdr injection on pane {pane_id} (herdr_scrolled_back=true)"
-                    ),
-                    payload: Some(json!({
-                        "pane_id": pane_id,
-                        "session": session,
-                        "herdr_scrolled_back": true,
-                        "pane": pane_info,
-                    })),
-                };
-            }
-
-            // Layer 1B: `pane process-info --pane <pane_id>` (offline & bare-shell guard)
+            // Layer 1B: `pane process-info --pane <pane_id>` (offline & bare-shell fail-closed
+            // guard MUST run BEFORE scrollback deferral so `--force` can never bypass it!)
             let mut proc_info: Option<HerdrProcessInfo> = None;
             if let Ok(proc_out) = run_herdr_with_timeout(
                 &herdr_bin,
@@ -796,6 +778,26 @@ impl WakeTransport for HerdrPaneTransport {
                     };
                 }
                 proc_info = Some(pi);
+            }
+
+            if pane_info
+                .scroll
+                .as_ref()
+                .is_some_and(|s| s.offset_from_bottom > 0)
+            {
+                return ReadinessReport {
+                    state: ReadinessState::Deferred,
+                    detail: format!(
+                        "draft_wait deferred herdr injection on pane {pane_id} (herdr_scrolled_back=true)"
+                    ),
+                    payload: Some(json!({
+                        "pane_id": pane_id,
+                        "session": session,
+                        "herdr_scrolled_back": true,
+                        "pane": pane_info,
+                        "process_info": proc_info,
+                    })),
+                };
             }
 
             // Layer 2: Native Herdr agent_status (`working` / `blocked` -> defer; `idle` / `done` -> settled)
@@ -866,17 +868,21 @@ impl WakeTransport for HerdrPaneTransport {
             };
 
             let osc = parse_osc_prompt_state(&read_text);
-            let draft_detected = osc.draft_non_empty || has_unsent_draft(&read_text);
+            let modal_detected = has_interactive_modal_prompt(&read_text);
+            let draft_detected = osc.draft_non_empty
+                || (!osc.has_explicit_empty_draft()
+                    && has_unsent_draft_for_harness(&read_text, ctx.session.harness.as_deref()));
             let busy_detected = osc.is_busy_or_blocked() || has_tui_busy_indicator(&read_text);
-            if draft_detected || busy_detected {
+            if modal_detected || draft_detected || busy_detected {
                 return ReadinessReport {
                     state: ReadinessState::Deferred,
                     detail: format!(
-                        "draft_wait deferred herdr injection on pane {pane_id} (draft_non_empty={draft_detected}, busy={busy_detected})"
+                        "draft_wait deferred herdr injection on pane {pane_id} (modal_prompt={modal_detected}, draft_non_empty={draft_detected}, busy={busy_detected})"
                     ),
                     payload: Some(json!({
                         "pane_id": pane_id,
                         "session": session,
+                        "modal_prompt": modal_detected,
                         "draft_non_empty": draft_detected,
                         "busy": busy_detected,
                         "pane": pane_info,
@@ -912,20 +918,27 @@ impl WakeTransport for HerdrPaneTransport {
                 {
                     let read2 = String::from_utf8_lossy(&out2.stdout).to_string();
                     let osc2 = parse_osc_prompt_state(&read2);
-                    let draft2 = osc2.draft_non_empty || has_unsent_draft(&read2);
+                    let modal2 = has_interactive_modal_prompt(&read2);
+                    let draft2 = osc2.draft_non_empty
+                        || (!osc2.has_explicit_empty_draft()
+                            && has_unsent_draft_for_harness(
+                                &read2,
+                                ctx.session.harness.as_deref(),
+                            ));
                     let busy2 = osc2.is_busy_or_blocked() || has_tui_busy_indicator(&read2);
                     let second_norm = normalize_screen_for_stability(&read2);
-                    if draft2 || busy2 || second_norm != first_norm {
+                    if modal2 || draft2 || busy2 || second_norm != first_norm {
                         let streaming = second_norm != first_norm;
                         return ReadinessReport {
                             state: ReadinessState::Deferred,
                             detail: format!(
-                                "draft_wait deferred herdr injection on pane {pane_id} (pane_streaming={streaming}, draft_non_empty={draft2}, busy={busy2})"
+                                "draft_wait deferred herdr injection on pane {pane_id} (pane_streaming={streaming}, modal_prompt={modal2}, draft_non_empty={draft2}, busy={busy2})"
                             ),
                             payload: Some(json!({
                                 "pane_id": pane_id,
                                 "session": session,
                                 "pane_streaming": streaming,
+                                "modal_prompt": modal2,
                                 "draft_non_empty": draft2,
                                 "busy": busy2,
                                 "pane": pane_info,

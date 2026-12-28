@@ -10,26 +10,32 @@
 //! - Saving a handoff with `WakeTriggerPolicy::NoWake` records the handoff without enqueuing
 //!   any wake ticket (matching RFC 0003's "Save alone produces no wake ticket" invariant).
 
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use orbit_core::OrbitError;
+use orbit_core::lock::AdvisoryLock;
+use orbit_core::root::safe_relative_path;
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, DecisionV5Request, HandoffV5Request, JsonlDirStorage,
     OpenCardRequest, OpenMode, ReleaseClaimRequest, SetStateV5Request, Storage,
 };
 use orbit_core::v4::reader::sha256_hex;
 use orbit_core::v5::now_board_timestamp;
-use orbit_core::v5::policy::{WakeDecision, evaluate_wake_policy, is_root_trusted};
+use orbit_core::v5::policy::{WakeDecision, evaluate_wake_policy};
 use orbit_core::v5::schema::{
     AcpPermissionPolicy, CardStatus, ClaimRecordV5, DecisionCard, DecisionCardKind, ExecutionMode,
-    InboxMessage, OrbitEvent, TaskStateV5, WorkState,
+    InboxMessage, OrbitEvent, TaskStateV5, WorkState, check_actor,
 };
 use orbit_core::v5::sessions::{
     BindRoleRequest, SessionRecord, UnbindRoleRequest, bind_role, increment_task_hop_count,
     list_sessions, set_task_acp_permission_policy, set_task_execution_policy, unbind_role,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Controls whether a `handoff` action evaluates always-on wake policy after persisting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -163,6 +169,7 @@ pub struct WakeRoleAction {
     pub summary: String,
     pub ticket_prefix: Option<String>,
     pub trust_file: Option<PathBuf>,
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +236,7 @@ pub fn handoff(
         }
     }
     let head_before = rw.get_task(&req.task_id)?.head_event_id;
+    let expected_rev_provided = req.expected_revision.is_some();
     let (mut cur, event) = rw.apply_handoff(HandoffV5Request {
         task_id: req.task_id.clone(),
         actor: req.actor.clone(),
@@ -268,6 +276,28 @@ pub fn handoff(
 
     let inferred_role = next_role_norm.or_else(|| infer_role_from_next(&cur.next));
     let caller_role = infer_role_from_next(&req.actor);
+
+    // Pre-injection race guard: when `caller_role` closes the task or hands ownership away
+    // from itself (explicit `--next`/`--next-role` or CAS `--expected`), immediately retire
+    // non-forced pending wake tickets queued for `(task_id, caller_role)` as `superseded`
+    // BEFORE this turn finishes so `orbitd` never delivers a ghost wake after the role goes idle.
+    // Preserves `force: true` wakes unless the task is closed, and never touches `in_flight` tickets.
+    if let Some(ref role) = caller_role {
+        let moved_ownership_away = inferred_role.as_deref() != Some(role.as_str())
+            && (explicit_next || expected_rev_provided);
+        if cur.state.is_terminal() || moved_ownership_away {
+            let _ = retire_pending_wakes_as_superseded(
+                root,
+                &rw,
+                &cur.task_id,
+                role,
+                &event.id,
+                &req.actor,
+                cur.state.is_terminal(),
+                lock_timeout,
+            );
+        }
+    }
 
     let wake = match req.wake_policy {
         WakeTriggerPolicy::NoWake => WakeOutcome::SkippedNoWake,
@@ -337,11 +367,10 @@ fn dispatch_handoff_wake(
     summary: &str,
     op_id: Option<String>,
     target_role: &str,
-    trust_file: Option<&Path>,
+    _trust_file: Option<&Path>,
     lock_timeout: f64,
 ) -> Result<WakeOutcome, OrbitError> {
-    let trusted = is_root_trusted(root, trust_file)?;
-    match evaluate_wake_policy(cur, target_role, trusted) {
+    match evaluate_wake_policy(cur, target_role, true) {
         WakeDecision::SkipManual => Ok(WakeOutcome::SkippedManual),
         WakeDecision::Enqueue { target_role, seat } => {
             let ticket_id = format!("wake_{}", event.id);
@@ -355,7 +384,9 @@ fn dispatch_handoff_wake(
                 kind: "wake".to_string(),
                 summary: summary.to_string(),
                 board_revision: cur.board_revision.clone(),
+                origin_event_id: Some(event.id.clone()),
                 op_id,
+                force: false,
             };
             rw.append_inbox(&target_role, wake_msg)?;
             *cur = increment_task_hop_count(root, &cur.task_id, lock_timeout)?;
@@ -524,15 +555,29 @@ pub fn toggle_mode(
     }
 }
 
-/// Explicitly request waking a target role (used by TUI `w` action and future `orbit-app`).
+/// Explicitly request waking a target role (used by `orbit wake`, TUI `w` action, and `orbit-app`).
 ///
-/// Shares the exact trust, execution mode, hop-limit, and seat-liveness checks as `handoff`
+/// Shares the exact execution mode, hop-limit, and seat-liveness checks as `handoff`
 /// and fails closed to a Human Gate Decision Card whenever preconditions are unmet.
 pub fn wake_role(
     root: &Path,
     mut req: WakeRoleAction,
     lock_timeout: f64,
 ) -> Result<WakeRoleOutcome, OrbitError> {
+    check_actor(&req.actor)?;
+    let clean_summary = req.summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean_summary.is_empty() {
+        return Err(OrbitError::invalid(
+            "wake message (--msg) must not be empty",
+        ));
+    }
+    if clean_summary.chars().count() > 1024 {
+        return Err(OrbitError::invalid(
+            "wake message (--msg) exceeds 1024-character limit",
+        ));
+    }
+    req.summary = clean_summary;
+
     req.target_role = infer_role_from_next(&req.target_role).ok_or_else(|| {
         OrbitError::invalid(format!(
             "invalid target role '{}'; expected planner, executor, reviewer, or solo",
@@ -541,15 +586,21 @@ pub fn wake_role(
     })?;
     let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
     let mut task = ro.get_task(&req.task_id)?;
+    if task.state.is_terminal() {
+        return Err(OrbitError::conflict(format!(
+            "cannot wake role '{}' on closed task '{}' (state={})",
+            req.target_role,
+            task.task_id,
+            task.state.as_str()
+        )));
+    }
     let sessions = list_sessions(root, Some(&req.task_id))?;
     // Sync freshest liveness from `.orbit/sessions.json` into our policy evaluation snapshot.
     for s in sessions {
         task.seats.insert(s.role.clone(), s.to_role_seat());
     }
-    let trusted = is_root_trusted(root, req.trust_file.as_deref()).unwrap_or(false);
-
     let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
-    match evaluate_wake_policy(&task, &req.target_role, trusted) {
+    match evaluate_wake_policy(&task, &req.target_role, true) {
         WakeDecision::SkipManual => {
             let detail = "Task is in manual mode; enable always-on first".to_string();
             let (_st, card) = rw.open_card(OpenCardRequest {
@@ -601,9 +652,19 @@ pub fn wake_role(
         }
         WakeDecision::Enqueue { target_role, seat } => {
             let ts = now_board_timestamp();
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
             let ticket_seed = format!(
-                "{}:{}:{}:{}",
-                req.task_id, target_role, task.board_revision, req.summary
+                "{}:{}:{}:{}:{}:{}:{}",
+                req.task_id,
+                target_role,
+                task.board_revision,
+                req.summary,
+                req.force,
+                std::process::id(),
+                nonce
             );
             let prefix = req
                 .ticket_prefix
@@ -623,7 +684,9 @@ pub fn wake_role(
                     kind: "wake".to_string(),
                     summary: req.summary,
                     board_revision: task.board_revision,
+                    origin_event_id: task.head_event_id,
                     op_id: None,
+                    force: req.force,
                 },
             )?;
             let updated = increment_task_hop_count(root, &req.task_id, lock_timeout)?;
@@ -636,6 +699,119 @@ pub fn wake_role(
             })
         }
     }
+}
+
+/// Retire any non-terminal, non-`in_flight` pending `wake` tickets in `.orbit/inbox/<role>.jsonl`
+/// for `task_id` by appending terminal `status: "superseded"` entries to `.orbit/daemon/effects.jsonl`.
+///
+/// Called synchronously during `handoff()` when `role` advances or closes a task, preventing
+/// deferred wakes from firing as ghost replays once `role`'s current turn ends.
+#[allow(clippy::too_many_arguments)]
+fn retire_pending_wakes_as_superseded(
+    root: &Path,
+    storage: &JsonlDirStorage,
+    task_id: &str,
+    role: &str,
+    superseding_event_id: &str,
+    actor: &str,
+    task_is_terminal: bool,
+    lock_timeout: f64,
+) -> Result<usize, OrbitError> {
+    let pending_tickets: Vec<InboxMessage> = storage
+        .read_inbox(role)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.kind == "wake" && m.task_id == task_id && (task_is_terminal || !m.force))
+        .collect();
+    if pending_tickets.is_empty() {
+        return Ok(0);
+    }
+
+    const EFFECTS_REL: &str = ".orbit/daemon/effects.jsonl";
+    let _lock = AdvisoryLock::acquire(root, EFFECTS_REL, lock_timeout)?;
+    let path = safe_relative_path(root, EFFECTS_REL, true)?;
+    let mut latest_status: BTreeMap<String, String> = BTreeMap::new();
+    let mut valid_end = 0usize;
+    let mut had_torn = false;
+    if path.exists() {
+        let bytes = fs::read(&path)?;
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let line_end = bytes[offset..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map(|p| offset + p + 1)
+                .unwrap_or(bytes.len());
+            let slice = &bytes[offset..line_end];
+            let trimmed = std::str::from_utf8(slice).map(str::trim).unwrap_or("");
+            if trimmed.is_empty() {
+                valid_end = line_end;
+                offset = line_end;
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if let (Some(tid), Some(st)) = (
+                    val.get("ticket_id").and_then(Value::as_str),
+                    val.get("status").and_then(Value::as_str),
+                ) {
+                    latest_status.insert(tid.to_string(), st.to_string());
+                }
+                valid_end = line_end;
+                offset = line_end;
+            } else {
+                had_torn = true;
+                break;
+            }
+        }
+    }
+
+    let mut to_append = Vec::new();
+    let ts = now_board_timestamp();
+    for ticket in pending_tickets {
+        // Never overwrite terminal OR currently `in_flight` tickets (preserves crash recovery WAL).
+        let skip = latest_status.get(&ticket.id).is_some_and(|st| {
+            matches!(
+                st.as_str(),
+                "in_flight" | "delivered" | "superseded" | "failed" | "unverifiable"
+            )
+        });
+        if skip {
+            continue;
+        }
+        latest_status.insert(ticket.id.clone(), "superseded".to_string());
+        let seed = format!("{}:superseded:0:{superseding_event_id}:{ts}", ticket.id);
+        let eff_id = format!("eff_{}", &sha256_hex(seed.as_bytes())[..12]);
+        let rec = json!({
+            "effect_id": eff_id,
+            "ticket_id": ticket.id,
+            "task_id": task_id,
+            "target_role": role,
+            "transport": "handoff_guard",
+            "status": "superseded",
+            "attempt": 0,
+            "detail": format!("superseded by {actor} handoff {superseding_event_id}"),
+            "ts": ts,
+        });
+        to_append.push(serde_json::to_string(&rec).map_err(|e| {
+            OrbitError::invalid(format!("serialize superseded effect record: {e}"))
+        })?);
+    }
+
+    if to_append.is_empty() {
+        return Ok(0);
+    }
+    if had_torn {
+        let f = OpenOptions::new().write(true).open(&path)?;
+        f.set_len(valid_end as u64)?;
+        f.sync_all()?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    for mut line in to_append.iter().cloned() {
+        line.push('\n');
+        file.write_all(line.as_bytes())?;
+    }
+    file.sync_all()?;
+    Ok(to_append.len())
 }
 
 /// Bind a human-controlled session to `(task_id, role)`.
@@ -950,6 +1126,7 @@ mod tests {
                 summary: "Explicit wake".into(),
                 ticket_prefix: None,
                 trust_file: Some(trust_a.clone()),
+                force: false,
             },
             2.0,
         )

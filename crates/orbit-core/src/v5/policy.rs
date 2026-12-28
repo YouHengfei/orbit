@@ -1,17 +1,18 @@
-//! Execution policy (`manual` vs. `always-on`), `max_hops` / `restart_limit`
-//! loop breakers, and explicit `~/.config/orbit/trust.json` input-loading gate.
+//! Execution policy (`manual` vs. `always-on`) and `max_hops` / `restart_limit`
+//! loop breakers.
 //!
-//! Security note (RFC 0002 §3 Slice 4):
-//! `trust.json` is strictly an input-loading / auto-execution gate preventing untrusted
-//! clones from running local hooks or `always-on` wake automation automatically.
-//! It is NOT an OS kernel sandbox for agent shell execution.
+//! Security note:
+//! `~/.config/orbit/trust.json` has been sunset as an `always-on` execution gate:
+//! explicitly selecting `always-on` mode on a local task IS the user's consent, while
+//! executable/socket path overrides (`backends.*.bin` / `backends.*.socket`) are restricted
+//! strictly to global `~/.config/orbit/settings.json` (never read from repo checkouts).
+//! Orbit is NOT an OS kernel sandbox for agent shell execution.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, json};
 
 use crate::OrbitError;
 use crate::root::{strip_windows_verbatim_prefix, validate_canonical_root};
@@ -187,20 +188,14 @@ pub fn untrust_root(
     Ok(reg)
 }
 
+/// Deprecated compatibility helper: `trust.json` gating has been sunset in favor of
+/// explicit `always-on` mode selection and global-only executable path configuration.
 pub fn require_trusted_for_automation(
     root: &Path,
-    explicit_path: Option<&Path>,
+    _explicit_path: Option<&Path>,
 ) -> Result<(), OrbitError> {
-    if is_root_trusted(root, explicit_path)? {
-        return Ok(());
-    }
-    let mut details = Map::new();
-    details.insert("code".to_string(), json!("untrusted_project"));
-    details.insert("root".to_string(), json!(root.to_string_lossy()));
-    Err(OrbitError::invalid(
-        "project root is not trusted for always-on wake or hooks; run `orbit trust add` first",
-    )
-    .with_details(details))
+    let _ = validate_canonical_root(root)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,19 +220,13 @@ pub enum WakeDecision {
 /// - NEVER authorizes spawning a new agent.
 /// - Unbound, `exited`, or `unverifiable` seats route cleanly to a Human Attention Decision Card.
 /// - Exceeding `max_hops` routes cleanly to `blocked` + Human Gate Decision Card.
-pub fn evaluate_wake_policy(state: &TaskStateV5, target_role: &str, trusted: bool) -> WakeDecision {
+pub fn evaluate_wake_policy(
+    state: &TaskStateV5,
+    target_role: &str,
+    _trusted: bool,
+) -> WakeDecision {
     if state.execution_mode == ExecutionMode::Manual {
         return WakeDecision::SkipManual;
-    }
-    if !trusted {
-        return WakeDecision::HumanGateCard {
-            reason_code: "untrusted_project",
-            title: "Project not trusted for always-on wake".to_string(),
-            prompt: format!(
-                "Run `orbit trust add` to authorize always-on wake for role '{target_role}'."
-            ),
-            block_task: false,
-        };
     }
     if state.state == WorkState::Blocked || state.state.is_terminal() {
         return WakeDecision::HumanGateCard {

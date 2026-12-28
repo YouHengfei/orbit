@@ -179,7 +179,9 @@ fn enqueue_wake(root: &Path, task_id: &str, target_role: &str, ticket_id: &str, 
             kind: "wake".to_string(),
             summary: summary.to_string(),
             board_revision: state.board_revision,
+            origin_event_id: None,
             op_id: None,
+            force: false,
         },
     )
     .expect("append wake ticket");

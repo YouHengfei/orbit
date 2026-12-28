@@ -121,32 +121,30 @@ fn scenario_cli_daemon_tick_and_status_e2e() {
         ],
     ));
 
-    // Untrusted root: tick skips lanes/hooks fail-closed; status is read-only.
-    let untrusted_tick = success_json(&orbit_root(&area, &["daemon", "tick", "--format", "json"]));
-    assert_eq!(untrusted_tick["skipped_untrusted"], true);
+    // trust.json is sunset: tick runs cleanly without trust.json; status is read-only.
+    let initial_tick = success_json(&orbit_root(&area, &["daemon", "tick", "--format", "json"]));
+    assert_eq!(initial_tick["skipped_untrusted"], false);
     assert_eq!(
-        untrusted_tick["recovered_stranded"]
-            .as_array()
-            .unwrap()
-            .len(),
+        initial_tick["recovered_stranded"].as_array().unwrap().len(),
         0
     );
-    assert_eq!(untrusted_tick["lane_outcomes"].as_array().unwrap().len(), 0);
-    let status_untrusted = success_json(&orbit_root(
+    assert_eq!(initial_tick["lane_outcomes"].as_array().unwrap().len(), 0);
+    let status_initial = success_json(&orbit_root(
         &area,
         &["daemon", "status", "--format", "json"],
     ));
-    assert_eq!(status_untrusted["running"], false);
-    assert_eq!(status_untrusted["liveness"], "exited");
-    assert_eq!(status_untrusted["total_effects"], 0);
-    assert_eq!(status_untrusted["pending_inbox_by_role"]["executor"], 0);
-    assert!(status_untrusted.get("pid_info").is_none());
+    assert_eq!(status_initial["running"], false);
+    assert_eq!(status_initial["liveness"], "exited");
+    assert_eq!(status_initial["total_effects"], 0);
+    assert_eq!(status_initial["pending_inbox_by_role"]["executor"], 0);
+    assert!(status_initial.get("pid_info").is_none());
 
     let trusted = success_json(&orbit_root(
         &area,
         &["trust", "add", "--note", "cli daemon test"],
     ));
     assert_eq!(trusted["trusted"], true);
+    assert_eq!(trusted["sunset"], true);
     let mode = success_json(&orbit_root(
         &area,
         &[

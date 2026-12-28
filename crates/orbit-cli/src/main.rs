@@ -41,7 +41,6 @@ use orbit_core::v5::acp_events::{
     coalesce_acp_events, discover_role_runs, read_acp_events_incremental,
 };
 use orbit_core::v5::migrate::{MigrationOptions, migrate_v4_to_v5};
-use orbit_core::v5::policy::{is_root_trusted, load_trust_registry, trust_root, untrust_root};
 use orbit_core::v5::schema::{
     AcpPermissionPolicy, CardOption, CardStatus, DecisionCardKind, DepEdge, DepKind, ExecutionMode,
     LivenessState, SliceOutcome, TaskMode, WorkState,
@@ -396,7 +395,7 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Configure task execution mode (`manual` vs `always-on`) and loop breakers (requires trust.json for always-on)
+    /// Configure task execution mode (`manual` vs `always-on`) and loop breakers
     Mode {
         #[arg(long)]
         task: String,
@@ -417,10 +416,27 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Manage explicit project trust (`~/.config/orbit/trust.json`) for always-on wake & hooks
+    /// Deprecated compatibility command (`trust.json` has been sunset; `always-on` works directly)
+    #[command(hide = true)]
     Trust {
         #[command(subcommand)]
         action: TrustCommands,
+    },
+    /// Explicitly enqueue a wake for a bound role (supports `--force` to bypass soft draft/busy deferrals while preserving policy & seat liveness checks)
+    Wake {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        role: String,
+        #[arg(long, default_value = "solo/orbit-cli")]
+        by: String,
+        #[arg(long, default_value = "Explicit wake requested via orbit wake")]
+        msg: String,
+        /// Skip soft readiness deferrals (`draft`, `busy`, `modal`, `scroll`, `streaming`); still enforces policy, seat liveness, bare-shell, password prompt, and tmux copy-mode safety
+        #[arg(long)]
+        force: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
     },
     /// Optional always-on wake daemon (`orbitd`: isolated per-role EffectWorker lanes)
     Daemon {
@@ -769,20 +785,20 @@ enum IndexCommands {
 
 #[derive(Debug, Subcommand)]
 enum TrustCommands {
-    /// Trust a canonical project root for always-on wake & hooks
+    /// Deprecated no-op (`trust.json` has been sunset; `always-on` works directly)
     Add {
         path: Option<PathBuf>,
         #[arg(long)]
         note: Option<String>,
     },
-    /// Remove a project root from trust.json
+    /// Deprecated no-op (`trust.json` has been sunset)
     Remove { path: Option<PathBuf> },
-    /// List trusted project roots
+    /// Deprecated no-op (`trust.json` has been sunset)
     List {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Check whether a project root is trusted
+    /// Deprecated no-op (`trust.json` has been sunset)
     Check { path: Option<PathBuf> },
 }
 
@@ -1306,7 +1322,7 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         );
         println!("  3. 在旁边终端打开驾驶舱协同：   orbit tui");
         println!(
-            "  4. 如需 ACP 自动唤醒：          orbit acp doctor --format text && orbit trust add --root ."
+            "  4. 如需自动唤醒：              orbit transport doctor && orbit daemon start --background"
         );
         println!();
         println!("文档与配置说明：https://orbit-harness.github.io/orbit/zh/");
@@ -1368,7 +1384,7 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         );
         println!("  3. Open orbit tui in a side pane:   orbit tui");
         println!(
-            "  4. Optional ACP always-on wake:     orbit acp doctor --format text && orbit trust add --root ."
+            "  4. Optional always-on wake:       orbit transport doctor && orbit daemon start --background"
         );
         println!();
         println!("Docs & config reference: https://orbit-harness.github.io/orbit/");
@@ -1395,9 +1411,7 @@ fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         println!("下一步：");
         println!("  1. 打开终端驾驶舱查看任务板：  orbit tui");
         println!("  2. 新开 Agent 会话创建或绑定任务： /create-task 或 /bind-task");
-        println!(
-            "  3. 可选开启 ACP always-on：    orbit trust add --root . && orbit daemon start --background"
-        );
+        println!("  3. 可选开启 always-on 唤醒：  orbit daemon start --background");
         println!(
             "  配置位置：{}（全局）· {}/.orbit/settings.json（仓库级覆盖）",
             global_settings.display(),
@@ -1425,9 +1439,7 @@ fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         println!("Next steps:");
         println!("  1. Open the 4-tab TUI cockpit:  orbit tui");
         println!("  2. Start a fresh agent chat:    /create-task or /bind-task");
-        println!(
-            "  3. Optional ACP always-on:      orbit trust add --root . && orbit daemon start --background"
-        );
+        println!("  3. Optional always-on wake:     orbit daemon start --background");
         println!(
             "  Config files: {} (global) · {}/.orbit/settings.json (repo override)",
             global_settings.display(),
@@ -3082,17 +3094,18 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             Ok(0)
         }
         Commands::Trust { action } => {
+            let note = "trust.json has been sunset; always-on mode is enabled directly via `orbit mode` (backend bin/socket overrides remain global-only in ~/.config/orbit/settings.json)";
             match action {
-                TrustCommands::Add { path, note } => {
+                TrustCommands::Add { path, .. } | TrustCommands::Check { path } => {
                     let target = match path {
                         Some(p) => resolve_root(Some(&p), None)?,
                         None => resolve_root(cli.root.as_deref(), None)?,
                     };
-                    let reg = trust_root(&target, note, None)?;
                     print_json(&json!({
-                        "trusted": true,
                         "root": target.to_string_lossy(),
-                        "total_trusted": reg.trusted_roots.len(),
+                        "trusted": true,
+                        "sunset": true,
+                        "note": note,
                     }))?;
                 }
                 TrustCommands::Remove { path } => {
@@ -3100,39 +3113,99 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         Some(p) => resolve_root(Some(&p), None)?,
                         None => resolve_root(cli.root.as_deref(), None)?,
                     };
-                    let reg = untrust_root(&target, None)?;
                     print_json(&json!({
-                        "trusted": false,
                         "root": target.to_string_lossy(),
-                        "total_trusted": reg.trusted_roots.len(),
+                        "sunset": true,
+                        "note": note,
                     }))?;
                 }
-                TrustCommands::List { format } => {
-                    let reg = load_trust_registry(None)?;
-                    match format {
-                        OutputFormat::Json => print_json(&reg)?,
-                        OutputFormat::Text => {
-                            if reg.trusted_roots.is_empty() {
-                                println!("(no trusted roots)");
-                            } else {
-                                for e in &reg.trusted_roots {
-                                    println!("{} (since {})", e.root, e.trusted_at);
-                                }
-                            }
-                        }
+                TrustCommands::List { format } => match format {
+                    OutputFormat::Json => print_json(&json!({
+                        "schema_version": 1,
+                        "trusted_roots": [],
+                        "sunset": true,
+                        "note": note,
+                    }))?,
+                    OutputFormat::Text => {
+                        println!("{note}");
                     }
-                }
-                TrustCommands::Check { path } => {
-                    let target = match path {
-                        Some(p) => resolve_root(Some(&p), None)?,
-                        None => resolve_root(cli.root.as_deref(), None)?,
-                    };
-                    let trusted = is_root_trusted(&target, None)?;
-                    print_json(&json!({
-                        "root": target.to_string_lossy(),
-                        "trusted": trusted,
-                    }))?;
-                }
+                },
+            }
+            Ok(0)
+        }
+        Commands::Wake {
+            task,
+            role,
+            by,
+            msg,
+            force,
+            format,
+        } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            let outcome = orbit_actions::wake_role(
+                &root,
+                orbit_actions::WakeRoleAction {
+                    task_id: task.clone(),
+                    actor: by,
+                    target_role: role.clone(),
+                    summary: msg,
+                    ticket_prefix: Some(if force {
+                        "wake_force_".to_string()
+                    } else {
+                        "wake_cli_".to_string()
+                    }),
+                    trust_file: None,
+                    force,
+                },
+                lock_timeout,
+            )?;
+            match outcome {
+                orbit_actions::WakeRoleOutcome::Enqueued {
+                    ticket_id,
+                    target_role,
+                    session_id,
+                    hop_count,
+                    max_hops,
+                } => match format {
+                    OutputFormat::Json => print_json(&json!({
+                        "status": "enqueued",
+                        "ticket_id": ticket_id,
+                        "task": task,
+                        "target_role": target_role,
+                        "session_id": session_id,
+                        "force": force,
+                        "hop_count": hop_count,
+                        "max_hops": max_hops,
+                    }))?,
+                    OutputFormat::Text => {
+                        println!(
+                            "Enqueued{} wake {} for {}/{} (hops {}/{})",
+                            if force { " forced" } else { "" },
+                            ticket_id,
+                            task,
+                            target_role,
+                            hop_count,
+                            max_hops
+                        );
+                    }
+                },
+                orbit_actions::WakeRoleOutcome::HumanGateCard {
+                    reason_code,
+                    card_id,
+                    detail,
+                } => match format {
+                    OutputFormat::Json => print_json(&json!({
+                        "status": "human_gate_card",
+                        "task": task,
+                        "target_role": role,
+                        "reason_code": reason_code,
+                        "card_id": card_id,
+                        "detail": detail,
+                    }))?,
+                    OutputFormat::Text => {
+                        println!("Wake paused ({reason_code}, card {card_id}): {detail}");
+                    }
+                },
             }
             Ok(0)
         }
@@ -5425,6 +5498,27 @@ fn handle_daemon_command(
                     for (role, count) in &st.pending_inbox_by_role {
                         println!("  inbox[{role}]: {count} pending");
                     }
+                    if !st.deferred_wakes.is_empty() {
+                        let now_ms = orbitd::EffectRecord::now_epoch_ms();
+                        for dw in &st.deferred_wakes {
+                            let retry_txt = dw
+                                .next_retry_at_ms
+                                .map(|at| {
+                                    let rem_ms = at.saturating_sub(now_ms);
+                                    if rem_ms == 0 {
+                                        "retry soon".to_string()
+                                    } else {
+                                        let secs = rem_ms.div_ceil(1000);
+                                        format!("retry in {secs}s")
+                                    }
+                                })
+                                .unwrap_or_else(|| "retry pending".to_string());
+                            println!(
+                                "  deferred: {}/{} [{}] ({}, {retry_txt})",
+                                dw.task_id, dw.target_role, dw.transport, dw.reason
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -5755,6 +5849,7 @@ fn handle_transport_command(
                         }
                         println!();
                         println!("{}", report.seat_model_guidance);
+                        println!("{}", report.scrollback_guidance);
                     }
                 }
                 Ok(0)
@@ -5827,6 +5922,11 @@ fn handle_transport_command(
             } else {
                 None
             };
+            if local && (!bin.is_empty() || termd_socket.is_some()) {
+                return Err(OrbitError::invalid(
+                    "--bin and --termd-socket are global-only (~/.config/orbit/settings.json) for checkout safety; omit --local",
+                ));
+            }
             let is_write = clear
                 || fallback.is_some()
                 || !bin.is_empty()
@@ -5846,12 +5946,20 @@ fn handle_transport_command(
                         .map(|s| s.transport)
                         .unwrap_or_default()
                 };
-                // Normalize pre-existing backend alias keys before mutating.
+                // Normalize pre-existing backend alias keys before mutating (apply aliases before
+                // canonical keys so canonical entries always win, and strip bin/socket on `--local`).
                 let mut norm_backends: std::collections::BTreeMap<
                     String,
                     orbit_core::install::TransportBackendOverride,
                 > = std::collections::BTreeMap::new();
-                for (raw_k, over) in current.backends {
+                let mut raw_entries: Vec<(String, orbit_core::install::TransportBackendOverride)> =
+                    current.backends.into_iter().collect();
+                raw_entries.sort_by_key(|(raw_k, _)| {
+                    TransportKind::parse_str(raw_k)
+                        .map(|k| k.as_str() == raw_k.trim())
+                        .unwrap_or(false)
+                });
+                for (raw_k, over) in raw_entries {
                     let canon = TransportKind::parse_str(&raw_k)
                         .map(|k| k.as_str().to_string())
                         .unwrap_or_else(|_| raw_k.trim().to_ascii_lowercase());
@@ -5859,13 +5967,16 @@ fn handle_transport_command(
                     if over.enabled.is_some() {
                         entry.enabled = over.enabled;
                     }
-                    if over.bin.is_some() {
-                        entry.bin = over.bin;
-                    }
-                    if over.socket.is_some() {
-                        entry.socket = over.socket;
+                    if !local {
+                        if over.bin.is_some() {
+                            entry.bin = over.bin;
+                        }
+                        if over.socket.is_some() {
+                            entry.socket = over.socket;
+                        }
                     }
                 }
+                norm_backends.retain(|_, v| !v.is_empty());
                 current.backends = norm_backends;
                 if let Some(raw_fb) = fallback {
                     current.fallback_order = normalize_transport_fallback_order(&[raw_fb])?;

@@ -1921,8 +1921,24 @@ fn build_seat_entry(
             .as_deref()
             .map(|h| format!(" {h}"))
             .unwrap_or_default();
+        let defer_suffix = live_runtime
+            .all_deferred_wakes
+            .get(&(task_id.to_string(), role.to_string()))
+            .or_else(|| {
+                live_runtime
+                    .deferred_wakes
+                    .get(role)
+                    .filter(|dw| dw.task_id == task_id)
+            })
+            .map(|dw| {
+                format!(
+                    " | {}",
+                    dw.compact_label(now_ms, live_runtime.daemon_running, true)
+                )
+            })
+            .unwrap_or_default();
         LiveRoleStatus::NonAcp {
-            detail: format!("{}{handle}", s.transport.as_str()),
+            detail: format!("{}{handle}{defer_suffix}", s.transport.as_str()),
         }
     } else {
         LiveRoleStatus::Idle { last_end_ts: None }

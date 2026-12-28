@@ -229,7 +229,9 @@ fn enqueue_wake(root: &Path, role: &str, task_id: &str, ticket_id: &str, summary
             kind: "wake".to_string(),
             summary: summary.to_string(),
             board_revision: state.board_revision,
+            origin_event_id: None,
             op_id: None,
+            force: false,
         },
     )
     .expect("append wake ticket");
@@ -789,6 +791,43 @@ async fn rex_input_mode_no_echo_and_program_status_defer_then_deliver() {
         ),
         LivenessState::Live
     );
+    let cfg = lane_config(&area, 4.0);
+
+    // 1. No-echo canonical password prompt -> FailedClosed (`seat_password_prompt`) + Decision Card
+    //    instead of infinite deferral.
+    enqueue_wake(
+        root,
+        "executor",
+        "rex_osc_task",
+        "wake_rex_no_echo",
+        "rex no-echo password guard",
+    );
+    fs::write(
+        state_dir.join("input_mode"),
+        r#"{"echo": false, "canonical": true, "signals": true}"#,
+    )
+    .expect("write no-echo input_mode");
+    let no_echo_report = run_tick(&cfg).await.expect("no-echo tick");
+    let no_echo_out = outcome_for(&no_echo_report, "executor", "wake_rex_no_echo");
+    assert_eq!(no_echo_out.status, EffectStatus::Failed);
+    assert!(
+        no_echo_out.card_id.is_some(),
+        "no-echo password prompt must open a Human Gate Decision Card immediately"
+    );
+    assert!(
+        no_echo_out.detail.contains("rex_no_echo_prompt=true"),
+        "unexpected no-echo failure detail: {}",
+        no_echo_out.detail
+    );
+    let calls = rex_calls(&log);
+    assert_all_calls_autostart(&calls);
+    assert_no_send_calls(&calls);
+    assert_eq!(
+        latest_effects(root)["wake_rex_no_echo"].status,
+        EffectStatus::Failed
+    );
+
+    // 2. Normal input_mode, program_status=working with live owner PID -> Deferred busy.
     enqueue_wake(
         root,
         "executor",
@@ -796,31 +835,6 @@ async fn rex_input_mode_no_echo_and_program_status_defer_then_deliver() {
         "wake_rex_osc",
         "rex readiness layers",
     );
-    let cfg = lane_config(&area, 4.0);
-
-    // 1. No-echo canonical password prompt -> Deferred rex_no_echo_prompt=true.
-    fs::write(
-        state_dir.join("input_mode"),
-        r#"{"echo": false, "canonical": true, "signals": true}"#,
-    )
-    .expect("write no-echo input_mode");
-    let no_echo_report = run_tick(&cfg).await.expect("no-echo tick");
-    let no_echo_out = outcome_for(&no_echo_report, "executor", "wake_rex_osc");
-    assert_eq!(no_echo_out.status, EffectStatus::Deferred);
-    assert!(
-        no_echo_out.detail.contains("rex_no_echo_prompt=true"),
-        "unexpected no-echo deferral detail: {}",
-        no_echo_out.detail
-    );
-    let calls = rex_calls(&log);
-    assert_all_calls_autostart(&calls);
-    assert_no_send_calls(&calls);
-    assert_eq!(
-        latest_effects(root)["wake_rex_osc"].status,
-        EffectStatus::Deferred
-    );
-
-    // 2. Normal input_mode, program_status=working with live owner PID -> Deferred busy.
     fs::write(
         state_dir.join("input_mode"),
         r#"{"echo": true, "canonical": true, "signals": true}"#,

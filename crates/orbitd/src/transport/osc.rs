@@ -78,6 +78,8 @@ pub struct OscPromptState {
     pub ready: bool,
     pub saw_ready_signal: bool,
     pub draft_non_empty: bool,
+    #[serde(default)]
+    pub saw_explicit_draft_signal: bool,
     pub last_osc_code: Option<u16>,
     pub raw_markers: Vec<String>,
     #[serde(default)]
@@ -87,6 +89,15 @@ pub struct OscPromptState {
 }
 
 impl OscPromptState {
+    /// Returns true when an explicit protocol signal (e.g. OSC 7577 `draft=0`) declared
+    /// that the input draft is empty — allowing transports to skip text-heuristic draft checks.
+    ///
+    /// Requires `last_osc_code == Some(7577)` so an older OSC 7577 line higher in scrollback
+    /// cannot mask a newer OSC 7501 turn or newly typed draft.
+    pub fn has_explicit_empty_draft(&self) -> bool {
+        self.saw_explicit_draft_signal && !self.draft_non_empty && self.last_osc_code == Some(7577)
+    }
+
     /// Returns true if any active OSC 7501 rev 0.4 record reports `working` or `blocked`,
     /// or a legacy/OSC 7577 signal explicitly marked the prompt busy.
     pub fn is_busy_or_blocked(&self) -> bool {
@@ -351,6 +362,7 @@ pub fn parse_osc_prompt_state(stream: &str) -> OscPromptState {
                         133 => {
                             let trimmed = rest.trim();
                             if trimmed == "A" || trimmed.starts_with("A;") {
+                                state.saw_explicit_draft_signal = false;
                                 state.records.retain(|_, r| {
                                     matches!(
                                         r.state,
@@ -395,13 +407,16 @@ fn parse_legacy_osc_tokens(state: &mut OscPromptState, rest: &str) {
             }
             "draft=0" | "draft=false" | "draft=empty" | "draft=" => {
                 state.draft_non_empty = false;
+                state.saw_explicit_draft_signal = true;
             }
             "draft=1" | "draft=true" | "draft=dirty" => {
                 state.draft_non_empty = true;
+                state.saw_explicit_draft_signal = true;
             }
             _ if lower.starts_with("draft=") => {
                 let val = &tok[6..];
                 state.draft_non_empty = !val.trim().is_empty();
+                state.saw_explicit_draft_signal = true;
             }
             _ => {}
         }
@@ -535,10 +550,96 @@ fn is_pi_model_status_row(text: &str) -> bool {
     t.contains("  ") && ends_with_thinking
 }
 
+/// Declarative input-box and prompt profile for a known agent harness.
+///
+/// Used by `has_unsent_draft_for_harness()` so each backend checks only the prompt/box
+/// signatures that actually belong to the bound harness instead of firing false-positive
+/// deferrals on unrelated output lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HarnessInputProfile {
+    pub harness: &'static str,
+    pub bordered_input_box: bool,
+    pub prompt_prefixes: &'static [&'static str],
+    pub bare_prompts: &'static [&'static str],
+}
+
+const DEFAULT_PROMPT_PREFIXES: &[&str] = &[
+    "> ", "❯ ", "› ", "$ ", "pi> ", "orbit> ", "codex> ", "claude> ",
+];
+const DEFAULT_BARE_PROMPTS: &[&str] = &[">", "❯", "›", "$"];
+
+const PI_PROMPT_PREFIXES: &[&str] = &["pi> ", "❯ ", "> "];
+const PI_BARE_PROMPTS: &[&str] = &[">", "❯"];
+
+const AGY_PROMPT_PREFIXES: &[&str] = &["> ", "❯ ", "orbit> "];
+const AGY_BARE_PROMPTS: &[&str] = &[">", "❯"];
+
+const CLAUDE_PROMPT_PREFIXES: &[&str] = &["❯ ", "> ", "claude> "];
+const CLAUDE_BARE_PROMPTS: &[&str] = &["❯", ">"];
+
+const CODEX_PROMPT_PREFIXES: &[&str] = &["› ", "❯ ", "> ", "codex> "];
+const CODEX_BARE_PROMPTS: &[&str] = &["›", "❯", ">"];
+
+const SHELL_PROMPT_PREFIXES: &[&str] = &["$ ", "% ", "# ", "❯ ", "> "];
+const SHELL_BARE_PROMPTS: &[&str] = &["$", "%", "#", "❯", ">"];
+
+/// Look up the input-box signature profile for a bound seat's `harness`.
+pub fn harness_input_profile(harness: Option<&str>) -> HarnessInputProfile {
+    match harness
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("pi") => HarnessInputProfile {
+            harness: "pi",
+            bordered_input_box: true,
+            prompt_prefixes: PI_PROMPT_PREFIXES,
+            bare_prompts: PI_BARE_PROMPTS,
+        },
+        Some("antigravity" | "agy") => HarnessInputProfile {
+            harness: "antigravity",
+            bordered_input_box: true,
+            prompt_prefixes: AGY_PROMPT_PREFIXES,
+            bare_prompts: AGY_BARE_PROMPTS,
+        },
+        Some("claude" | "claude-code") => HarnessInputProfile {
+            harness: "claude-code",
+            bordered_input_box: false,
+            prompt_prefixes: CLAUDE_PROMPT_PREFIXES,
+            bare_prompts: CLAUDE_BARE_PROMPTS,
+        },
+        Some("codex") => HarnessInputProfile {
+            harness: "codex",
+            bordered_input_box: false,
+            prompt_prefixes: CODEX_PROMPT_PREFIXES,
+            bare_prompts: CODEX_BARE_PROMPTS,
+        },
+        Some("shell" | "sh" | "bash" | "zsh" | "fish") => HarnessInputProfile {
+            harness: "shell",
+            bordered_input_box: false,
+            prompt_prefixes: SHELL_PROMPT_PREFIXES,
+            bare_prompts: SHELL_BARE_PROMPTS,
+        },
+        _ => HarnessInputProfile {
+            harness: "generic",
+            bordered_input_box: true,
+            prompt_prefixes: DEFAULT_PROMPT_PREFIXES,
+            bare_prompts: DEFAULT_BARE_PROMPTS,
+        },
+    }
+}
+
 /// Strip ANSI CSI/OSC escape sequences and check whether the visible prompt line or
 /// bordered TUI input box (`pi`, `agy`, `claude`, `codex`, standard shells) contains
 /// unsent human draft text (Tier 2 `draft_wait` safety check).
 pub fn has_unsent_draft(pane_text: &str) -> bool {
+    has_unsent_draft_for_harness(pane_text, None)
+}
+
+/// Harness-aware `draft_wait` input-box detector backed by [`harness_input_profile`].
+pub fn has_unsent_draft_for_harness(pane_text: &str, harness: Option<&str>) -> bool {
+    let profile = harness_input_profile(harness);
     let cleaned = strip_ansi_sequences(pane_text);
     let non_empty: Vec<&str> = cleaned
         .lines()
@@ -546,7 +647,9 @@ pub fn has_unsent_draft(pane_text: &str) -> bool {
         .filter(|line| !line.trim().is_empty())
         .collect();
 
-    if let Some(pi_input) = extract_pi_bordered_input_lines(&non_empty) {
+    if profile.bordered_input_box
+        && let Some(pi_input) = extract_pi_bordered_input_lines(&non_empty)
+    {
         return pi_input.iter().any(|line| !line.trim().is_empty());
     }
 
@@ -555,16 +658,105 @@ pub fn has_unsent_draft(pane_text: &str) -> bool {
         if is_tui_footer_chrome(trimmed) {
             continue;
         }
-        for prefix in ["> ", "❯ ", "$ ", "pi> ", "orbit> ", "codex> ", "claude> "] {
+        for prefix in profile.prompt_prefixes {
             if let Some(after) = trimmed.strip_prefix(prefix) {
                 return !after.trim().is_empty();
             }
         }
-        if matches!(trimmed, ">" | "❯" | "$") {
+        if profile.bare_prompts.contains(&trimmed) {
             return false;
         }
         // Reached non-footer, non-prompt output line — stop scanning upward.
         break;
+    }
+    false
+}
+
+/// Returns true when the visible bottom of the pane shows a clean, empty idle input prompt
+/// (empty Pi bordered box or bare prompt `>` / `❯` / `›` / `$` / `%` / `#` above footer chrome).
+fn has_empty_idle_prompt_at_bottom(non_empty: &[&str]) -> bool {
+    if let Some(pi_input) = extract_pi_bordered_input_lines(non_empty) {
+        return pi_input.iter().all(|line| line.trim().is_empty());
+    }
+    for line in non_empty.iter().rev().take(10) {
+        let trimmed = line.trim();
+        if is_tui_footer_chrome(trimmed) || is_pi_status_footer(trimmed) {
+            continue;
+        }
+        return matches!(
+            trimmed,
+            ">" | "❯" | "›" | "$" | "%" | "#" | "pi>" | "orbit>" | "codex>" | "claude>"
+        );
+    }
+    false
+}
+
+/// Detect active interactive approval / permission / choice modal prompts (`1. Allow once`,
+/// `❯ Allow always`, `Do you want to proceed? [y/N]`, `Enter to select`, etc.) so `orbitd`
+/// defers cleanly instead of typing a wake prompt into a live confirmation dialog.
+///
+/// Safety against permanent false positives:
+/// - If a clean empty idle input prompt is rendered at the bottom of the pane, returns `false`
+///   immediately so agent prose discussing permission options higher up never wedges wakes.
+/// - Anchors option/footer patterns to the active bottom lines (`<= 8` lines; `[y/N]` / `(y/n)`
+///   only on the bottom 2 non-chrome lines).
+pub fn has_interactive_modal_prompt(pane_text: &str) -> bool {
+    let cleaned = strip_ansi_sequences(pane_text);
+    let non_empty: Vec<&str> = cleaned
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if non_empty.is_empty() || has_empty_idle_prompt_at_bottom(&non_empty) {
+        return false;
+    }
+
+    let tail: Vec<&str> = non_empty.iter().rev().take(8).map(|s| s.trim()).collect();
+
+    // Bottom 2 non-chrome lines: yes/no confirmation prompts
+    let mut non_chrome_checked = 0usize;
+    for line in &tail {
+        if is_tui_footer_chrome(line) {
+            continue;
+        }
+        if line.ends_with("[y/N]")
+            || line.ends_with("[Y/n]")
+            || line.ends_with("(y/n)")
+            || line.ends_with("[y/N]:")
+            || line.ends_with("[Y/n]:")
+            || line.ends_with("(y/n):")
+        {
+            return true;
+        }
+        non_chrome_checked += 1;
+        if non_chrome_checked >= 2 {
+            break;
+        }
+    }
+
+    // Anchored TUI picker / permission modal chrome in the bottom 8 lines
+    for line in &tail {
+        let lower = line.to_ascii_lowercase();
+        let is_picker_footer = lower.contains("enter to select")
+            || lower.contains("to select · esc to cancel")
+            || lower.contains("use arrow keys")
+            || lower.contains("space to toggle")
+            || lower.contains("↑/↓ to navigate");
+        let is_anchored_option = (lower.starts_with("1.")
+            || lower.starts_with("2.")
+            || lower.starts_with("❯ ")
+            || lower.starts_with("> ")
+            || lower.starts_with("› ")
+            || lower.starts_with("[ ] ")
+            || lower.starts_with("[x] "))
+            && (lower.contains("allow once")
+                || lower.contains("allow always")
+                || lower.contains("allow for this session")
+                || lower.contains("yes, allow")
+                || lower.contains("deny"));
+        if is_picker_footer || is_anchored_option {
+            return true;
+        }
     }
     false
 }
@@ -593,12 +785,14 @@ pub fn prompt_contains_unsent_text(pane_text: &str, needle: &str) -> bool {
         if is_tui_footer_chrome(trimmed) {
             continue;
         }
-        for prefix in ["> ", "❯ ", "$ ", "pi> ", "orbit> ", "codex> ", "claude> "] {
+        for prefix in [
+            "> ", "❯ ", "› ", "$ ", "% ", "# ", "pi> ", "orbit> ", "codex> ", "claude> ",
+        ] {
             if let Some(after) = trimmed.strip_prefix(prefix) {
                 return after.contains(needle);
             }
         }
-        if matches!(trimmed, ">" | "❯" | "$") {
+        if matches!(trimmed, ">" | "❯" | "›" | "$" | "%" | "#") {
             return false;
         }
         break;
@@ -660,9 +854,10 @@ pub fn has_tui_busy_indicator(pane_text: &str) -> bool {
     for line in &tail {
         if is_tui_footer_chrome(line)
             || is_horizontal_divider(line)
-            || matches!(*line, ">" | "❯" | "$")
+            || matches!(*line, ">" | "❯" | "›" | "$")
             || line.starts_with("> ")
             || line.starts_with("❯ ")
+            || line.starts_with("› ")
             || is_pi_status_footer(line)
         {
             continue;
@@ -854,5 +1049,65 @@ Turn took 3m 41s
         let bad_stream = format!("\x1b]7501;state=working:id=bad:msg={bad_msg}\x1b\\");
         let st3 = parse_osc_prompt_state(&bad_stream);
         assert!(st3.records.is_empty());
+    }
+
+    #[test]
+    fn harness_input_profiles_and_explicit_osc7577_precedence() {
+        assert_eq!(harness_input_profile(Some("pi")).harness, "pi");
+        assert!(harness_input_profile(Some("pi")).bordered_input_box);
+        assert_eq!(
+            harness_input_profile(Some("claude-code")).harness,
+            "claude-code"
+        );
+        assert!(!harness_input_profile(Some("claude-code")).bordered_input_box);
+        assert_eq!(harness_input_profile(Some("codex")).harness, "codex");
+
+        // Claude-code profile ignores `$ ` shell-like output lines instead of false-positiving.
+        let claude_output = "Ran command:\n$ cargo test --workspace\n";
+        assert!(!has_unsent_draft_for_harness(
+            claude_output,
+            Some("claude-code")
+        ));
+        assert!(has_unsent_draft_for_harness(claude_output, Some("shell")));
+
+        // Codex profile detects `› ` unsent draft.
+        assert!(has_unsent_draft_for_harness(
+            "Output done\n› half typed codex draft",
+            Some("codex")
+        ));
+        assert!(!has_unsent_draft_for_harness(
+            "Output done\n› ",
+            Some("codex")
+        ));
+
+        // Explicit OSC 7577 `draft=0` reports has_explicit_empty_draft == true,
+        // whereas OSC 7501 `state=done` alone does NOT claim draft is empty.
+        let osc7577_empty = parse_osc_prompt_state("\x1b]7577;idle;draft=0\x1b\\");
+        assert!(osc7577_empty.has_explicit_empty_draft());
+        let osc7501_done = parse_osc_prompt_state("\x1b]7501;state=done:app=pi\x1b\\");
+        assert!(!osc7501_done.has_explicit_empty_draft());
+    }
+
+    #[test]
+    fn interactive_modal_prompt_detection() {
+        assert!(has_interactive_modal_prompt(
+            "Tool wants to run git push\n  1. Allow once\n  2. Deny\nEnter to select"
+        ));
+        assert!(has_interactive_modal_prompt(
+            "Do you want to proceed? [y/N]"
+        ));
+        assert!(has_interactive_modal_prompt(
+            "Choose transport:\n  > rex_block\nUse arrow keys · Space to toggle"
+        ));
+        assert!(!has_interactive_modal_prompt(
+            "All 46 tests passed.\n────────\n❯ "
+        ));
+        // Prose discussing permission dialogs ABOVE a clean empty idle prompt MUST NOT wedge wakes!
+        assert!(!has_interactive_modal_prompt(
+            "Summary: Allow once / Do you want to proceed [y/N] handled in osc.rs.\n────────\n❯ "
+        ));
+        assert!(!has_interactive_modal_prompt(
+            "Notes: Enter to select / Use arrow keys\n────────\n│   │\n────────\n"
+        ));
     }
 }

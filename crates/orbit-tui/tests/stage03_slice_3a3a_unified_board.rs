@@ -510,7 +510,9 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         kind: "wake".to_string(),
         summary: "run slice".to_string(),
         board_revision: "rev1".to_string(),
+        origin_event_id: None,
         op_id: None,
+        force: false,
     };
     fs::write(
         root.join(".orbit/inbox/executor.jsonl"),

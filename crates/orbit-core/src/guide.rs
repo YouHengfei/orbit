@@ -35,7 +35,7 @@ const TOPICS: &[GuideTopic] = &[
     },
     GuideTopic {
         name: "trust",
-        summary: "Local-first threat model and ~/.config/orbit/trust.json consent boundary",
+        summary: "Local-first threat model, trust.json sunset, and global-only executable path boundaries",
         content: include_str!("../../../SECURITY.md"),
     },
 ];

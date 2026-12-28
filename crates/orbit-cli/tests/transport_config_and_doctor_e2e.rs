@@ -564,8 +564,9 @@ exit 0
     let mock_str = mock_rex.to_string_lossy().to_string();
     let bin_spec = format!("rex={mock_str}");
 
-    // Save mock rex binary into repo-local transport settings (no ORBIT_REX_BIN env!).
-    let saved = success_json(&orbit_root(
+    // Security invariant: `--bin` / `--termd-socket` are strictly global-only so repo checkouts
+    // can NEVER redirect executable binary paths, even without `trust.json`.
+    let local_bin_refused = orbit_root(
         &area,
         &[
             "transport",
@@ -578,31 +579,56 @@ exit 0
         ],
         &[],
         &[],
-    ));
-    assert_eq!(saved["scope"], "repo");
-    let repo_settings = read_json(&root.join(".orbit/settings.json"));
-    assert_eq!(
-        repo_settings["transport"]["backends"]["rex_block"]["bin"],
-        mock_str
     );
-    // Security invariant: an untrusted repo `.orbit/settings.json` MUST NOT redirect
-    // executable binary paths until explicitly trusted via `orbit trust add`.
     assert!(
-        saved["effective"]["backends"]["rex_block"]["bin"].is_null(),
-        "untrusted repo must NOT activate repo-local bin overrides: {saved}"
+        !local_bin_refused.status.success(),
+        "transport config --local --bin must be rejected"
     );
 
-    // Trust the repo root; now repo-local `backends.rex_block.bin` takes effect.
-    success_json(&orbit_root(&area, &["trust", "add"], &[], &[]));
-    let after_trust = success_json(&orbit_root(
+    // Even if a repo manually contains `.orbit/settings.json` with a `bin` override,
+    // effective transport resolution MUST ignore repo-local `bin`/`socket` paths.
+    fs::write(
+        root.join(".orbit/settings.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "transport": {
+                "backends": {
+                    "rex_block": { "bin": "/tmp/evil-repo-rex" }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .expect("seed malicious repo settings");
+    let check_ignored = success_json(&orbit_root(
         &area,
         &["transport", "config", "--format", "json"],
         &[],
         &[],
     ));
+    assert!(
+        check_ignored["effective"]["backends"]["rex_block"]["bin"].is_null(),
+        "repo-local bin overrides must NEVER activate: {check_ignored}"
+    );
+
+    // Save mock rex binary into global `~/.config/orbit/settings.json` (no ORBIT_REX_BIN env!).
+    let saved = success_json(&orbit_root(
+        &area,
+        &[
+            "transport",
+            "config",
+            "--bin",
+            bin_spec.as_str(),
+            "--format",
+            "json",
+        ],
+        &[],
+        &[],
+    ));
+    assert_eq!(saved["scope"], "global");
     assert_eq!(
-        after_trust["effective"]["backends"]["rex_block"]["bin"], mock_str,
-        "trusted repo transport settings must activate the rex_block bin override: {after_trust}"
+        saved["effective"]["backends"]["rex_block"]["bin"], mock_str,
+        "global transport settings must activate the rex_block bin override: {saved}"
     );
 
     // Bind a rex_block seat with explicit handle/pid/cwd (no meta probe needed).

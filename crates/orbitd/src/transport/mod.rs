@@ -50,10 +50,11 @@ pub use herdr::{
 pub use native_termd::{NativeTermdTransport, parse_termd_handle, resolve_termd_socket};
 pub use orbit_pty::{OrbitPtyTransport, PtySession};
 pub use osc::{
-    OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, Osc7501BlockedKind,
-    Osc7501Record, Osc7501State, OscPromptState, has_tui_busy_indicator, has_unsent_draft,
-    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
-    strip_ansi_sequences,
+    HarnessInputProfile, OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES,
+    Osc7501BlockedKind, Osc7501Record, Osc7501State, OscPromptState, harness_input_profile,
+    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft,
+    has_unsent_draft_for_harness, normalize_screen_for_stability, parse_osc_prompt_state,
+    prompt_contains_unsent_text, strip_ansi_sequences,
 };
 pub use pi_rpc::PiRpcTransport;
 pub use rex::{
@@ -162,6 +163,9 @@ impl TransportConfig {
 /// Fixed UX boundary copy distinguishing Interactive Terminal seats from Headless ACP seats.
 pub const SEAT_MODEL_BOUNDARY_NOTE: &str = "Seat model boundary: Interactive Terminal seats (native_termd, herdr_pane, rex_block, tmux_pane) support live same-session window watching via `orbit watch`. Headless ACP seats (acp) run over stdio JSON-RPC and CANNOT attach a terminal window — monitor them in `orbit tui` Live tab or resume manually via the harness CLI.";
 
+/// Unified scrollback / copy-mode policy note surfaced in `orbit transport doctor`.
+pub const SCROLLBACK_POLICY_GUIDANCE: &str = "Scrollback / copy-mode policy: tmux_pane (pane_in_mode) and herdr_pane (scrolled_back) DEFER wakes until returned to bottom; rex_block keeps scrollback client-side (cannot observe server-side yet); native_termd keeps observer viewports non-disruptive without hijacking scroll or focus.";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TransportDoctorEntry {
     pub transport: TransportKind,
@@ -186,6 +190,7 @@ pub struct TransportDoctorReport {
     pub selected_seat_model_label: String,
     pub selection_reason: String,
     pub seat_model_guidance: String,
+    pub scrollback_guidance: String,
     pub entries: Vec<TransportDoctorEntry>,
 }
 
@@ -489,6 +494,7 @@ pub async fn diagnose_transports(root: Option<&Path>) -> TransportDoctorReport {
         selected_seat_model_label: selected_seat_model.display_label().to_string(),
         selection_reason,
         seat_model_guidance: SEAT_MODEL_BOUNDARY_NOTE.to_string(),
+        scrollback_guidance: SCROLLBACK_POLICY_GUIDANCE.to_string(),
         entries,
     }
 }
@@ -617,7 +623,9 @@ mod tests {
                 kind: "wake".to_string(),
                 summary: "wake".to_string(),
                 board_revision: String::new(),
+                origin_event_id: None,
                 op_id: None,
+                force: false,
             },
             session: SessionRecord {
                 task_id: "t1".to_string(),

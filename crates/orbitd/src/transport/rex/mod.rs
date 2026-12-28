@@ -9,7 +9,7 @@
 //! - Multi-layer readiness gate:
 //!   1. `block call -b <block> process` → dead (`last_exit != null`) fail-closed (`seat_offline`)
 //!      + bare-shell fail-closed (`seat_agent_exited`) when a known agent harness exits to shell.
-//!   2. `block call -b <block> input_mode` → defer (`rex_no_echo_prompt`) on hidden password prompts.
+//!   2. `block call -b <block> input_mode` → fail closed (`seat_password_prompt`) on hidden password prompts.
 //!   3. `block call -b <block> program_status` → native server-side OSC 7501 rev 0.4 status.
 //!   4. `capture -b <block> --trim --unwrap` (bounded trailing tail) → `draft_wait` & TUI busy heuristics.
 //!   5. 2-sample screen stability check when no explicit settled OSC status is present.
@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::transport::osc::{
-    has_tui_busy_indicator, has_unsent_draft, normalize_screen_for_stability,
-    parse_osc_prompt_state, prompt_contains_unsent_text,
+    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft_for_harness,
+    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
 };
 use crate::transport::tmux::{is_bare_shell_command, is_known_agent_harness};
 use crate::transport::{
@@ -347,7 +347,7 @@ fn resolve_rex_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_REX_BIN")
         && !env_bin.trim().is_empty()
     {
-        return env_bin;
+        return env_bin.trim().to_string();
     }
     if let Some(c) = cfg
         && let Some(bin) = c.rex_bin.as_deref().filter(|s| !s.trim().is_empty())
@@ -929,7 +929,7 @@ impl WakeTransport for RexBlockTransport {
                 };
             }
 
-            // Layer 2: Input mode guard (Unix no-echo canonical password prompt → defer)
+            // Layer 2: Input mode guard (Unix no-echo canonical password prompt → fail closed Decision Card)
             let mut input_mode: Option<RexInputMode> = None;
             if let Ok(im_out) = run_rex_with_timeout(
                 &rex_bin,
@@ -951,9 +951,11 @@ impl WakeTransport for RexBlockTransport {
             {
                 if im.echo == Some(false) && im.canonical == Some(true) {
                     return ReadinessReport {
-                        state: ReadinessState::Deferred,
+                        state: ReadinessState::FailedClosed {
+                            reason: "seat_password_prompt".to_string(),
+                        },
                         detail: format!(
-                            "draft_wait deferred rex injection on block {block_id} (rex_no_echo_prompt=true)"
+                            "rex block {block_id} is waiting on a hidden password/no-echo prompt (rex_no_echo_prompt=true); answer or clear the prompt before waking"
                         ),
                         payload: Some(json!({
                             "block_id": block_id,
@@ -1055,17 +1057,21 @@ impl WakeTransport for RexBlockTransport {
             };
             let tail = tail_capture_lines(&capture_raw, REX_CAPTURE_TAIL_LINES);
             let osc = parse_osc_prompt_state(tail);
-            let draft_detected = osc.draft_non_empty || has_unsent_draft(tail);
+            let modal_detected = has_interactive_modal_prompt(tail);
+            let draft_detected = osc.draft_non_empty
+                || (!osc.has_explicit_empty_draft()
+                    && has_unsent_draft_for_harness(tail, ctx.session.harness.as_deref()));
             let busy_detected = osc.is_busy_or_blocked() || has_tui_busy_indicator(tail);
-            if draft_detected || busy_detected {
+            if modal_detected || draft_detected || busy_detected {
                 return ReadinessReport {
                     state: ReadinessState::Deferred,
                     detail: format!(
-                        "draft_wait deferred rex injection on block {block_id} (draft_non_empty={draft_detected}, busy={busy_detected})"
+                        "draft_wait deferred rex injection on block {block_id} (modal_prompt={modal_detected}, draft_non_empty={draft_detected}, busy={busy_detected})"
                     ),
                     payload: Some(json!({
                         "block_id": block_id,
                         "server": server,
+                        "modal_prompt": modal_detected,
                         "draft_non_empty": draft_detected,
                         "busy": busy_detected,
                         "program_status": program_status,
@@ -1095,20 +1101,24 @@ impl WakeTransport for RexBlockTransport {
                     let capture2 = String::from_utf8_lossy(&out2.stdout).to_string();
                     let tail2 = tail_capture_lines(&capture2, REX_CAPTURE_TAIL_LINES);
                     let osc2 = parse_osc_prompt_state(tail2);
-                    let draft2 = osc2.draft_non_empty || has_unsent_draft(tail2);
+                    let modal2 = has_interactive_modal_prompt(tail2);
+                    let draft2 = osc2.draft_non_empty
+                        || (!osc2.has_explicit_empty_draft()
+                            && has_unsent_draft_for_harness(tail2, ctx.session.harness.as_deref()));
                     let busy2 = osc2.is_busy_or_blocked() || has_tui_busy_indicator(tail2);
                     let second_norm = normalize_screen_for_stability(tail2);
-                    if draft2 || busy2 || second_norm != first_norm {
+                    if modal2 || draft2 || busy2 || second_norm != first_norm {
                         let streaming = second_norm != first_norm;
                         return ReadinessReport {
                             state: ReadinessState::Deferred,
                             detail: format!(
-                                "draft_wait deferred rex injection on block {block_id} (pane_streaming={streaming}, draft_non_empty={draft2}, busy={busy2})"
+                                "draft_wait deferred rex injection on block {block_id} (pane_streaming={streaming}, modal_prompt={modal2}, draft_non_empty={draft2}, busy={busy2})"
                             ),
                             payload: Some(json!({
                                 "block_id": block_id,
                                 "server": server,
                                 "pane_streaming": streaming,
+                                "modal_prompt": modal2,
                                 "draft_non_empty": draft2,
                                 "busy": busy2,
                                 "program_status": program_status,

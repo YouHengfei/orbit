@@ -1,4 +1,4 @@
-//! Trust-gated transition hooks (`.orbit/hooks/<event>`) and built-in notification
+//! Transition hooks (`.orbit/hooks/<event>`) and built-in notification
 //! webhook payload formatters (`Bark`, `ntfy`, `Feishu`, `Telegram`).
 
 use std::path::Path;
@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use orbit_core::OrbitError;
 use orbit_core::root::safe_relative_path;
-use orbit_core::v5::policy::require_trusted_for_automation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -114,24 +113,29 @@ pub struct HookRunReport {
     pub executed: Vec<HookExecution>,
 }
 
-/// Execute matching `.orbit/hooks/<event>` script ONLY when `root` is explicitly trusted
-/// in `~/.config/orbit/trust.json` (`ORBIT_TRUST_FILE` override supported).
+async fn is_git_tracked_file(root: &Path, rel: &str) -> bool {
+    if !root.join(".git").exists() {
+        return false;
+    }
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root)
+        .args(["ls-files", "--error-unmatch", "--", rel])
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
+        Ok(Ok(out)) => out.status.success(),
+        _ => false,
+    }
+}
+
+/// Execute matching `.orbit/hooks/<event>` script under the repository root.
 pub async fn run_transition_hooks(
     root: &Path,
     event: HookEvent,
     task_id: &str,
     payload: &Value,
-    explicit_trust_file: Option<&Path>,
+    _explicit_trust_file: Option<&Path>,
     timeout_secs: f64,
 ) -> Result<HookRunReport, OrbitError> {
-    if require_trusted_for_automation(root, explicit_trust_file).is_err() {
-        return Ok(HookRunReport {
-            event: event.as_str().to_string(),
-            skipped_untrusted: true,
-            executed: Vec::new(),
-        });
-    }
-
     let candidates = [
         format!(".orbit/hooks/{}", event.as_str()),
         format!(".orbit/hooks/{}.sh", event.as_str()),
@@ -146,6 +150,11 @@ pub async fn run_transition_hooks(
             Ok(p) if p.is_file() => p,
             _ => continue,
         };
+        // Security: never execute a hook script that was force-committed into Git by an
+        // untrusted repository checkout (`.orbit/` is gitignored and local-only).
+        if is_git_tracked_file(root, &rel).await {
+            continue;
+        }
 
         let mut cmd = if rel.ends_with(".sh") {
             let mut c = Command::new("sh");

@@ -108,18 +108,28 @@ impl PtySession {
         Ok(())
     }
 
-    /// Injects wake prompt ONLY when `OSC 7501`/`7577` and visible prompt line confirm
-    /// there is no unsent human draft (`draft_wait`). Returns `Ok(false)` when deferred!
-    pub fn try_inject_wake(&mut self, prompt_text: &str) -> Result<bool, OrbitError> {
-        let text = self.transcript();
-        let osc = parse_osc_prompt_state(&text);
-        if osc.draft_non_empty || osc.is_busy_or_blocked() || has_unsent_draft(&text) {
-            return Ok(false);
+    /// Injects wake prompt when `force == true` or when `OSC 7501`/`7577` and visible prompt line
+    /// confirm there is no unsent human draft (`draft_wait`). Returns `Ok(false)` when deferred!
+    pub fn try_inject_wake_with_force(
+        &mut self,
+        prompt_text: &str,
+        force: bool,
+    ) -> Result<bool, OrbitError> {
+        if !force {
+            let text = self.transcript();
+            let osc = parse_osc_prompt_state(&text);
+            if osc.draft_non_empty || osc.is_busy_or_blocked() || has_unsent_draft(&text) {
+                return Ok(false);
+            }
         }
         let line = format!("{prompt_text}\r");
         self.writer.write_all(line.as_bytes())?;
         self.writer.flush()?;
         Ok(true)
+    }
+
+    pub fn try_inject_wake(&mut self, prompt_text: &str) -> Result<bool, OrbitError> {
+        self.try_inject_wake_with_force(prompt_text, false)
     }
 
     pub fn kill(&mut self) {
@@ -166,6 +176,7 @@ impl WakeTransport for OrbitPtyTransport {
 
             let root = ctx.root.clone();
             let prompt = ctx.prompt_text.clone();
+            let force = ctx.ticket.force;
             let timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 20.0));
             let res = tokio::task::spawn_blocking(move || {
                 let mut pty = PtySession::spawn(&argv[0], &argv[1..], &root)?;
@@ -178,7 +189,7 @@ impl WakeTransport for OrbitPtyTransport {
                     std::thread::sleep(Duration::from_millis(15));
                 }
                 let osc_before = pty.prompt_state();
-                if !pty.try_inject_wake(&prompt)? {
+                if !pty.try_inject_wake_with_force(&prompt, force)? {
                     pty.kill();
                     return Ok::<DeliveryReceipt, OrbitError>(DeliveryReceipt {
                         transport: TransportKind::OrbitPty,

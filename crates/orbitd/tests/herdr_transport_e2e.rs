@@ -227,7 +227,9 @@ fn enqueue_wake(root: &Path, role: &str, task_id: &str, ticket_id: &str, summary
             kind: "wake".to_string(),
             summary: summary.to_string(),
             board_revision: state.board_revision,
+            origin_event_id: None,
             op_id: None,
+            force: false,
         },
     )
     .expect("append wake ticket");
@@ -729,8 +731,8 @@ async fn herdr_guards_scrollback_offline_bare_shell_and_unreachable() {
     assert_no_send_calls(&calls);
     assert_eq!(
         calls.len(),
-        6,
-        "expected 4 pane get calls + 2 process-info probes (scroll/offline/shell/unreachable): {calls:?}"
+        7,
+        "expected 4 pane get calls + 3 process-info probes (offline/bare-shell guard runs before scrollback defer): {calls:?}"
     );
     let tails: Vec<Vec<String>> = calls.iter().map(|c| herdr_tail(c).to_vec()).collect();
     let get_count = tails
@@ -743,8 +745,8 @@ async fn herdr_guards_scrollback_offline_bare_shell_and_unreachable() {
         .count();
     assert_eq!(get_count, 4, "expected one pane get per task: {tails:?}");
     assert_eq!(
-        proc_count, 2,
-        "only offline + bare-shell panes should reach process-info (scrollback defers, get failure stops): {tails:?}"
+        proc_count, 3,
+        "scrollback, offline, and bare-shell panes all run process-info before scrollback defer (get failure stops): {tails:?}"
     );
     assert!(
         tails

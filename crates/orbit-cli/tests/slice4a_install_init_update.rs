@@ -1075,8 +1075,8 @@ fn scenario_04_untrusted_vs_trusted_gate_after_init() {
     assert_eq!(task["execution_mode"], "manual");
     assert!(!area.trust_file.exists(), "init must not auto-trust repo");
 
-    // Untrusted: always-on is refused exit 2 untrusted_project.
-    let refused = orbit_root(
+    // trust.json is sunset: always-on succeeds directly after `orbit init` without `orbit trust add`.
+    let always_on_direct = success_json(&orbit_root(
         &area,
         &repo,
         &[
@@ -1087,26 +1087,24 @@ fn scenario_04_untrusted_vs_trusted_gate_after_init() {
             "planner/p1",
             "--execution",
             "always-on",
+            "--max-hops",
+            "4",
+            "--confirm-wake",
+            "false",
         ],
-    );
-    assert_exit(&refused, 2);
-    let refused_err = stderr_json(&refused);
-    assert_eq!(refused_err["exit_code"], 2);
-    assert_eq!(refused_err["code"], "untrusted_project");
+    ));
+    assert_eq!(always_on_direct["execution_mode"], "always_on");
+    assert_eq!(always_on_direct["max_hops"], 4);
+    assert_eq!(always_on_direct["confirm_wake"], false);
     assert!(
-        refused_err["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("not trusted")
+        !area.trust_file.exists(),
+        "mode must not require or create trust.json"
     );
-    assert_eq!(
-        read_json(&repo.join(".orbit/tasks/gate_task/state.json"))["execution_mode"],
-        "manual"
-    );
-    let trust_check_before = success_json(&orbit_root(&area, &repo, &["trust", "check"]));
-    assert_eq!(trust_check_before["trusted"], false);
+    let trust_check = success_json(&orbit_root(&area, &repo, &["trust", "check"]));
+    assert_eq!(trust_check["trusted"], true);
+    assert_eq!(trust_check["sunset"], true);
 
-    // Passive reads and manual handoffs work immediately without trust.
+    // Passive reads and manual handoffs continue working cleanly.
     let status = success_json(&orbit_root(
         &area,
         &repo,
@@ -1138,7 +1136,7 @@ fn scenario_04_untrusted_vs_trusted_gate_after_init() {
             "--by",
             "planner/p1",
             "--msg",
-            "manual handoff works untrusted",
+            "manual handoff works cleanly",
             "--state",
             "ready",
             "--next",
@@ -1151,20 +1149,20 @@ fn scenario_04_untrusted_vs_trusted_gate_after_init() {
     assert!(
         fs::read_to_string(repo.join(".orbit/tasks/gate_task/state.md"))
             .expect("hot state.md")
-            .contains("manual handoff works untrusted")
+            .contains("manual handoff works cleanly")
     );
 
-    // Trust explicitly via orbit trust add, then always-on succeeds.
+    // Deprecated `orbit trust` commands remain safe no-ops and always-on stays directly toggleable.
     let added = success_json(&orbit_root(
         &area,
         &repo,
-        &["trust", "add", "--note", "slice4a gate"],
+        &["trust", "add", "--note", "slice4a sunset"],
     ));
     assert_eq!(added["trusted"], true);
-    assert!(area.trust_file.is_file());
-    let trust_check_after = success_json(&orbit_root(&area, &repo, &["trust", "check"]));
-    assert_eq!(trust_check_after["trusted"], true);
-    let trusted_mode = success_json(&orbit_root(
+    assert_eq!(added["sunset"], true);
+    let removed = success_json(&orbit_root(&area, &repo, &["trust", "remove"]));
+    assert_eq!(removed["sunset"], true);
+    let enabled_again = success_json(&orbit_root(
         &area,
         &repo,
         &[
@@ -1177,35 +1175,12 @@ fn scenario_04_untrusted_vs_trusted_gate_after_init() {
             "always-on",
             "--max-hops",
             "4",
-            "--confirm-wake",
-            "false",
         ],
     ));
-    assert_eq!(trusted_mode["execution_mode"], "always_on");
-    assert_eq!(trusted_mode["max_hops"], 4);
-    assert_eq!(trusted_mode["confirm_wake"], false);
-    let state_trusted = read_json(&repo.join(".orbit/tasks/gate_task/state.json"));
-    assert_eq!(state_trusted["execution_mode"], "always_on");
-    assert_eq!(state_trusted["max_hops"], 4);
-
-    // Removing trust closes the gate again.
-    let removed = success_json(&orbit_root(&area, &repo, &["trust", "remove"]));
-    assert_eq!(removed["trusted"], false);
-    let refused_again = orbit_root(
-        &area,
-        &repo,
-        &[
-            "mode",
-            "--task",
-            "gate_task",
-            "--by",
-            "planner/p1",
-            "--execution",
-            "always-on",
-        ],
-    );
-    assert_exit(&refused_again, 2);
-    assert_eq!(stderr_json(&refused_again)["code"], "untrusted_project");
+    assert_eq!(enabled_again["execution_mode"], "always_on");
+    let state_enabled = read_json(&repo.join(".orbit/tasks/gate_task/state.json"));
+    assert_eq!(state_enabled["execution_mode"], "always_on");
+    assert_eq!(state_enabled["max_hops"], 4);
 }
 
 #[test]

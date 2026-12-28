@@ -26,7 +26,6 @@ use orbit_core::v4::{
     CoordBridge, DecideRequest, HandoffRequest, ReleaseRequest, read_global_status,
 };
 use orbit_core::v5::evaluate_pid_liveness;
-use orbit_core::v5::policy::is_root_trusted;
 use orbit_core::v5::schema::{
     CardStatus, ExecutionMode, InboxMessage, LivenessState, TaskStateV5, V5_CLAIMS_REL,
     V5_SESSIONS_REL, V5_STATE_FILE, WorkState,
@@ -165,12 +164,74 @@ pub enum HarnessTurnState {
     Unavailable,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredWakeInfo {
+    pub ticket_id: String,
+    pub task_id: String,
+    pub target_role: String,
+    pub reason: String,
+    pub detail: String,
+    pub deferred_since_ms: Option<u64>,
+    pub next_retry_at_ms: Option<u64>,
+    pub consecutive_defers: Option<u32>,
+}
+
+impl DeferredWakeInfo {
+    pub fn compact_label(&self, now_ms: u64, daemon_running: bool, ascii: bool) -> String {
+        let sep = if ascii { " | " } else { " · " };
+        let retry = if !daemon_running {
+            "daemon stopped".to_string()
+        } else {
+            match self.next_retry_at_ms {
+                Some(at) if at > now_ms => {
+                    let rem_ms = at.saturating_sub(now_ms);
+                    if rem_ms < 1000 {
+                        format!("retry in {rem_ms}ms")
+                    } else {
+                        format!("retry in {}s", rem_ms.div_ceil(1000))
+                    }
+                }
+                Some(_) => "retry soon".to_string(),
+                None => "waiting".to_string(),
+            }
+        };
+        format!("deferred ({}){sep}{retry}", self.reason)
+    }
+
+    pub fn short_inline_label(&self, now_ms: u64, daemon_running: bool) -> String {
+        if !daemon_running {
+            return format!("{} paused", self.reason);
+        }
+        match self.next_retry_at_ms {
+            Some(at) if at > now_ms => {
+                let rem_ms = at.saturating_sub(now_ms);
+                if rem_ms < 1000 {
+                    format!("{} {}ms", self.reason, rem_ms)
+                } else {
+                    format!("{} {}s", self.reason, rem_ms.div_ceil(1000))
+                }
+            }
+            _ => format!("{} soon", self.reason),
+        }
+    }
+
+    fn sort_key(&self) -> (u64, u64) {
+        (
+            self.deferred_since_ms.unwrap_or(0),
+            self.next_retry_at_ms.unwrap_or(0),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveRuntimeState {
     pub daemon_running: bool,
     pub daemon_pid: Option<u32>,
     pub role_activity: BTreeMap<String, RoleActivity>,
     pub pending_inbox: BTreeMap<String, usize>,
+    pub deferred_wakes: BTreeMap<String, DeferredWakeInfo>,
+    /// Repo-wide active deferred wakes keyed by `(task_id, role)` for multi-task Live views.
+    pub all_deferred_wakes: BTreeMap<(String, String), DeferredWakeInfo>,
     pub in_flight_roles: Vec<String>,
     pub waiting_user_roles: Vec<String>,
     pub settled_tickets: BTreeSet<String>,
@@ -199,6 +260,8 @@ pub struct DaemonRuntimeSnapshot {
     pub daemon_pid: Option<u32>,
     /// `ticket_id -> (task_id, target_role, latest_status)`
     pub ticket_latest_status: BTreeMap<String, (String, String, String)>,
+    /// `ticket_id -> latest DeferredWakeInfo` (for active non-terminal `deferred` tickets)
+    pub deferred_by_ticket: BTreeMap<String, DeferredWakeInfo>,
     pub settled_tickets: BTreeSet<String>,
     /// `(task_id, role) -> pending_wake_count`
     pub pending_by_task_role: BTreeMap<(String, String), usize>,
@@ -244,12 +307,65 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
                     tid.to_string(),
                     (task.to_string(), role.to_string(), status.to_string()),
                 );
+                if status == "deferred" {
+                    let detail = val
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let reason = val
+                        .get("defer_reason")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            let lower = detail.to_ascii_lowercase();
+                            if lower.contains("copy_mode") {
+                                "copy_mode".to_string()
+                            } else if lower.contains("scrolled_back") {
+                                "scroll".to_string()
+                            } else if lower.contains("modal_prompt=true") {
+                                "modal".to_string()
+                            } else if lower.contains("draft_non_empty=true") {
+                                "draft".to_string()
+                            } else if lower.contains("busy=true")
+                                || lower.contains("program_status_busy")
+                                || lower.contains("agent_status_busy")
+                            {
+                                "busy".to_string()
+                            } else if lower.contains("pane_streaming=true") {
+                                "streaming".to_string()
+                            } else {
+                                "deferred".to_string()
+                            }
+                        });
+                    snap.deferred_by_ticket.insert(
+                        tid.to_string(),
+                        DeferredWakeInfo {
+                            ticket_id: tid.to_string(),
+                            task_id: task.to_string(),
+                            target_role: role.to_string(),
+                            reason,
+                            detail,
+                            deferred_since_ms: val.get("deferred_since_ms").and_then(Value::as_u64),
+                            next_retry_at_ms: val.get("next_retry_at_ms").and_then(Value::as_u64),
+                            consecutive_defers: val
+                                .get("consecutive_defers")
+                                .and_then(Value::as_u64)
+                                .and_then(|n| u32::try_from(n).ok()),
+                        },
+                    );
+                } else {
+                    snap.deferred_by_ticket.remove(tid);
+                }
             }
         }
     }
 
     for (ticket_id, (_, _, status)) in &snap.ticket_latest_status {
-        if status != "in_flight" {
+        if matches!(
+            status.as_str(),
+            "delivered" | "superseded" | "failed" | "unverifiable"
+        ) {
             snap.settled_tickets.insert(ticket_id.clone());
         }
     }
@@ -359,6 +475,25 @@ pub fn compute_task_live_runtime(
     for (etask, role, status) in daemon.ticket_latest_status.values() {
         if status == "in_flight" && daemon.daemon_running && task_id.is_none_or(|t| t == etask) {
             in_flight_roles.insert(role.clone());
+        }
+    }
+    for dw in daemon.deferred_by_ticket.values() {
+        let all_key = (dw.task_id.clone(), dw.target_role.clone());
+        let replace_all = rt
+            .all_deferred_wakes
+            .get(&all_key)
+            .is_none_or(|cur| dw.sort_key() >= cur.sort_key());
+        if replace_all {
+            rt.all_deferred_wakes.insert(all_key, dw.clone());
+        }
+        if task_id.is_none_or(|t| t == dw.task_id) {
+            let replace = rt
+                .deferred_wakes
+                .get(&dw.target_role)
+                .is_none_or(|cur| dw.sort_key() >= cur.sort_key());
+            if replace {
+                rt.deferred_wakes.insert(dw.target_role.clone(), dw.clone());
+            }
         }
     }
 
@@ -849,9 +984,9 @@ pub fn stage_is_completed_with_progress_and_header(
     header_done || stage_number_from_stem(&v5.stage).is_some_and(|active_num| num < active_num)
 }
 
-/// Strictly read-only trust check against `~/.config/orbit/trust.json` (`ORBIT_TRUST_FILE` override).
-pub fn load_repo_trusted(root: &Path) -> bool {
-    is_root_trusted(root, None).unwrap_or(false)
+/// Deprecated compatibility helper (`trust.json` has been sunset; `always-on` is enabled directly).
+pub fn load_repo_trusted(_root: &Path) -> bool {
+    true
 }
 
 /// Probe the bound seat's local harness session transcript (progressive tail-only `256 KiB`–`1 MiB`,
@@ -1796,6 +1931,7 @@ pub fn execute_wake_role(root: &Path, req: &WakeRoleAction) -> MutationOutcome {
             summary: req.summary.clone(),
             ticket_prefix: Some("wake_tui_".to_string()),
             trust_file: None,
+            force: false,
         },
         2.0,
     ) {

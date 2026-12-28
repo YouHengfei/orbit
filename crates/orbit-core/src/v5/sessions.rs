@@ -14,7 +14,6 @@ use crate::root::{safe_relative_path, validate_canonical_root};
 use crate::storage::{EventQuery, JsonlDirStorage, OpenMode, Storage};
 use crate::v4::reader::{check_task, sha256_hex};
 use crate::v5::acp_catalog::is_local_host;
-use crate::v5::policy::require_trusted_for_automation;
 use crate::v5::projector::render_hot_state_md_with_root;
 use crate::v5::schema::{
     AcpPermissionPolicy, EventKind, ExecutionMode, LivenessState, OrbitEvent, RoleSeat,
@@ -466,7 +465,8 @@ pub fn unbind_role(
 }
 
 /// Update `execution_mode` (`manual` | `always-on`), `max_hops`, `restart_limit`,
-/// and `confirm_wake` on a v5 task. Enforces `trust.json` before enabling `always-on`.
+/// and `confirm_wake` on a v5 task. Enabling `always-on` is executable directly without
+/// a separate `trust.json` allowlist step.
 #[allow(clippy::too_many_arguments)]
 pub fn set_task_execution_policy(
     root: &Path,
@@ -477,15 +477,12 @@ pub fn set_task_execution_policy(
     restart_limit: Option<u32>,
     confirm_wake: Option<bool>,
     reset_hops: bool,
-    explicit_trust_file: Option<&Path>,
+    _explicit_trust_file: Option<&Path>,
     timeout_secs: f64,
 ) -> Result<TaskStateV5, OrbitError> {
     let canonical = validate_canonical_root(root)?;
     check_task(task_id)?;
     check_actor(actor)?;
-    if execution_mode == ExecutionMode::AlwaysOn {
-        require_trusted_for_automation(&canonical, explicit_trust_file)?;
-    }
 
     let task_state_rel = format!(".orbit/tasks/{task_id}/{V5_STATE_FILE}");
     let _task_lock = AdvisoryLock::acquire(&canonical, &task_state_rel, timeout_secs)?;

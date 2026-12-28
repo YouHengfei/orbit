@@ -173,7 +173,9 @@ fn inbox_message(id: &str, task_id: &str, role: &str, summary: &str) -> InboxMes
         kind: "handoff".to_string(),
         summary: summary.to_string(),
         board_revision: "rev123456789".to_string(),
+        origin_event_id: None,
         op_id: None,
+        force: false,
     }
 }
 

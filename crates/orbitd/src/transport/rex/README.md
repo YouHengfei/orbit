@@ -86,7 +86,7 @@ Rex exposes significantly richer structured state than `tmux`. Readiness MUST ev
 
 #### Layer 2 — Terminal Input & Screen Mode Guard (`input_mode`, `modes`)
 - **`com.superlogical.terminal.input_mode` (Unix):** Returns `{"echo": bool, "canonical": bool, "signals": bool}` (returns `not_found` on Windows — treat as optional).
-  - If `echo == false && canonical == true` (e.g., password / sudo / secret prompt) → `Deferred` (`rex_no_echo_prompt`) — never inject wake text into a hidden credential prompt!
+  - If `echo == false && canonical == true` (e.g., password / sudo / secret prompt) → `FailedClosed { reason: "seat_password_prompt" }` (opens an immediate Human Gate Decision Card instead of deferring forever) — never inject wake text into a hidden credential prompt!
 - **`com.superlogical.terminal.modes`:** Returns `{"screen": "primary" | "alternate", "modes": [...]}` (does not wake an idle terminal). Useful for recognizing full-screen TUIs (`alternate`) and `bracketed_paste` (mode `2004`).
 
 #### Layer 3 — Native OSC 7501 Program Status (`com.superlogical.terminal.program_status`)
@@ -167,7 +167,7 @@ Rex has two complementary watch actions depending on whether a desktop Rex clien
 
 | Area | Behavior / Limitation in Rex `1.0.1` (`api_revision: 31`) | Orbit Mitigation |
 |---|---|---|
-| **Copy-mode detection** | `pane.copy_mode.*` is client-side in Rex Mac; the server does **not** expose a `pane_in_mode` flag like `tmux`. | Rely on `input_mode`, `program_status`, `draft_wait`, and 2-sample stability; revisit if a future Rex API revision exposes client copy-mode state. |
+| **Copy-mode / scrollback detection** | `pane.copy_mode.*` and scrollback offset are client-side in Rex Mac; the server does **not** expose a `pane_in_mode` or `scroll.offset_from_bottom` flag like `tmux`/`herdr`. | Clearly disclosed in `orbit transport doctor` (`scrollback_guidance`); rely on `input_mode`, `program_status`, harness `draft_wait`, modal guard, and 2-sample stability; will unify to `DEFERRED until at bottom` if a future Rex API revision exposes scrollback state. |
 | **Scrollback size in `capture`** | `rex capture` dumps full scrollback (up to 64 MiB). | Prefer `com.superlogical.terminal.format` with bounded tail or slice trailing bytes/lines immediately; never buffer unbounded scrollback in memory. |
 | **`--autostart` default** | `rex` CLI defaults `--autostart=true`. | Always pass `--autostart=false` in all Orbit probe/check/deliver commands. |
 | **`block inspect` vs `block call` flags** | `block inspect <BLOCK>` is positional; `block call -b <BLOCK>` uses `-b`. | Keep CLI wrapper helpers strictly tested against mock and live Rex. |

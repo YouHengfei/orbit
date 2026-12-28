@@ -339,15 +339,14 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
     assert_eq!(reviewer_sess.liveness, LivenessState::Exited);
     assert_eq!(reviewer_sess.transport, TransportKind::ColdResume);
 
-    // Manual + untrusted render: dedicated roster strip keeps all 4 roles unclipped.
+    // Manual render: dedicated roster strip keeps all 4 roles unclipped (no trust badge clutter).
     let manual = fixture_state(root, "roster_task", false, 220, 50);
-    assert!(!manual.repo_trusted);
     let manual_screen = render_screen(&manual, 220, 50);
     assert!(!manual_screen.contains("· v4 ·"));
     assert!(manual_screen.contains("Role Seat Roster"));
     assert!(manual_screen.contains("M mode · W wake · U unbind"));
     assert!(manual_screen.contains("manual"));
-    assert!(manual_screen.contains("untrusted"));
+    assert!(!manual_screen.contains("untrusted"));
     for token in [
         "planner",
         "planner/p1",
@@ -367,20 +366,12 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
         );
     }
 
-    // Trusted + always-on render shows hops, trusted indicator, and all badges survive long paths.
-    trust_root(
-        root,
-        Some("slice3c roster".to_string()),
-        Some(&tmp.trust_file),
-    )
-    .expect("trust fixture root");
+    // Always-on render works directly without trust.json and shows hops + all seat badges.
     enable_always_on(root, &tmp.trust_file, "roster_task", 6);
     increment_task_hop_count(root, "roster_task", 5.0).expect("increment hop count");
     let auto = fixture_state(root, "roster_task", false, 220, 50);
-    assert!(auto.repo_trusted);
     let auto_screen = render_screen(&auto, 220, 50);
     assert!(auto_screen.contains("always-on · wakes 1/6"));
-    assert!(auto_screen.contains("trusted"));
     for token in [
         "planner",
         "planner/p1",
@@ -419,56 +410,21 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
     );
 
     let mut state = fixture_state(root, "mode_task", false, 160, 50);
-    assert!(!state.repo_trusted);
     let initial_screen = render_screen(&state, 160, 50);
     assert!(initial_screen.contains("manual"));
-    assert!(initial_screen.contains("untrusted"));
+    assert!(!initial_screen.contains("untrusted"));
     assert_eq!(
         task_state(root, "mode_task").execution_mode,
         ExecutionMode::Manual
     );
 
-    // Untrusted: M emits action, execute refuses, error toast shown, disk untouched.
-    let actions = press(&mut state, KeyCode::Char('M'));
-    let denied_req = take_toggle(actions);
-    assert_eq!(denied_req.task_id, "mode_task");
-    assert_eq!(denied_req.target_mode, ExecutionMode::AlwaysOn);
-    let denied = execute_toggle_mode(root, &denied_req);
-    assert!(!denied.ok, "untrusted toggle must fail: {denied:?}");
-    assert_eq!(denied.exit_code, 2);
-    assert_eq!(denied.label, "mode");
-    assert!(
-        denied.message.contains("not trusted"),
-        "unexpected error: {}",
-        denied.message
-    );
-    assert_eq!(
-        task_state(root, "mode_task").execution_mode,
-        ExecutionMode::Manual
-    );
-    let follow = state.reduce(AppEvent::MutationDone(denied));
-    assert!(follow.is_empty());
-    assert!(state.modal.is_none());
-    let toast = state.toast.as_ref().expect("untrusted mode toast");
-    assert_eq!(toast.level, ToastLevel::Error);
-    assert!(toast.text.contains("not trusted"));
-    assert!(
-        render_screen(&state, 160, 50).contains("not trusted"),
-        "error toast should render"
-    );
-
-    // Trust the root: M now succeeds and updates state.json + roster strip.
-    trust_root(
-        root,
-        Some("slice3c mode".to_string()),
-        Some(&tmp.trust_file),
-    )
-    .expect("trust fixture root");
+    // trust.json is sunset: M succeeds directly without needing `orbit trust add`.
     let actions = press(&mut state, KeyCode::Char('M'));
     let allow_req = take_toggle(actions);
+    assert_eq!(allow_req.task_id, "mode_task");
     assert_eq!(allow_req.target_mode, ExecutionMode::AlwaysOn);
     let allowed = execute_toggle_mode(root, &allow_req);
-    assert!(allowed.ok, "trusted toggle failed: {allowed:?}");
+    assert!(allowed.ok, "direct always-on toggle failed: {allowed:?}");
     assert_eq!(allowed.exit_code, 0);
     assert!(allowed.message.contains("always_on"));
     let persisted = task_state(root, "mode_task");
@@ -482,7 +438,6 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
     );
     assert!(state.toast.as_ref().unwrap().text.contains("always_on"));
     state.reload_active_doc();
-    assert!(state.repo_trusted);
     assert_eq!(
         state
             .selected_v5_task
@@ -493,7 +448,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
     );
     let trusted_screen = render_screen(&state, 160, 50);
     assert!(trusted_screen.contains("always-on · wakes 0/10"));
-    assert!(trusted_screen.contains("trusted"));
+    assert!(!trusted_screen.contains("untrusted"));
 
     // Toggle back to manual.
     let actions = press(&mut state, KeyCode::Char('M'));
@@ -1051,4 +1006,83 @@ fn scenario_05_readonly_and_v4_coexistence_guard_mode_wake_unbind() {
         v4_state_md,
         "v4 state.md must remain unchanged"
     );
+}
+
+#[test]
+fn scenario_06_deferred_wake_visibility_on_board_and_live_tab() {
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = TempRoot::new("deferred_vis");
+    let root = tmp.root();
+    create_v5_task(root, "defer_task");
+    enable_always_on(root, &tmp.trust_file, "defer_task", 10);
+    bind_seat(
+        root,
+        "defer_task",
+        "executor",
+        "executor/e1",
+        TransportKind::RexBlock,
+        std::process::id(),
+        None,
+        None,
+    );
+
+    let future_retry_ms = orbit_core::v5::acp_events::now_epoch_ms().saturating_add(3_000);
+    write_file(
+        root,
+        ".orbit/daemon/effects.jsonl",
+        &format!(
+            "{}\n",
+            serde_json::json!({
+                "effect_id": "eff_defer001",
+                "ticket_id": "wake_defer_1",
+                "task_id": "defer_task",
+                "target_role": "executor",
+                "session_id": "executor/e1",
+                "transport": "rex_block",
+                "status": "deferred",
+                "attempt": 1,
+                "detail": "draft_wait deferred rex injection (draft_non_empty=true)",
+                "ts": "2026-12-28 22:55",
+                "defer_reason": "draft",
+                "deferred_since_ms": future_retry_ms.saturating_sub(2_000),
+                "next_retry_at_ms": future_retry_ms,
+                "consecutive_defers": 1
+            })
+        ),
+    );
+
+    let state = fixture_state(root, "defer_task", false, 220, 50);
+    assert!(state.live_runtime.deferred_wakes.contains_key("executor"));
+    let screen = render_screen(&state, 220, 50);
+    assert!(
+        screen.contains("deferred (draft)"),
+        "Board Role Seat Roster must display deferred (draft):\n{screen}"
+    );
+    assert!(
+        screen.contains("Wake deferred:"),
+        "Board Role Seat Roster must surface cross-role Wake deferred hint:\n{screen}"
+    );
+
+    // Once superseded, deferred status disappears cleanly.
+    let mut existing =
+        fs::read_to_string(root.join(".orbit/daemon/effects.jsonl")).expect("read effects");
+    existing.push_str(&format!(
+        "{}\n",
+        serde_json::json!({
+            "effect_id": "eff_super001",
+            "ticket_id": "wake_defer_1",
+            "task_id": "defer_task",
+            "target_role": "executor",
+            "transport": "handoff_guard",
+            "status": "superseded",
+            "attempt": 0,
+            "detail": "superseded by planner handoff",
+            "ts": "2026-12-28 22:56"
+        })
+    ));
+    write_file(root, ".orbit/daemon/effects.jsonl", &existing);
+    let cleared = fixture_state(root, "defer_task", false, 220, 50);
+    assert!(cleared.live_runtime.deferred_wakes.is_empty());
+    let cleared_screen = render_screen(&cleared, 220, 50);
+    assert!(!cleared_screen.contains("Wake deferred:"));
 }
