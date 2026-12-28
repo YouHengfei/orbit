@@ -100,6 +100,26 @@ fn detect_git_common_root(base: &Path) -> Result<Option<PathBuf>, OrbitError> {
     Ok(Some(resolved))
 }
 
+#[cfg(windows)]
+fn matches_verbatim_root(canonical: &Path, expanded: &Path) -> bool {
+    use std::path::Prefix;
+
+    // Windows canonicalize adds a verbatim prefix. Only allow that change,
+    // keeping the volume/share and every directory component identical.
+    let mut actual = canonical.components();
+    let mut input = expanded.components();
+    let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) = (actual.next(), input.next())
+    else {
+        return false;
+    };
+    let same_volume = match (a.kind(), b.kind()) {
+        (Prefix::VerbatimDisk(x), Prefix::Disk(y)) => x == y,
+        (Prefix::VerbatimUNC(s, x), Prefix::UNC(t, y)) => s == t && x == y,
+        _ => false,
+    };
+    same_volume && actual.eq(input)
+}
+
 /// Validate that `root` is a real, canonical directory with no symlink segments.
 pub fn validate_canonical_root(root: &Path) -> Result<PathBuf, OrbitError> {
     let expanded = if root.is_absolute() {
@@ -121,7 +141,10 @@ pub fn validate_canonical_root(root: &Path) -> Result<PathBuf, OrbitError> {
         OrbitError::invalid("coordination root and its parents must be real directories")
     })?;
 
-    if canonical != expanded {
+    let matches = canonical == expanded;
+    #[cfg(windows)]
+    let matches = matches || matches_verbatim_root(&canonical, &expanded);
+    if !matches {
         return Err(OrbitError::invalid(
             "use the real canonical root, without symlinks or dot segments",
         ));
@@ -260,10 +283,35 @@ mod tests {
     #[test]
     fn rejects_dot_segments_in_explicit_root() {
         let base = temp_dir("dotseg");
-        let bad = base.join("sub").join("..");
-        let err = validate_canonical_root(&bad).unwrap_err();
+        // PathBuf::join normalizes away ".." on Windows verbatim paths.
+        let mut bad = base.join("sub").into_os_string();
+        bad.push(std::path::MAIN_SEPARATOR_STR);
+        bad.push("..");
+        let err = validate_canonical_root(Path::new(&bad)).unwrap_err();
         assert_eq!(err.code, 2);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn accepts_normal_windows_root_and_returns_canonical_path() {
+        let base = temp_dir("windows");
+        let input = std::env::temp_dir().join(base.file_name().unwrap());
+        assert_eq!(validate_canonical_root(&input).unwrap(), base);
+        assert_eq!(validate_canonical_root(&base).unwrap(), base);
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_windows_prefix_may_differ() {
+        let disk = Path::new(r"\\?\C:\work\repo");
+        assert!(matches_verbatim_root(disk, Path::new("C:/work/repo")));
+        assert!(!matches_verbatim_root(disk, Path::new(r"D:\work\repo")));
+        assert!(!matches_verbatim_root(disk, Path::new(r"C:\link\repo")));
+        let unc = Path::new(r"\\?\UNC\host\share\repo");
+        assert!(matches_verbatim_root(unc, Path::new(r"\\host\share\repo")));
+        assert!(!matches_verbatim_root(unc, Path::new(r"\\host\other\repo")));
     }
 }
