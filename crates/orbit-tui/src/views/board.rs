@@ -178,23 +178,16 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     )
 }
 
-fn format_runtime_mode_plain(state: &AppState, v5: &TaskStateV5) -> String {
-    let sym = SymbolSet::for_ascii(state.ascii);
-    let sep = if state.ascii { " | " } else { " · " };
+fn format_runtime_mode_plain(_state: &AppState, v5: &TaskStateV5) -> String {
     match v5.execution_mode {
         ExecutionMode::AlwaysOn => {
-            let (d_icon, d_lbl) = if state.live_runtime.daemon_running {
-                (sym.running, "orbitd")
-            } else {
-                (sym.blocked, "orbitd stopped")
-            };
             let limit_suffix = if v5.hop_count >= v5.max_hops {
                 " (limit)"
             } else {
                 ""
             };
             format!(
-                "{d_icon} {d_lbl}{sep}always-on · wakes {}/{}{limit_suffix}",
+                "always-on · wakes {}/{}{limit_suffix}",
                 v5.hop_count, v5.max_hops
             )
         }
@@ -271,7 +264,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
     let bg = theme.panel_bg;
     let sep = if state.ascii { " | " } else { " · " };
 
-    // Left: bold Role Seat Roster + live daemon/mode/trust badge; Right: muted action hints
+    // Left: bold Role Seat Roster + task-scoped execution mode (`orbitd` lives permanently in the bottom status bar)
     let mut header_spans: Vec<Span<'static>> = vec![Span::styled(
         state.lang.role_roster_title(),
         Style::default()
@@ -282,16 +275,6 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
     header_spans.push(Span::styled("   ", Style::default().bg(bg)));
     match v5.execution_mode {
         ExecutionMode::AlwaysOn => {
-            let (d_icon, d_lbl, d_col) = if state.live_runtime.daemon_running {
-                (sym.running, "orbitd", theme.success)
-            } else {
-                (sym.blocked, "orbitd stopped", theme.warning)
-            };
-            header_spans.push(Span::styled(
-                format!("{d_icon} {d_lbl}"),
-                Style::default().fg(d_col).bg(bg),
-            ));
-            header_spans.push(Span::styled(sep, Style::default().fg(theme.muted).bg(bg)));
             let at_limit = v5.hop_count >= v5.max_hops;
             let (ao_label, ao_color) = if at_limit {
                 (

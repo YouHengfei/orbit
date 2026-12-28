@@ -70,17 +70,16 @@ Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Cla
 
     *What you should see:* Confirmation that task `hello` was created with `state: ready` and `execution_mode: always_on`.
 
-### 4. Trust the repo & start `orbitd` (for `always-on` role wake-ups)
+### 4. Start `orbitd` (for `always-on` role wake-ups)
 
-**Why:** New tasks default to **`always-on`**, meaning when one role finishes and runs `orbit handoff`, the lightweight background daemon **`orbitd`** automatically wakes the next bound role in the same task. Because `orbit init` never enables automation silently, you first opt in once per repo with **`orbit trust add`** (an explicit automation consent gate, not an OS sandbox).
-**What happens:** Marks this repo trusted in `~/.config/orbit/trust.json` and starts `orbitd` in the background to watch handoffs and deliver wakes *(skip this step if you only want `manual` mode)*.
+**Why:** New tasks default to **`always-on`**, meaning when one role finishes and runs `orbit handoff`, the lightweight background daemon **`orbitd`** automatically wakes the next bound role in the same task. Explicitly choosing `always-on` is your automation consent (`trust.json` has been sunset; executable/socket overrides stay global-only in `~/.config/orbit/settings.json`).
+**What happens:** Starts `orbitd` in the background for this repo to watch handoffs and deliver wakes *(skip this step if you only want `manual` mode)*.
 
 ```bash
-orbit trust add --root .
 orbit daemon start --background --root .
 ```
 
-*What you should see:* Confirmation that the repo is trusted and `orbitd` is running in the background.
+*What you should see:* Confirmation that `orbitd` is running in the background.
 
 ### 5. Open the companion cockpit (`orbit tui`)
 

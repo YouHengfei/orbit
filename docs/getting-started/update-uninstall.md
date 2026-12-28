@@ -71,7 +71,7 @@ orbit uninstall
 # Non-interactive safe uninstall:
 orbit uninstall --yes
 
-# Also remove ~/.config/orbit/ (settings.json, repos.json, trust.json):
+# Also remove ~/.config/orbit/ (settings.json, repos.json):
 orbit uninstall --purge
 ```
 
@@ -118,7 +118,7 @@ Use this if the `orbit` binary is already missing or broken:
 | Orbit-owned global skills (`~/.agents/skills/`, `~/.pi/agent/skills/`, `~/.claude/skills/`) | Removed | Removed | Preserved | Preserved |
 | Non-Orbit user skills & custom `AGENTS.md` rules | **Preserved** | **Preserved** | **Preserved** | **Preserved** |
 | `~/.cache/orbit/` (disposable SQLite index) | Removed | Removed | Preserved | Preserved |
-| `~/.config/orbit/{settings,repos,trust}.json` | **Preserved** | Removed | Preserved (cleans repo entry) | Preserved (cleans repo entry) |
+| `~/.config/orbit/{settings,repos}.json` | **Preserved** | Removed | Preserved (cleans repo entry) | Preserved (cleans repo entry) |
 | Repo `.orbit/WORKFLOW.md`, `.orbit/settings.json`, Orbit router markers | **Preserved** | **Preserved** | Removed | Removed |
 | Repo `.orbit/tasks/` & `ORBIT.md` | **Preserved** | **Preserved** | **Preserved** | Removed |
 

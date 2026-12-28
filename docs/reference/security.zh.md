@@ -4,14 +4,11 @@ Orbit 围绕**显式人工同意、保留优先的文件操作与失败闭环校
 
 ---
 
-## 1. 信任边界（`~/.config/orbit/trust.json`）
+## 1. 自动执行边界与全局配置隔离
 
-- `orbit init` **绝不会**自动信任任何仓库。
-- 在**未信任**仓库中：只读查看（`orbit status`、`orbit doctor`、`orbit tui`）、`manual` 手动交接、决策与资源锁完全正常；但 `always-on` 自动唤醒与 `.orbit/hooks/*` 会被拦截，直到你显式运行：
-  ```bash
-  orbit trust add --root /path/to/repo
-  ```
-- **关键边界说明：** `~/.config/orbit/trust.json` 是**自动化与输入加载授权开关，而非 OS 内核沙箱**。授权并开启 `always-on` 后，被唤醒的 Agent 以其自身 Harness 的权限与沙箱策略运行。随时运行 `orbit guide trust` 离线查看。
+- **显式 `always-on` 授权（`trust.json` 已下线）：** `~/.config/orbit/trust.json` 不再作为执行门槛（`orbit trust` 仅保留为隐藏的兼容空操作）。在任务上显式启用 `always-on` 即代表你的自动化授权，随时可通过 `orbit mode --task <id> --by planner --execution manual` 切回手动模式。
+- **可执行文件与 Socket 路径仅限全局配置：** 后端二进制与 Socket 覆盖项（`backends.*.bin`、`backends.*.socket`）**严格仅从全局 `~/.config/orbit/settings.json` 读取**，绝不从仓库目录加载，避免克隆外部仓库劫持本地命令。
+- **关键边界说明：** Orbit 是协同与自动化调度层，**而非 OS 内核沙箱**。被唤醒的 Agent 以其自身 Harness 的权限与沙箱策略运行。随时运行 `orbit guide trust` 离线查看。
 
 ---
 

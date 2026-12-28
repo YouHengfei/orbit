@@ -9,7 +9,7 @@ Orbit separates **user-global preferences** (`~/.config/orbit/`), **per-reposito
 When Orbit resolves a setting (theme, language, ACP harnesses/profiles, or `Live` tab display), higher-priority sources override lower ones:
 
 1. **CLI flags** (e.g. `orbit tui --theme dark --ascii`, `orbit install --lang zh --transport rex_block`, `orbit bind --transport ... --model ... --thinking ...`)
-2. **Environment variables** (`ORBIT_TRANSPORT`, `ORBIT_HERDR_BIN`, `ORBIT_REX_BIN`, `ORBIT_TMUX_BIN`, `ORBIT_TERMD_SOCKET`, `ORBIT_THEME`, `ORBIT_LANG`, `ORBIT_ASCII`, `ORBIT_LIVE_SHOW_THOUGHTS`, `ORBIT_LIVE_HISTORY_LINES`, `ORBIT_CONFIG_DIR`, `ORBIT_HOME`, `ORBIT_TRUST_FILE`, `ORBIT_TARGET_ROOT`)
+2. **Environment variables** (`ORBIT_TRANSPORT`, `ORBIT_HERDR_BIN`, `ORBIT_REX_BIN`, `ORBIT_TMUX_BIN`, `ORBIT_TERMD_SOCKET`, `ORBIT_THEME`, `ORBIT_LANG`, `ORBIT_ASCII`, `ORBIT_LIVE_SHOW_THOUGHTS`, `ORBIT_LIVE_HISTORY_LINES`, `ORBIT_CONFIG_DIR`, `ORBIT_HOME`, `ORBIT_TARGET_ROOT`)
 3. **Repository override** (`<repo>/.orbit/settings.json`, `<repo>/.orbit/acp-registry.json`)
 4. **Global settings** (`~/.config/orbit/settings.json`, `~/.config/orbit/acp-registry.json`)
 5. **Built-in defaults** (`transport.default: "auto"`, `transport.fallback_order: ["native_termd", "herdr_pane", "rex_block", "tmux_pane", "acp", "external_card"]`, `language: "en"`, `tui_theme: "terminal"`, `live_history_lines: 500`, `live_show_thoughts: true`)
@@ -22,8 +22,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
 
 | File | Managed by | Purpose |
 |---|---|---|
-| **`settings.json`** | `orbit install --global`, `orbit transport use\|config`, `orbit acp use\|config` | Primary global preferences: installed version, UI language, harnesses, skills, wake transport defaults/fallback order, ACP defaults, and Live display settings |
-| **`trust.json`** | `orbit trust add\|remove\|list` | Explicit allowlist of trusted repository roots permitted to run `always-on` wake-ups and `.orbit/hooks/*` |
+| **`settings.json`** | `orbit install --global`, `orbit transport use\|config`, `orbit acp use\|config` | Primary global preferences: installed version, UI language, harnesses, skills, wake transport defaults/fallback order, global-only backend binary/socket overrides, ACP defaults, and Live display settings |
 | **`repos.json`** | `orbit init` | Index of repositories initialized with Orbit on this machine |
 | **`acp-registry.json`** *(optional)* | User-authored | Custom ACP v1 harness entries or command overrides merged over Orbit's built-in 14-harness catalog |
 | **`tmux-popup.conf`** *(optional)* | `orbit install --global --tui-popup` | Optional `tmux` keybinding snippet for launching `orbit tui --popup` |

@@ -88,11 +88,11 @@ orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-c
 ### What `orbit install --global` writes
 
 - Binary copy at `~/.local/bin/orbit` (override with `--bin-dir`).
-- Global settings at `~/.config/orbit/{settings.json,repos.json,trust.json}` and shared templates under `~/.config/orbit/share/`.
+- Global settings at `~/.config/orbit/{settings.json,repos.json}` and shared templates under `~/.config/orbit/share/`.
 - Harness-native skills (`create-task`, `bind-task`, etc.) under `~/.agents/skills/`, `~/.claude/skills/`, `~/.pi/agent/skills/`.
 - Optional ~28-word conditional global router that activates **only** in repos containing `ORBIT.md`.
 
-For a complete breakdown of every global and per-repo config file (`settings.json`, `trust.json`, `sessions.json`, `acp-registry.json`), see [Configuration Files](../reference/configuration.md).
+For a complete breakdown of every global and per-repo config file (`settings.json`, `sessions.json`, `acp-registry.json`), see [Configuration Files](../reference/configuration.md).
 
 ---
 
@@ -120,15 +120,15 @@ orbit init
 
 ---
 
-## 4. Trust opt-in (only needed for `always-on` & hooks)
+## 4. Starting `orbitd` & safety boundary
 
-`orbit init` **never** enables auto-execution. Passive reads, `orbit tui`, and `manual` handoffs work immediately. To enable `always-on` ACP wake-ups or `.orbit/hooks/*`:
+Passive reads, `orbit tui`, and `manual` handoffs work immediately. For automatic `always-on` role wake-ups, start `orbitd` once per repo:
 
 ```bash
-orbit trust add --root /path/to/your-repo
+orbit daemon start --background --root /path/to/your-repo
 ```
 
-See [Trust & Security](../reference/security.md) for the exact trust boundary.
+`trust.json` has been sunset — explicitly enabling `always-on` on a task is your automation consent, while executable/socket path overrides remain global-only in `~/.config/orbit/settings.json`. See [Trust & Security](../reference/security.md) for the exact security boundary.
 
 ---
 

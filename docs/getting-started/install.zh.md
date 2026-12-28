@@ -87,7 +87,7 @@ orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-c
 ### `orbit install --global` 会写入哪些路径
 
 - 二进制文件：`~/.local/bin/orbit`（可用 `--bin-dir` 覆盖）。
-- 全局配置：`~/.config/orbit/{settings.json,repos.json,trust.json}` 与共享模板 `~/.config/orbit/share/`。
+- 全局配置：`~/.config/orbit/{settings.json,repos.json}` 与共享模板 `~/.config/orbit/share/`。
 - 各 Harness 原生技能（`create-task`、`bind-task` 等）：`~/.agents/skills/`、`~/.claude/skills/`、`~/.pi/agent/skills/`。
 - 可选 ~28 词条件全局路由（仅在当前目录存在 `ORBIT.md` 时才激活）。
 
@@ -116,15 +116,15 @@ orbit init
 
 ---
 
-## 4. 信任授权（仅 `always-on` 与 hooks 需要）
+## 4. 启动 `orbitd` 与安全边界
 
-`orbit init` **绝不会**自动信任仓库。只读命令、`orbit tui` 和 `manual` 手动交接开箱即用；仅当你要启用 `always-on` 自动唤醒或 `.orbit/hooks/*` 时才需显式授权：
+只读命令、`orbit tui` 和 `manual` 手动交接开箱即用；如需启用 `always-on` 自动唤醒，在目标仓库启动一次 `orbitd` 即可：
 
 ```bash
-orbit trust add --root /path/to/your-repo
+orbit daemon start --background --root /path/to/your-repo
 ```
 
-详见 [信任与安全](../reference/security.md)。
+旧版 `trust.json` 门槛已下线——在任务上显式启用 `always-on` 即代表自动化授权，而可执行文件/Socket 路径覆盖严格限定在全局 `~/.config/orbit/settings.json` 中。详见 [信任与安全](../reference/security.md)。
 
 ---
 

@@ -14,7 +14,8 @@ use crate::terminal::{TerminalGuard, write_osc52};
 use crate::theme::{resolve_border_mode, resolve_theme_kind};
 use crate::v5_adapter::{
     compute_watch_signature, execute_answer_card, execute_decide, execute_handoff, execute_release,
-    execute_toggle_mode, execute_unbind_seat, execute_wake_role, load_status_auto,
+    execute_start_daemon, execute_stop_daemon, execute_toggle_mode, execute_unbind_seat,
+    execute_wake_role, load_status_auto,
 };
 use crate::views;
 
@@ -187,6 +188,22 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     let tx_mut = tx.clone();
                     tokio::task::spawn_blocking(move || {
                         let outcome = execute_unbind_seat(&root, &req);
+                        let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                    });
+                }
+                AppAction::StartDaemon => {
+                    let root = opts.root.clone();
+                    let tx_mut = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = execute_start_daemon(&root);
+                        let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                    });
+                }
+                AppAction::StopDaemon => {
+                    let root = opts.root.clone();
+                    let tx_mut = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = execute_stop_daemon(&root);
                         let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                     });
                 }

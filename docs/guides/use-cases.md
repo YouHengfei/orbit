@@ -32,7 +32,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 ### Setup in 3 steps
 
-1. **Pane A (Planner):** Run `/create-task <goal>` → confirm **`cowork`**, **`always_on`** *(confirming `orbit trust add`)*, **`planner`**, and your terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**).
+1. **Pane A (Planner):** Run `/create-task <goal>` → confirm **`cowork`**, **`always_on`**, **`planner`**, and your terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**).
 2. **Pane B (Executor):** Run `/bind-task` → pick the task, **`executor`**, and the matching terminal transport (`herdr_pane` / `rex_block` / `tmux_pane`).
 3. **Pane C (Cockpit):** Start the wake daemon once per repo and open `orbit tui`:
    ```bash
@@ -89,8 +89,7 @@ orbit worktree add ../myrepo-task-a --branch task/my-task
 orbit acp use antigravity pi --format text
 orbit acp doctor --format text
 
-# 3. Trust the repo & bind both seats over ACP v1
-orbit trust add --root .
+# 3. Bind both seats over ACP v1
 orbit bind --task my_task --role planner --session planner/agy-acp \
   --harness antigravity --transport acp --latest --cwd ../myrepo-task-a --replace
 orbit bind --task my_task --role executor --session executor/pi-acp \

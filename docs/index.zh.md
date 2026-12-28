@@ -70,17 +70,16 @@ cd /path/to/your-repo && orbit init
 
     *你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`，默认执行模式为 `always_on`。
 
-### 4. 信任仓库并启动 `orbitd`（开启 `always-on` 角色自动唤醒）
+### 4. 启动 `orbitd`（开启 `always-on` 角色自动唤醒）
 
-**为什么需要：** 新建任务默认处于 **`always-on`** 模式——当某个角色完成阶段工作并执行 `orbit handoff` 时，轻量级后台守护进程 **`orbitd`** 会自动唤醒同一任务里的下一个绑定角色。出于安全边界，`orbit init` 默认绝不静默开启自动执行，因此每个仓库需先显式执行一次 **`orbit trust add`**（授权开关，而非 OS 内核沙箱）。
-**运行后会发生什么：** 将当前仓库写入 `~/.config/orbit/trust.json` 信任列表，并在后台启动 `orbitd` 持续监听交接并派发唤醒*（如仅使用 `manual` 手动模式，可跳过此步）*。
+**为什么需要：** 新建任务默认处于 **`always-on`** 模式——当某个角色完成阶段工作并执行 `orbit handoff` 时，轻量级后台守护进程 **`orbitd`** 会自动唤醒同一任务里的下一个绑定角色。显式选择 `always-on` 即代表你的自动化授权（旧版 `trust.json` 门槛已下线；可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`）。
+**运行后会发生什么：** 在后台为当前仓库启动 `orbitd` 持续监听交接并派发唤醒*（如仅使用 `manual` 手动模式，可跳过此步）*。
 
 ```bash
-orbit trust add --root .
 orbit daemon start --background --root .
 ```
 
-*你应该看到：* 确认当前仓库已信任，且 `orbitd` 已在后台正常运行。
+*你应该看到：* 确认 `orbitd` 已在后台正常运行。
 
 ### 5. 打开伴随式终端驾驶舱（`orbit tui`）
 

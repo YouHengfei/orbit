@@ -34,11 +34,11 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 cd /path/to/your-repo && orbit init                         # 2. Creates ORBIT.md & .orbit/ (Git repo, worktree, or plain folder)
 # 3. Create & bind your first task inside your agent chat via `/create-task` (or CLI board-only fallback):
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit trust add --root . && orbit daemon start --background # 4. Enable `always-on` role-to-role wake-ups (`orbitd`)
+orbit daemon start --background                             # 4. Start `orbitd` for `always-on` role-to-role wake-ups
 orbit tui                                                   # 5. Open the companion cockpit in a side pane
 ```
 
-> **Wake transports & trust boundary:** `orbit init` never enables auto-execution — `always-on` wake-ups require explicit `orbit trust add` (an **automation consent gate, not an OS kernel sandbox**; see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Rex (`rex_block`), Herdr (`herdr_pane`), or tmux (`tmux_pane`)** with **real-time watching** in your open panes, or headlessly via **ACP v1** *(ACP does not currently support real-time terminal pane watching — observe turns in `orbit tui` `Live` and resume the agent CLI to chat directly)*.
+> **Wake transports & safety model:** Explicitly choosing `always-on` is your automation consent (`trust.json` has been sunset), while executable/socket path overrides stay global-only in `~/.config/orbit/settings.json` (never read from repo checkouts; Orbit is **not an OS kernel sandbox** — see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Rex (`rex_block`), Herdr (`herdr_pane`), or tmux (`tmux_pane`)** with **real-time watching** in your open panes, or headlessly via **ACP v1** *(ACP does not currently support real-time terminal pane watching — observe turns in `orbit tui` `Live` and resume the agent CLI to chat directly)*.
 
 ## Positioning: Orbit vs. Native Subagents
 
@@ -55,7 +55,7 @@ orbit tui                                                   # 5. Open the compan
 
 - **One `task` as the working unit (Model-tiered Cowork & Solo):** Every task lives in `.orbit/tasks/<id>/` (`state.md`, `README.md`, `stages/`, `assets/`, `runs/`). Run one agent (`solo`) or pair a high-reasoning **Planner** with faster **Executors** (`cowork`) across harnesses with zero sibling-task leakage.
 - **Native 4-tab Terminal Cockpit (`orbit tui`):** `1 Board` (focused task pill, `NEEDS YOU` / `ACTIVE` rail with live `working` spinner & automatic `review` approval alerts, stage progress, Role Seat Roster, Decision Cards), `2 Live` (real-time ACP transcript, `Single`/`Merged`, `v` thought rail, inline `[PERM]` `a/y/n`), `3 Files` (folded Git tree + rendered Markdown), and `4 Diff` (Side-by-Side + 6-layer bar), with `terminal`/`gray`/`dark`/`light` themes, mouse, `--ascii`, and EN/ZH UI.
-- **Live Terminal & ACP Always-On (`orbitd` + `orbit transport`):** New tasks default to `always-on` (gated by explicit `orbit trust add`). Wake bound sessions live inside your open terminal panes via **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (`orbit watch` / `orbit transport doctor`), or run headless JSON-RPC wakes across 14 **ACP v1** harnesses (`orbit acp models`, `supervised` / `workspace_auto`, `max_hops` circuit breakers).
+- **Live Terminal & ACP Always-On (`orbitd` + `orbit transport`):** New tasks default to `always-on` (switch anytime with `orbit mode`). Wake bound sessions live inside your open terminal panes via **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (`orbit watch` / `orbit transport doctor`), or run headless JSON-RPC wakes across 14 **ACP v1** harnesses (`orbit acp models`, `supervised` / `workspace_auto`, `max_hops` circuit breakers).
 - **Opt-in Explicit Skills:** `create-task`, `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`, `dream-reflect`, `report-issue`, and `pre-pr-review` — flexible natural-language inputs, never invoked implicitly.
 
 ## Modular architecture — pick only what you need

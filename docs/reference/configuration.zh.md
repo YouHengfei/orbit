@@ -9,7 +9,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 当同一配置项在多处出现时，按以下顺序覆盖：
 
 1. **CLI 命令行参数**（如 `orbit tui --theme dark --ascii`、`orbit install --lang zh --transport rex_block`、`orbit bind --transport ... --model ...`）
-2. **环境变量**（`ORBIT_TRANSPORT`、`ORBIT_HERDR_BIN`、`ORBIT_REX_BIN`、`ORBIT_TMUX_BIN`、`ORBIT_TERMD_SOCKET`、`ORBIT_THEME`、`ORBIT_LANG`、`ORBIT_ASCII`、`ORBIT_LIVE_SHOW_THOUGHTS`、`ORBIT_LIVE_HISTORY_LINES`、`ORBIT_CONFIG_DIR`、`ORBIT_HOME`、`ORBIT_TRUST_FILE`、`ORBIT_TARGET_ROOT`）
+2. **环境变量**（`ORBIT_TRANSPORT`、`ORBIT_HERDR_BIN`、`ORBIT_REX_BIN`、`ORBIT_TMUX_BIN`、`ORBIT_TERMD_SOCKET`、`ORBIT_THEME`、`ORBIT_LANG`、`ORBIT_ASCII`、`ORBIT_LIVE_SHOW_THOUGHTS`、`ORBIT_LIVE_HISTORY_LINES`、`ORBIT_CONFIG_DIR`、`ORBIT_HOME`、`ORBIT_TARGET_ROOT`）
 3. **仓库级覆盖**（`<repo>/.orbit/settings.json`、`<repo>/.orbit/acp-registry.json`）
 4. **用户全局配置**（`~/.config/orbit/settings.json`、`~/.config/orbit/acp-registry.json`）
 5. **内置默认值**（`transport.default: "auto"`、`transport.fallback_order: ["native_termd", "herdr_pane", "rex_block", "tmux_pane", "acp", "external_card"]`、`language: "en"`、`tui_theme: "terminal"`、`live_history_lines: 500`、`live_show_thoughts: true`）
@@ -22,8 +22,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 
 | 文件 | 管理方式 | 用途 |
 |---|---|---|
-| **`settings.json`** | `orbit install --global`、`orbit transport use\|config`、`orbit acp use\|config` | 主全局配置：版本、界面语言、已装 Harness/技能、唤醒传输默认与回退顺序、ACP 列表与模型档位、Live 面板设置 |
-| **`trust.json`** | `orbit trust add\|remove\|list` | 显式信任的仓库白名单（仅白名单仓库可开启 `always-on` 唤醒与 `.orbit/hooks/*`） |
+| **`settings.json`** | `orbit install --global`、`orbit transport use\|config`、`orbit acp use\|config` | 主全局配置：版本、界面语言、已装 Harness/技能、唤醒传输默认与回退顺序、仅限全局的后端二进制/Socket 路径覆盖、ACP 列表与模型档位、Live 面板设置 |
 | **`repos.json`** | `orbit init` | 本机已初始化 Orbit 的仓库索引 |
 | **`acp-registry.json`** *（可选）* | 手动编写 | 自定义或覆盖 14 个内置 ACP v1 适配器命令 |
 | **`tmux-popup.conf`** *（可选）* | `orbit install --global --tui-popup` | `tmux` 弹窗快捷配置片段 |

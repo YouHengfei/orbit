@@ -535,10 +535,26 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         Some(&RoleActivity::Exited)
     );
     let screen = buf_text(&render_buf(&state, 180, 44));
-    assert!(screen.contains("● orbitd"));
+    let last_line = screen.lines().last().unwrap_or("");
+    assert!(
+        last_line.contains("● orbitd"),
+        "expected permanent `● orbitd` in bottom status bar, got: {last_line}"
+    );
     assert!(screen.contains("working"));
     assert!(screen.contains("queued"));
     assert!(screen.contains("exited"));
+
+    // Clicking `● orbitd` while running shows PID toast without stopping the daemon.
+    let ui_running = compute_layout(&state, Rect::new(0, 0, 180, 44));
+    let daemon_chip = ui_running.status_daemon_chip.expect("daemon chip rect");
+    let run_actions = state.reduce(click(daemon_chip.x + 1, daemon_chip.y));
+    assert!(run_actions.is_empty());
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("orbitd running"))
+    );
 
     // 2. Daemon stops & effect completes -> TickWatch picks up change immediately
     fs::write(
@@ -567,7 +583,35 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         Some(&RoleActivity::Idle)
     );
     let after_screen = buf_text(&render_buf(&state, 180, 44));
-    assert!(after_screen.contains("orbitd stopped"));
+    let after_last = after_screen.lines().last().unwrap_or("");
+    assert!(
+        after_last.contains("⚠ orbitd off"),
+        "expected permanent `⚠ orbitd off` in bottom status bar, got: {after_last}"
+    );
+
+    // Permanent `orbitd` indicator remains visible across Live, Files, and Diff tabs too.
+    for (tab_key, mode) in [
+        ('2', ViewMode::Live),
+        ('3', ViewMode::Files),
+        ('4', ViewMode::Diff),
+    ] {
+        state.reduce(key(KeyCode::Char(tab_key)));
+        assert_eq!(state.active_mode, mode);
+        let tab_screen = buf_text(&render_buf(&state, 180, 44));
+        let tab_last = tab_screen.lines().last().unwrap_or("");
+        assert!(
+            tab_last.contains("⚠ orbitd off"),
+            "expected permanent `⚠ orbitd off` in {mode:?} status bar, got: {tab_last}"
+        );
+    }
+
+    // Clicking `▲ orbitd off` dispatches AppAction::StartDaemon.
+    state.reduce(key(KeyCode::Char('1')));
+    assert_eq!(state.active_mode, ViewMode::Board);
+    let ui_stopped = compute_layout(&state, Rect::new(0, 0, 180, 44));
+    let off_chip = ui_stopped.status_daemon_chip.expect("daemon off chip rect");
+    let start_actions = state.reduce(click(off_chip.x + 1, off_chip.y));
+    assert_eq!(start_actions, vec![AppAction::StartDaemon]);
 }
 
 #[test]

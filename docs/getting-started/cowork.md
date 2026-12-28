@@ -24,7 +24,7 @@ All roles share `.orbit/tasks/<id>/state.md` as their single source of truth —
 |---|---|---|
 | **`herdr_pane`** *(Herdr)*<br>**`rex_block`** *(Rex)*<br>**`tmux_pane`** *(tmux)* | **Live same-session wake (Recommended).** `orbitd` injects the wake message straight into your open interactive terminal pane. | You want to watch each agent live and type directly in the same chat anytime. |
 | **`acp`** *(ACP v1)* | **Headless JSON-RPC wake.** Runs in the background and streams to `orbit tui` Tab `2` (`Live`); no multiplexer required. | Headless / background automation without keeping open panes per role. |
-| **`external_card`** *(or `--execution manual`)* | **Manual handoff only.** No daemon or `trust.json` needed. | You prefer switching panes and prompting each role yourself. |
+| **`external_card`** *(or `--execution manual`)* | **Manual handoff only.** No daemon needed. | You prefer switching panes and prompting each role yourself. |
 
 !!! warning "ACP does not hot-load into an open interactive agent session"
     An **`acp`** wake executes headlessly over JSON-RPC stdio — it **does not hot-load into an already-open interactive agent terminal**. Monitor ACP turns in `orbit tui` Tab `2` (`Live`), and resume the agent's own session (`agy --resume <id>`, `pi --session <id>`, etc.) whenever you want to converse interactively afterwards. For live same-session wakes inside an open terminal, choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**.
@@ -54,17 +54,16 @@ Open **3 panes** in **Herdr, Rex, or tmux**:
     In the 1-screen picker, confirm:
 
     - **Mode:** `cowork (Recommended)`
-    - **Wake:** `always_on (Recommended)` *(confirms `orbit trust add --root .` if the repo isn't trusted yet)*
+    - **Wake:** `always_on (Recommended)` *(works directly without `trust.json`)*
     - **Role:** `planner (Recommended)`
     - **Transport:** your active terminal transport (`herdr_pane`, `rex_block`, or `tmux_pane`)
 
-    Orbit creates `.orbit/tasks/startup_latency/`, trusts the repo if confirmed, and binds Pane A as `planner` in one step.
+    Orbit creates `.orbit/tasks/startup_latency/` and binds Pane A as `planner` in one step.
 
 === "Direct CLI"
 
     ```bash
     orbit init-task --task startup_latency --goal "Cut cold-start load time below 12s" --by planner --mode cowork
-    orbit trust add --root .
     orbit bind --task startup_latency --role planner --session planner/agy-live \
       --harness antigravity --transport rex_block
     ```
@@ -99,7 +98,7 @@ orbit daemon start --background --root .
 orbit tui
 ```
 
-*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), **`always-on · trusted`**, and `● orbitd` running.
+*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), **`always-on`**, and `● orbitd` running in the bottom status bar.
 
 ---
 
@@ -111,7 +110,7 @@ orbit tui
      --next "Executor: implement lazy config load and run pytest tests/test_startup.py" \
      --msg "Plan and acceptance check ready in stages/01_lazy_load.md"
    ```
-   **What happens automatically:** `orbitd` sees `always_on` + `trusted` + bound `executor` seat and injects the wake prompt straight into **Pane B**!
+   **What happens automatically:** `orbitd` sees `always_on` + bound `executor` seat and injects the wake prompt straight into **Pane B**!
 2. **Executor implements & hands back (Pane B):** Executor wakes up live in Pane B, implements the slice, runs the acceptance test, and hands raw evidence back:
    ```bash
    orbit handoff --task startup_latency --by executor --state review \
@@ -128,7 +127,7 @@ orbit tui
 
 ## Prefer manual handoffs?
 
-You can disable automatic waking on any task (zero daemon, zero `trust.json`):
+You can disable automatic waking on any task (no daemon needed):
 
 - Pick **`manual`** in `/create-task`, pass `--execution manual` to `orbit init-task`, or press **`M`** on any task inside `orbit tui` to toggle between `always-on` and `manual` anytime.
 

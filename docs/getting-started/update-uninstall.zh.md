@@ -71,7 +71,7 @@ orbit uninstall
 # 无人值守安全卸载：
 orbit uninstall --yes
 
-# 同时彻底移除 ~/.config/orbit/（settings.json、repos.json、trust.json）：
+# 同时彻底移除 ~/.config/orbit/（settings.json、repos.json）：
 orbit uninstall --purge
 ```
 
@@ -118,7 +118,7 @@ orbit uninstall --repo --purge-tasks
 | Orbit 自有全局技能（`~/.agents/skills/`、`~/.pi/agent/skills/`、`~/.claude/skills/`） | 移除 | 移除 | 保留 | 保留 |
 | 用户自定义技能与 `AGENTS.md` 中的非 Orbit 规则 | **保留** | **保留** | **保留** | **保留** |
 | `~/.cache/orbit/`（可重建 SQLite 索引缓存） | 移除 | 移除 | 保留 | 保留 |
-| `~/.config/orbit/{settings,repos,trust}.json` | **保留** | 移除 | 保留（清理当前仓库登记） | 保留（清理当前仓库登记） |
+| `~/.config/orbit/{settings,repos}.json` | **保留** | 移除 | 保留（清理当前仓库登记） | 保留（清理当前仓库登记） |
 | 仓库内 `.orbit/WORKFLOW.md`、`.orbit/settings.json` 与 Orbit 路由标记块 | **保留** | **保留** | 移除 | 移除 |
 | 仓库内 `.orbit/tasks/` 与 `ORBIT.md` | **保留** | **保留** | **保留** | 移除 |
 

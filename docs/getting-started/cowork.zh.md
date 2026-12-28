@@ -24,7 +24,7 @@
 |---|---|---|
 | **`herdr_pane`** *（Herdr）*<br>**`rex_block`** *（Rex）*<br>**`tmux_pane`** *（tmux）* | **实时同会话唤醒（推荐）。** `orbitd` 直接把唤醒提示词投递到已打开的交互式终端窗格中。 | 日常协同首选：实时看 Agent 流式输出，随时在同一对话里插话或授权。 |
 | **`acp`** *（ACP v1）* | **后台无头 JSON-RPC 唤醒。** 后台运行并流式输出到 `orbit tui` 的 `2 实时` 标签，无需终端复用器。 | 无需长期开启多个终端窗格的后台/服务端执行。 |
-| **`external_card`** *（或 `--execution manual`）* | **纯手动交接。** 不需要守护进程或 `trust.json`。 | 偏好完全手动切换窗口并提示各角色。 |
+| **`external_card`** *（或 `--execution manual`）* | **纯手动交接。** 不需要守护进程。 | 偏好完全手动切换窗口并提示各角色。 |
 
 !!! warning "ACP 不支持热加载到已打开的交互式 Agent 会话"
     通过 **`acp`** 触发的唤醒是在后台通过 JSON-RPC stdio 无头执行的，**不会热加载到你已打开的交互式 Agent 终端对话里**。请在 `orbit tui` 的 `2 实时` 标签中观察进度；若唤醒结束后想与该 Agent 直接对话，需手动进入/恢复其自身会话（如 `agy --resume <id>`、`pi --session <id>`）。若希望唤醒直接出现在当前打开的终端对话中，请选用 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**。
@@ -54,17 +54,16 @@
     在单屏选择中确认：
 
     - **协作模式：** `cowork（推荐）`
-    - **唤醒模式：** `always_on（推荐）` *（若仓库尚未信任，会先显式确认再执行 `orbit trust add --root .`）*
+    - **唤醒模式：** `always_on（推荐）` *（无需 `trust.json` 即可直接启用）*
     - **绑定角色：** `planner（推荐）`
     - **传输协议：** 选择当前终端传输（`herdr_pane`、`rex_block` 或 `tmux_pane`）
 
-    一步完成创建 `.orbit/tasks/startup_latency/`、信任仓库与绑定窗格 A。
+    一步完成创建 `.orbit/tasks/startup_latency/` 与绑定窗格 A。
 
 === "直接用 CLI"
 
     ```bash
     orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒以内" --by planner --mode cowork
-    orbit trust add --root .
     orbit bind --task startup_latency --role planner --session planner/agy-live \
       --harness antigravity --transport rex_block
     ```
@@ -99,7 +98,7 @@ orbit daemon start --background --root .
 orbit tui
 ```
 
-*你应该看到：* `startup_latency` 的看板同时列出已绑定的 `planner` 与 `executor`、**`always-on · trusted`** 以及运行中的 `● orbitd`。
+*你应该看到：* `startup_latency` 的看板同时列出已绑定的 `planner` 与 `executor`、**`always-on`**，以及底部状态栏运行中的 `● orbitd`。
 
 ---
 
@@ -111,7 +110,7 @@ orbit tui
      --next "Executor: 实现延迟配置加载并运行 pytest tests/test_startup.py" \
      --msg "方案与验收标准已写入 stages/01_lazy_load.md"
    ```
-   **自动发生的事：** `orbitd` 检测到 `always_on` + `trusted` + 已绑定 `executor` 席位，直接把唤醒提示注入**窗格 B**！
+   **自动发生的事：** `orbitd` 检测到 `always_on` 与已绑定 `executor` 席位，直接把唤醒提示注入**窗格 B**！
 2. **Executor 实现并回传证据（窗格 B）：** Executor 在窗格 B 实时苏醒，完成修改、跑通测试后交回：
    ```bash
    orbit handoff --task startup_latency --by executor --state review \
@@ -128,7 +127,7 @@ orbit tui
 
 ## 更喜欢纯手动交接？
 
-随时可关闭任意任务的自动唤醒（无需守护进程与 `trust.json`）：
+随时可关闭任意任务的自动唤醒（无需守护进程）：
 
 - 在 `/create-task` 中选 **`manual`**，或执行 `orbit init-task --execution manual`，也可以在 `orbit tui` 中按 **`M`** 键随时在 `always-on` 与 `manual` 之间切换。
 

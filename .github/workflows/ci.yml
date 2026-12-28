@@ -99,14 +99,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run --root failed: $LASTEXITCODE" }
             & $Orbit init --format text
             if ($LASTEXITCODE -ne 0) { throw "orbit init failed: $LASTEXITCODE" }
-            & $Orbit trust add --root $Repo | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "orbit trust add failed: $LASTEXITCODE" }
-            $CheckOut = & $Orbit trust check --root $Repo
-            if ($LASTEXITCODE -ne 0) { throw "orbit trust check failed: $LASTEXITCODE" }
-            $CheckJson = $CheckOut | ConvertFrom-Json
-            if (-not $CheckJson.trusted) { throw "expected trusted=true, got: $CheckOut" }
             & $Orbit init-task --task win_smoke --goal "verify windows" --by planner --mode solo | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "orbit init-task failed: $LASTEXITCODE" }
+            & $Orbit mode --task win_smoke --by planner --execution always-on | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "orbit mode always-on failed: $LASTEXITCODE" }
             & $Orbit doctor --format text
             if ($LASTEXITCODE -ne 0) { throw "orbit doctor failed: $LASTEXITCODE" }
           } finally {

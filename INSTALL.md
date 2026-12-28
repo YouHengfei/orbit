@@ -34,7 +34,6 @@ orbit init                          # add --vendor to also drop standalone .orbi
 
 # 3. Enable always-on wake-ups (live via herdr_pane/rex_block/tmux_pane, or headless via acp):
 orbit transport doctor --format text
-orbit trust add --root .            # explicit opt-in for always-on wake & hooks
 orbit daemon start --background --root .
 
 # 4. Update or uninstall safely (macOS, Linux & Windows):
@@ -44,7 +43,7 @@ orbit uninstall --dry-run
 
 See the full [Install & Setup Guide](docs/getting-started/install.md), [Configuration Files](docs/reference/configuration.md), and [ACP Always-On Guide](docs/guides/acp-always-on.md).
 
-> **Trust boundary (`~/.config/orbit/trust.json`):** `orbit init` never auto-trusts a repo. Passive reads and `manual` handoffs work immediately; `always-on` wake and `.orbit/hooks/*` require explicit `orbit trust add` (an **input-loading consent gate, not an OS kernel sandbox**; inspect offline with `orbit guide trust`).
+> **Safety boundary:** `trust.json` has been sunset — explicitly selecting `always-on` mode on a task IS your automation consent, while backend binary/socket overrides (`backends.*.bin` / `backends.*.socket`) remain strictly global-only in `~/.config/orbit/settings.json` (never loaded from repo checkouts). Orbit is **not an OS kernel sandbox** (inspect offline with `orbit guide trust` or read [SECURITY.md](SECURITY.md)).
 
 The agent-executable file-copy procedures below remain fully supported for vendored/Python-only or custom manual installs.
 

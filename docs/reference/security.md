@@ -4,16 +4,11 @@ Orbit is designed around **explicit human consent, preserve-first file operation
 
 ---
 
-## 1. Trust boundary (`~/.config/orbit/trust.json`)
+## 1. Execution consent & global-only backend overrides
 
-- `orbit init` **never** auto-trusts a repository.
-- In an **untrusted** repository:
-  - Read-only inspection (`orbit status`, `orbit doctor`, `orbit tui`), `manual` handoffs, decisions, and claims work normally.
-  - `always-on` wake-ups and `.orbit/hooks/*` are **blocked** until you explicitly run:
-    ```bash
-    orbit trust add --root /path/to/repo
-    ```
-- **Important distinction:** `~/.config/orbit/trust.json` is an **input-loading and automation consent gate, not an OS kernel sandbox**. Once you trust a repository and enable `always-on`, your bound coding agent runs with whatever permissions and sandbox its own harness provides. Inspect this contract offline anytime with `orbit guide trust`.
+- **Explicit `always-on` consent (`trust.json` sunset):** `~/.config/orbit/trust.json` has been sunset as an execution gate (`orbit trust` remains only as a hidden deprecated no-op). Explicitly running a task in `always-on` mode IS your automation consent; switch any task back to `manual` anytime with `orbit mode --task <id> --by planner --execution manual`.
+- **Global-only executable & socket overrides:** Backend binary paths and sockets (`backends.*.bin`, `backends.*.socket`) are loaded **strictly from global `~/.config/orbit/settings.json`** — never from repository checkouts — so opening or cloning an untrusted repo cannot hijack local binaries.
+- **Important distinction:** Orbit is a coordination and automation layer, **not an OS kernel sandbox**. When a bound agent wakes up, it executes with whatever permissions and sandbox its own harness provides. Inspect this contract offline anytime with `orbit guide trust`.
 
 ---
 

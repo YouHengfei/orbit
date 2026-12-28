@@ -2,7 +2,7 @@
 
 Orbit 的 **always-on** 模式让已绑定的 Planner 与 Executor 会话在 `orbit handoff` 时自动互相唤醒——**无需依赖 `tmux`**——底层统一基于 **Agent Client Protocol（ACP v1）** JSON-RPC stdio 通信。
 
-`orbitd` 绝不会擅自拉起未受控的 Agent 进程：每次唤醒只针对 `.orbit/sessions.json` 中由人类显式绑定的席位，必须经过 `~/.config/orbit/trust.json` 授权，并将执行过程实时流式推送到 `orbit tui` 的 `2 实时（Live）` 标签。
+`orbitd` 绝不会擅自拉起未受控的 Agent 进程：每次唤醒只针对 `.orbit/sessions.json` 中由人类显式绑定的席位，受 `always_on` 与 `max_hops` 熔断器约束，并将执行过程实时流式推送到 `orbit tui` 的 `2 实时（Live）` 标签。
 
 !!! tip "更希望在已打开的交互式终端里实时唤醒？"
     ACP 唤醒通过 JSON-RPC stdio 在后台无头执行，**不支持热加载到已打开的交互式 Agent 会话**。若希望唤醒直接出现在当前交互终端中、随时观看并对话，请优先使用 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**——详见 [多 Agent 协同（Cowork）](../getting-started/cowork.md)。
@@ -80,10 +80,11 @@ orbit seats --task my_task --format text
 
 ---
 
-## 5. 信任授权、权限策略与防循环熔断
+## 5. 权限策略与防循环熔断
+
+`always_on` 无需 `trust.json` 即可直接启用，按需配置权限策略与跳数熔断上限：
 
 ```bash
-orbit trust add --root .
 orbit mode --task my_task --by planner/agy-acp \
   --execution always_on --acp-permissions workspace_auto --max-hops 10
 ```

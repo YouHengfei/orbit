@@ -2,7 +2,7 @@
 
 Orbit's **always-on** mode lets bound Planner and Executor sessions wake each other automatically on `orbit handoff`—**without requiring `tmux`**—using the **Agent Client Protocol (ACP v1)** over JSON-RPC stdio.
 
-`orbitd` never auto-spawns unmanaged agent sessions. Every wake targets a **human-bound session seat** recorded in `.orbit/sessions.json`, respects explicit project trust (`~/.config/orbit/trust.json`), and streams live events to `orbit tui` Tab `2` (`Live`).
+`orbitd` never auto-spawns unmanaged agent sessions. Every wake targets a **human-bound session seat** recorded in `.orbit/sessions.json`, enforces `always_on` + `max_hops` circuit breakers, and streams live events to `orbit tui` Tab `2` (`Live`).
 
 !!! tip "Want live wakes inside an open interactive terminal instead?"
     ACP wakes execute headlessly over JSON-RPC stdio and **do not hot-load into an already-open interactive agent session**. If you prefer wakes delivered straight into your open terminal chat so you can watch and type live, use **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** — see [Cowork (Multi-Agent)](../getting-started/cowork.md).
@@ -99,19 +99,16 @@ orbit seats --task my_task --format text
 
 ---
 
-## 5. Trust, permission policy & circuit breakers
+## 5. Permission policy & circuit breakers
 
-1. **Trust the repository explicitly** (required before `always_on` can activate):
-   ```bash
-   orbit trust add --root .
-   ```
-2. **Choose an ACP permission policy** and hop limit:
-   ```bash
-   orbit mode --task my_task --by planner/agy-acp \
-     --execution always_on \
-     --acp-permissions workspace_auto \
-     --max-hops 10
-   ```
+Choose an ACP permission policy and hop limit (`always_on` works directly without `trust.json`):
+
+```bash
+orbit mode --task my_task --by planner/agy-acp \
+  --execution always_on \
+  --acp-permissions workspace_auto \
+  --max-hops 10
+```
 
 | Policy | Behavior when an ACP agent requests tool permission |
 |---|---|

@@ -198,6 +198,7 @@ pub struct UiLayout {
     pub logs_divider_y: Option<u16>,
     pub logs_scrollbar: Option<ScrollbarHit>,
     pub status_bar: Rect,
+    pub status_daemon_chip: Option<Rect>,
     pub status_mouse_chip: Option<Rect>,
     pub status_theme_chip: Option<Rect>,
     pub modal_popup: Option<Rect>,
@@ -425,7 +426,27 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
     ui
 }
 
+/// Shared label for the permanent project-level `orbitd` chip in the bottom status bar.
+/// Used by both [`compute_status_bar_chips`] and `views::render_status_bar` so click hit-testing
+/// and rendered glyphs stay byte-for-byte aligned.
+pub fn daemon_status_chip_label(state: &AppState) -> String {
+    let sym = SymbolSet::for_ascii(state.ascii);
+    if state.live_runtime.daemon_running {
+        format!("{} orbitd", sym.running)
+    } else {
+        format!("{} orbitd off", sym.blocked)
+    }
+}
+
 fn compute_status_bar_chips(state: &AppState, ui: &mut UiLayout) {
+    if ui.status_bar.width >= 20 {
+        let daemon_lbl = daemon_status_chip_label(state);
+        let daemon_w = UnicodeWidthStr::width(daemon_lbl.as_str()) as u16;
+        let daemon_x = ui.status_bar.x.saturating_add(1);
+        if daemon_x.saturating_add(daemon_w) <= ui.status_bar.right() {
+            ui.status_daemon_chip = Some(Rect::new(daemon_x, ui.status_bar.y, daemon_w, 1));
+        }
+    }
     if ui.status_bar.width < 48 {
         return;
     }
@@ -449,6 +470,12 @@ fn compute_status_bar_chips(state: &AppState, ui: &mut UiLayout) {
     }
     let theme_x = ui.status_bar.right().saturating_sub(tail_w + theme_w);
     let mouse_x = theme_x.saturating_sub(sep_w + mouse_w);
+    if ui
+        .status_daemon_chip
+        .is_some_and(|d| mouse_x <= d.right().saturating_add(4))
+    {
+        return;
+    }
     ui.status_mouse_chip = Some(Rect::new(mouse_x, ui.status_bar.y, mouse_w, 1));
     ui.status_theme_chip = Some(Rect::new(theme_x, ui.status_bar.y, theme_w, 1));
 }

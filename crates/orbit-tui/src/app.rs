@@ -440,6 +440,8 @@ pub enum AppAction {
     RunToggleMode(ToggleModeAction),
     RunWakeRole(WakeRoleAction),
     RunUnbindSeat(UnbindSeatAction),
+    StartDaemon,
+    StopDaemon,
     CopyOsc52(String),
     OpenExternalEditor(PathBuf),
     SetMouseCapture(bool),
@@ -1601,7 +1603,9 @@ impl AppState {
     /// task in `self.status.tasks` in one shared-I/O pass, keeping Board & Left Rail unified.
     pub fn sync_all_tasks_live_state(&mut self) -> bool {
         let prev_cursor_row = self.build_rail_rows().get(self.rail_cursor).cloned();
-        let (next_map, changed) =
+        let prev_daemon_running = self.live_runtime.daemon_running;
+        let prev_daemon_pid = self.live_runtime.daemon_pid;
+        let (next_map, mut changed) =
             crate::board_model::sync_all_tasks_live(&self.root, &mut self.status, &self.task_live);
         self.task_live = next_map;
         if let Some(tid) = self.selected_task.as_deref() {
@@ -1619,6 +1623,13 @@ impl AppState {
                     &self.selected_task_sessions,
                 );
             }
+        } else {
+            self.live_runtime = load_live_runtime(&self.root, None, None, &[]);
+        }
+        if self.live_runtime.daemon_running != prev_daemon_running
+            || self.live_runtime.daemon_pid != prev_daemon_pid
+        {
+            changed = true;
         }
         if changed {
             self.restore_rail_cursor_after_sync(prev_cursor_row.as_ref());
@@ -1792,6 +1803,19 @@ impl AppState {
                 id: "act:unbind".into(),
                 label: "Unbind role seat".into(),
                 hint: "U".into(),
+            },
+            if self.live_runtime.daemon_running {
+                PaletteItem {
+                    id: "act:daemon_stop".into(),
+                    label: "Stop orbitd daemon".into(),
+                    hint: "orbitd".into(),
+                }
+            } else {
+                PaletteItem {
+                    id: "act:daemon_start".into(),
+                    label: "Start orbitd daemon (background)".into(),
+                    hint: "orbitd".into(),
+                }
             },
             PaletteItem {
                 id: "act:tab_board".into(),
@@ -2504,7 +2528,13 @@ impl AppState {
                 return Vec::new();
             }
         }
-        // Status bar mouse/theme chips.
+        // Status bar project `orbitd` chip (left) + mouse/theme chips (right).
+        if ui
+            .status_daemon_chip
+            .is_some_and(|r| rect_contains(r, col, row))
+        {
+            return self.handle_daemon_chip_click();
+        }
         if ui
             .status_mouse_chip
             .is_some_and(|r| rect_contains(r, col, row))
@@ -5131,6 +5161,42 @@ impl AppState {
         }
     }
 
+    pub fn handle_daemon_chip_click(&mut self) -> Vec<AppAction> {
+        if self.live_runtime.daemon_running {
+            let msg = match self.live_runtime.daemon_pid {
+                Some(pid) => format!("orbitd running (pid {pid}) — use Ctrl-P to stop"),
+                None => "orbitd running — use Ctrl-P to stop".to_string(),
+            };
+            self.set_toast(ToastLevel::Info, msg);
+            return Vec::new();
+        }
+        self.trigger_start_daemon()
+    }
+
+    pub fn trigger_start_daemon(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks starting orbitd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Starting orbitd in background...");
+        vec![AppAction::StartDaemon]
+    }
+
+    pub fn trigger_stop_daemon(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks stopping orbitd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Stopping orbitd...");
+        vec![AppAction::StopDaemon]
+    }
+
     pub fn trigger_toggle_mode(&mut self) -> Vec<AppAction> {
         if self.readonly {
             self.set_toast(
@@ -5232,6 +5298,8 @@ impl AppState {
                 self.open_confirm_unbind_modal();
                 Vec::new()
             }
+            "act:daemon_start" => self.trigger_start_daemon(),
+            "act:daemon_stop" => self.trigger_stop_daemon(),
             "act:tab_board" => {
                 self.switch_view_mode(ViewMode::Board);
                 Vec::new()

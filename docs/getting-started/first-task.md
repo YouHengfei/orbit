@@ -18,7 +18,7 @@ Read these once; every term in Orbit maps to one concrete concept:
 | **`harness`** | The coding-agent CLI you run (Antigravity, Pi, Codex CLI, Claude Code, or any ACP v1 host). |
 | **`transport`** | How Orbit wakes a bound seat on handoff: **live terminal** (`herdr_pane`, `rex_block`, `tmux_pane`), **headless ACP** (`acp`), or **manual** (`external_card`). |
 | **`always-on` & `orbitd`** | Recommended wake mode (**default for new tasks**): the lightweight local daemon (`orbitd`) automatically wakes the next bound role on `orbit handoff`. |
-| **`trust`** | Explicit per-repo opt-in (`~/.config/orbit/trust.json`) required before `orbitd` will auto-wake a repo. It is an automation consent gate, **not** an OS kernel sandbox. |
+| **`always-on` / `manual`** | Task execution mode (`always-on` is default): in `always-on`, `orbitd` auto-wakes the next bound role on `orbit handoff`; switch any task to `manual` anytime with `orbit mode`. |
 | **`worktree` & `claim`** | Optional tools for parallel work: linked Git worktrees isolate parallel branches while sharing one `.orbit/`; `claim` locks shared resources like a GPU or port. |
 
 ---
@@ -124,10 +124,10 @@ Open your coding agent inside **Herdr, Rex, or tmux** (recommended) and run **`/
     2. **Goal & ID:** Asks for your goal *(skipped if given inline)* and derives a clean `snake_case` task ID.
     3. **One compact choice screen** *(native picker in Antigravity/Claude Code, or one numbered reply in Pi/Codex)*:
         - **Mode:** `cowork (Recommended)` or `solo`
-        - **Wake:** `always_on (Recommended)` or `manual` *(asks explicit confirmation before running `orbit trust add` on untrusted repos)*
+        - **Wake:** `always_on (Recommended)` or `manual` *(works directly without `trust.json`)*
         - **Role:** `planner (Recommended)` / `executor` / `reviewer` / `Skip binding` *(defaults to `solo` in `solo` mode)*
         - **Transport:** lists your enabled terminal transports (`herdr_pane`, `rex_block`, `tmux_pane`) first, followed by `acp` and `external_card`
-    4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md`, trusts the repo if confirmed, and runs `orbit bind` for the role you chose (verifying the seat is bound via `orbit seats`).
+    4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md` and runs `orbit bind` for the role you chose (verifying the seat is bound via `orbit seats`).
 
 === "Direct CLI (deterministic — board only)"
 
@@ -168,7 +168,7 @@ Whenever you open a **second terminal** (for an Executor), a **fresh chat** (aft
 
 ## Step 5 — Start `always-on` daemon & open `orbit tui`
 
-To enable automatic wake-ups for `always-on` tasks (after confirming `orbit trust add --root .`), start the lightweight background daemon once per repo:
+To enable automatic wake-ups for `always-on` tasks, start the lightweight background daemon once per repo:
 
 ```bash
 orbit daemon start --background --root .

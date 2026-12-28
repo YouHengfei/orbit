@@ -604,11 +604,30 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         CasBadge::Error(e) => (sym.error, format!("ERR {e}"), theme.error),
     };
 
-    // Left zone: in Live mode, show multi-task summary (`orbit_opt: 2 running │ orbit_dev: idle │ acp: 3 connected`);
-    // otherwise show context + task state + CAS badge.
+    // Left zone: pinned project-level `orbitd` chip (`● orbitd` / `▲ orbitd off`) is ALWAYS
+    // visible in the bottom-left corner across Board, Live, Files, Diff, and empty-task repos,
+    // separated from view/task status by `│`.
     let mut left_spans: Vec<Span<'static>> = Vec::new();
+    let daemon_lbl = layout::daemon_status_chip_label(state);
+    let daemon_col = if state.live_runtime.daemon_running {
+        theme.success
+    } else {
+        theme.warning
+    };
+    left_spans.push(Span::styled(" ", theme.bar_style()));
+    left_spans.push(Span::styled(
+        daemon_lbl,
+        Style::default()
+            .fg(daemon_col)
+            .bg(theme.bar_bg)
+            .add_modifier(Modifier::BOLD),
+    ));
+    left_spans.push(Span::styled(
+        format!(" {} ", sym.separator),
+        Style::default().fg(theme.muted).bg(theme.bar_bg),
+    ));
+
     if state.active_mode == ViewMode::Live && state.focus == FocusPane::Main {
-        left_spans.push(Span::styled(" ", theme.bar_style()));
         let summaries = state.live.task_footer_summaries();
         if summaries.is_empty() {
             left_spans.push(Span::styled(
@@ -654,18 +673,19 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         }
     } else {
         left_spans.push(Span::styled(
-            format!(" {context_lbl}"),
+            context_lbl.to_string(),
             Style::default()
                 .fg(theme.accent)
                 .bg(theme.bar_bg)
                 .add_modifier(Modifier::BOLD),
         ));
-        left_spans.push(Span::styled(
-            sep,
-            Style::default().fg(theme.muted).bg(theme.bar_bg),
-        ));
 
-        if let Some(t) = state.selected_task_summary() {
+        let compact_bar = area.width < 64;
+        if !compact_bar && let Some(t) = state.selected_task_summary() {
+            left_spans.push(Span::styled(
+                sep,
+                Style::default().fg(theme.muted).bg(theme.bar_bg),
+            ));
             let icon = sym.state_icon(&t.state);
             let st_color = theme.state_color(&t.state);
             left_spans.push(Span::styled(
@@ -675,19 +695,21 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
                     .bg(theme.bar_bg)
                     .add_modifier(Modifier::BOLD),
             ));
+        }
+
+        if !compact_bar || !matches!(state.cas_badge, CasBadge::Ok) {
             left_spans.push(Span::styled(
                 sep,
                 Style::default().fg(theme.muted).bg(theme.bar_bg),
             ));
+            left_spans.push(Span::styled(
+                format!("{cas_icon} {cas_text}"),
+                Style::default()
+                    .fg(cas_color)
+                    .bg(theme.bar_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
         }
-
-        left_spans.push(Span::styled(
-            format!("{cas_icon} {cas_text}"),
-            Style::default()
-                .fg(cas_color)
-                .bg(theme.bar_bg)
-                .add_modifier(Modifier::BOLD),
-        ));
     }
 
     if let Some(ref toast) = state.toast {

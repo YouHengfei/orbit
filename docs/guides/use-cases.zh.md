@@ -32,7 +32,7 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 ### 3 步搭好实时协同
 
-1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`always_on`** *（确认执行 `orbit trust add`）*、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
+1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`always_on`**、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
 2. **窗格 B（Executor）：** 运行 `/bind-task` → 选定该任务、**`executor`** 及对应的终端传输协议（`herdr_pane` / `rex_block` / `tmux_pane`）。
 3. **窗格 C（驾驶舱）：** 每个仓库后台启动一次守护进程并打开 `orbit tui`：
    ```bash
@@ -89,8 +89,7 @@ orbit worktree add ../myrepo-task-a --branch task/my-task
 orbit acp use antigravity pi --format text
 orbit acp doctor --format text
 
-# 3. 显式信任仓库，并通过 ACP v1 绑定两个席位
-orbit trust add --root .
+# 3. 通过 ACP v1 绑定两个席位
 orbit bind --task my_task --role planner --session planner/agy-acp \
   --harness antigravity --transport acp --latest --cwd ../myrepo-task-a --replace
 orbit bind --task my_task --role executor --session executor/pi-acp \

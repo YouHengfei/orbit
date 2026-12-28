@@ -53,13 +53,13 @@
   <text x="268" y="140" class="mono-sm" fill="#cbd5e1">Run /create-task in your coding agent, start orbitd,</text>
   <text x="268" y="158" class="mono-sm" fill="#cbd5e1">and watch live state, seats &amp; diffs in orbit tui.</text>
   <rect x="268" y="172" width="426" height="40" rx="4" fill="#111620"/>
-  <text x="278" y="190" class="mono-sm" fill="#34d399">orbit trust add --root .</text>
+  <text x="278" y="190" class="mono-sm" fill="#34d399">orbit init</text>
   <text x="278" y="205" class="mono-sm" fill="#34d399">orbit daemon start --background</text>
 
   <!-- Visual Quote Selection (Callout 4 target) -->
   <rect x="258" y="236" width="448" height="82" rx="5" fill="#2c2416" stroke="#fbbf24" stroke-width="1.3"/>
   <text x="268" y="256" class="mono-sm" fill="#fbbf24" font-weight="700">VISUAL QUOTE  docs/index.md:L18-L24</text>
-  <text x="268" y="276" class="mono-sm" fill="#fef3c7">18 │ orbit trust add --root .</text>
+  <text x="268" y="276" class="mono-sm" fill="#fef3c7">18 │ orbit init</text>
   <text x="268" y="294" class="mono-sm" fill="#fef3c7">19 │ orbit daemon start --background</text>
   <text x="268" y="310" class="mono-sm" fill="#fde68a">Press [h] to attach this citation directly to a handoff</text>
 
