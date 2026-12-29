@@ -1298,3 +1298,137 @@ fn scene12_top_bar_focused_task_pill_never_overlaps_and_rail_aligns_parallel_tas
         "inline `· state` separator should be replaced by clean right-aligned column, got: {bugfix_row:?}"
     );
 }
+
+#[test]
+fn pi_unclaimed_probe_rejects_post_bind_session_bleed_and_multi_active_ambiguity() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = TempRepo::new("pi_bleed_guard");
+    let fake_home = repo.dir.join("_fake_home");
+    let cwd_str = repo.dir.display().to_string();
+    let pi_dir = orbit_core::v5::pi_sessions::pi_sessions_dir_for_cwd(&fake_home, &cwd_str);
+    fs::create_dir_all(&pi_dir).unwrap();
+
+    let prev_home = std::env::var_os("ORBIT_HOME");
+    unsafe {
+        std::env::set_var("ORBIT_HOME", &fake_home);
+    }
+
+    // 1. Legacy unbound Pi seat bound yesterday (`2026-12-28 20:17`), whose own session ended
+    //    earlier (`old-idle-sid`), while another task launches a brand-new Pi session TODAY
+    //    (`new-active-sid`, created strictly after `bound_at + 120s`) in the same repo dir.
+    let old_seat = orbit_core::v5::sessions::SessionRecord {
+        task_id: "orbit_refactor".to_string(),
+        role: "executor".to_string(),
+        slot: None,
+        session_id: "executor/pi-rex".to_string(),
+        harness: Some("pi".to_string()),
+        transport: TransportKind::RexBlock,
+        handle: Some("rex://block:01old".to_string()),
+        acp_session_id: None,
+        cwd: Some(cwd_str.clone()),
+        model: None,
+        thinking: None,
+        host: None,
+        pid: Some(std::process::id()),
+        liveness: orbit_core::v5::schema::LivenessState::Live,
+        bound_at: "2026-12-28 12:00".to_string(),
+        updated_at: "2026-12-28 12:00".to_string(),
+    };
+
+    fs::write(
+        pi_dir.join("2026-12-26T12-00-00-000Z_old-idle-sid.jsonl"),
+        format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"old-idle-sid\",\"timestamp\":\"2026-12-26T12:00:00.000Z\",\"cwd\":\"{cwd_str}\"}}\n\
+             {{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"stopReason\":\"stop\"}}}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        pi_dir.join("2026-12-30T12-00-00-000Z_new-active-sid.jsonl"),
+        format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"new-active-sid\",\"timestamp\":\"2026-12-30T12:00:00.000Z\",\"cwd\":\"{cwd_str}\"}}\n\
+             {{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\"}}}}\n"
+        ),
+    )
+    .unwrap();
+
+    let state = orbit_tui::v5_adapter::probe_harness_session_state_scoped(
+        &old_seat,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        Some(&repo.dir),
+    );
+    assert_eq!(
+        state,
+        orbit_tui::v5_adapter::HarnessTurnState::Idle,
+        "an unclaimed Pi transcript created after bound_at + 120s must NOT bleed Working onto an older seat"
+    );
+
+    // 2. When the worktree task pins `acp_session_id = "new-active-sid"` even though its recorded
+    //    `seat.cwd` is a worktree with no Pi session folder, exact lookup finds `new-active-sid`
+    //    under main checkout's Pi dir and reports Working!
+    let wt_seat = orbit_core::v5::sessions::SessionRecord {
+        task_id: "role_registry_refactor".to_string(),
+        role: "executor".to_string(),
+        slot: None,
+        session_id: "executor/9049".to_string(),
+        harness: Some("pi".to_string()),
+        transport: TransportKind::RexBlock,
+        handle: Some("rex://block:01new".to_string()),
+        acp_session_id: Some("new-active-sid".to_string()),
+        cwd: Some("/tmp/nonexistent-orbit-worktree".to_string()),
+        model: None,
+        thinking: None,
+        host: None,
+        pid: Some(std::process::id()),
+        liveness: orbit_core::v5::schema::LivenessState::Live,
+        bound_at: "2026-12-29 16:44".to_string(),
+        updated_at: "2026-12-29 16:44".to_string(),
+    };
+    let wt_state = orbit_tui::v5_adapter::probe_harness_session_state_scoped(
+        &wt_seat,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        Some(&repo.dir),
+    );
+    assert_eq!(
+        wt_state,
+        orbit_tui::v5_adapter::HarnessTurnState::Working,
+        "pinned acp_session_id must locate the Pi transcript even when seat.cwd was overridden to a worktree"
+    );
+
+    // 3. Multi-active ambiguity guard: if TWO unclaimed Pi transcripts created before bound_at+120s
+    //    are simultaneously Working in the same directory, refuse to guess (Unavailable, not Working).
+    let fresh_seat = orbit_core::v5::sessions::SessionRecord {
+        bound_at: "2026-12-31 12:00".to_string(),
+        updated_at: "2026-12-31 12:00".to_string(),
+        ..old_seat.clone()
+    };
+    fs::write(
+        pi_dir.join("2026-12-30T12-05-00-000Z_second-active-sid.jsonl"),
+        format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"second-active-sid\",\"timestamp\":\"2026-12-30T12:05:00.000Z\",\"cwd\":\"{cwd_str}\"}}\n\
+             {{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"stopReason\":\"toolUse\"}}}}\n"
+        ),
+    )
+    .unwrap();
+    let ambig_state = orbit_tui::v5_adapter::probe_harness_session_state_scoped(
+        &fresh_seat,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        Some(&repo.dir),
+    );
+    assert_eq!(
+        ambig_state,
+        orbit_tui::v5_adapter::HarnessTurnState::Unavailable,
+        "two simultaneously active unclaimed Pi sessions in the same dir must return Unavailable, not false Working"
+    );
+
+    unsafe {
+        if let Some(v) = prev_home {
+            std::env::set_var("ORBIT_HOME", v);
+        } else {
+            std::env::remove_var("ORBIT_HOME");
+        }
+    }
+}

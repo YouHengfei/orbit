@@ -308,9 +308,11 @@ pub(crate) fn run_bind_command(
     let bind_cwd = resolve_bind_cwd(&root, &task, cwd.as_deref())?;
     #[cfg(feature = "daemon")]
     let bind_transport_cfg = orbitd::TransportConfig::for_root(Some(&root));
-    let (resolved_handle, resolved_pid, detected_terminal_cwd) = if parsed_transport
-        == TransportKind::TmuxPane
-    {
+    let (resolved_handle, resolved_pid, detected_terminal_cwd): (
+        Option<String>,
+        Option<u32>,
+        Option<String>,
+    ) = if parsed_transport == TransportKind::TmuxPane {
         let eff_handle = handle
             .map(|h| h.trim().to_string())
             .filter(|h| !h.is_empty())
@@ -434,7 +436,7 @@ pub(crate) fn run_bind_command(
     } else {
         (handle, pid, None)
     };
-    let (resolved_acp_session, effective_cwd) = if latest || new_session {
+    let (mut resolved_acp_session, effective_cwd) = if latest || new_session {
         resolve_bind_acp_session(
             &root,
             &bind_cwd,
@@ -459,8 +461,8 @@ pub(crate) fn run_bind_command(
             }
         }
         (acp_session, Some(task_ws_path.display().to_string()))
-    } else if let Some(dcwd) = detected_terminal_cwd {
-        (acp_session, Some(dcwd))
+    } else if let Some(ref dcwd) = detected_terminal_cwd {
+        (acp_session, Some(dcwd.clone()))
     } else if parsed_transport == TransportKind::Acp {
         (acp_session, Some(bind_cwd.display().to_string()))
     } else {
@@ -471,6 +473,7 @@ pub(crate) fn run_bind_command(
             .display()
             .to_string()
     });
+    let existing_sessions = list_sessions(&root, None).unwrap_or_default();
     if let Some(ref eff_cwd) = effective_cwd {
         let eff_canon = canonical_path_string(Path::new(eff_cwd));
         let nonterminal_ids: Vec<String> = ro
@@ -479,7 +482,7 @@ pub(crate) fn run_bind_command(
             .map(|t| t.task_id)
             .collect();
         let mut collisions = Vec::new();
-        for seat in list_sessions(&root, None).unwrap_or_default() {
+        for seat in &existing_sessions {
             if seat.task_id == task || seat.liveness != LivenessState::Live {
                 continue;
             }
@@ -512,6 +515,97 @@ pub(crate) fn run_bind_command(
     } else {
         harness
     };
+    let is_pi_harness = canonical_harness
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(|h| {
+            let lower = h.to_ascii_lowercase();
+            orbit_core::v5::acp_catalog::canonicalize_harness_id(&lower).unwrap_or(lower)
+        })
+        .is_some_and(|h| h == "pi");
+    if resolved_acp_session
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+        && is_pi_harness
+        && matches!(
+            parsed_transport,
+            TransportKind::RexBlock
+                | TransportKind::HerdrPane
+                | TransportKind::TmuxPane
+                | TransportKind::OrbitPty
+        )
+        && orbit_core::v5::acp_catalog::is_local_host(host.as_deref())
+        && let Some(home) = orbit_core::v5::pi_sessions::resolve_harness_home()
+    {
+        let target_seat_key = orbit_core::v5::roles::SeatKey::from_parts(&role, slot.as_deref())
+            .map(|k| k.as_key())
+            .unwrap_or_else(|_| role.clone());
+        let mut claimed_sids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut other_unclaimed_pi_slugs: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for seat in &existing_sessions {
+            if seat.task_id == task && seat.seat_key() == target_seat_key {
+                continue;
+            }
+            if let Some(sid) = seat
+                .acp_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                claimed_sids.insert(sid.to_string());
+                continue;
+            }
+            if seat.liveness == LivenessState::Live {
+                let seat_is_pi = seat
+                    .harness
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                    .map(|h| {
+                        let lower = h.to_ascii_lowercase();
+                        orbit_core::v5::acp_catalog::canonicalize_harness_id(&lower)
+                            .unwrap_or(lower)
+                    })
+                    .is_some_and(|h| h == "pi");
+                if seat_is_pi {
+                    let seat_cwd = seat
+                        .cwd
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| root.to_string_lossy().to_string());
+                    other_unclaimed_pi_slugs
+                        .insert(orbit_core::v5::pi_sessions::pi_cwd_slug(&seat_cwd));
+                }
+            }
+        }
+        // Prefer the actual detected terminal cwd BEFORE worktree override (Pi writes its
+        // session under the directory it was launched in), then fall back to effective_cwd.
+        let mut candidate_cwds: Vec<String> = Vec::new();
+        if let Some(ref dcwd) = detected_terminal_cwd {
+            let norm = orbit_core::v5::acp_catalog::normalize_acp_cwd(Path::new(dcwd))
+                .display()
+                .to_string();
+            candidate_cwds.push(norm);
+            candidate_cwds.push(dcwd.clone());
+        }
+        if let Some(ref ecwd) = effective_cwd {
+            candidate_cwds.push(ecwd.clone());
+        }
+        if let Some(pin_sid) = orbit_core::v5::pi_sessions::discover_pi_session_for_bind(
+            &home,
+            &candidate_cwds,
+            resolved_pid,
+            &claimed_sids,
+            &other_unclaimed_pi_slugs,
+        ) {
+            resolved_acp_session = Some(pin_sid);
+        }
+    }
     let record = orbit_actions::bind_seat(
         &root,
         BindRoleRequest {

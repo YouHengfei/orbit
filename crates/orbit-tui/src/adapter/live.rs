@@ -361,7 +361,10 @@ pub(super) fn unclaimed_fallback_bucket(
         // Antigravity stores transcripts under `~/.gemini/antigravity-cli/brain/<id>` with no
         // cwd slug in the path, so multiple unbound Antigravity seats share one global bucket.
         "antigravity" | "agy" => Some("antigravity".to_string()),
-        "pi" => Some(format!("pi:{cwd}")),
+        "pi" => Some(format!(
+            "pi:{}",
+            orbit_core::v5::pi_sessions::pi_cwd_slug(&cwd)
+        )),
         "claude-code" | "claude" => Some(format!("claude:{cwd}")),
         _ => None,
     }

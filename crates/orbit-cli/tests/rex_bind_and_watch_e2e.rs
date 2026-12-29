@@ -459,3 +459,164 @@ fn orbit_watch_resolves_rex_app_select_and_focus_fallback() {
         "watch_target must inspect the block with -s <block> scoping; calls:\n{lines:#?}"
     );
 }
+
+#[test]
+fn orbit_bind_rex_block_auto_pins_pi_session_from_detected_cwd_before_worktree_override() {
+    let area = TempArea::new("pi_autopin_wt");
+    let root = area.root();
+    let root_str = root.to_string_lossy().to_string();
+
+    // Initialize a git repo so `init-task --worktree` creates a real linked worktree.
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.name", "youhengfei"]);
+    git(&["config", "user.email", "test@example.com"]);
+    fs::write(root.join(".gitignore"), "/.orbit/\n/ORBIT.md\n").unwrap();
+    fs::write(root.join("README.md"), "base\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "base"]);
+
+    let wt_dir = area.base.join("wt_role_reg");
+    let wt_arg = wt_dir.to_string_lossy().to_string();
+    success_json(&orbit_root_env(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "wt_pi_task",
+            "--goal",
+            "Worktree task whose Pi launched from main checkout",
+            "--by",
+            "planner/p1",
+            "--worktree",
+            &wt_arg,
+        ],
+        &[],
+        &[],
+    ));
+    let wt_canon = fs::canonicalize(&wt_dir).expect("canonical wt_dir");
+
+    // Seed fake_home with TWO Pi sessions under the MAIN checkout slug (none under worktree slug):
+    // 1. An older idle Pi session from 2 days ago (`old-pi-sid`)
+    // 2. A session whose header timestamp matches our live process start time (`matched-pi-sid`)
+    let fake_home = area.base.join("fake_home");
+    let pi_dir = orbit_core::v5::pi_sessions::pi_sessions_dir_for_cwd(&fake_home, &root_str);
+    fs::create_dir_all(&pi_dir).unwrap();
+
+    let live_pid = std::process::id();
+    let pid_start_ms = orbit_core::v5::pi_sessions::process_start_time_epoch_ms(live_pid)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    let matched_dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(pid_start_ms + 500)
+        .expect("matched timestamp");
+    let matched_iso = matched_dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let matched_file_prefix = matched_dt.format("%Y-%m-%dT%H-%M-%S-%3fZ").to_string();
+
+    fs::write(
+        pi_dir.join("2026-12-27T14-53-58-685Z_old-pi-sid.jsonl"),
+        format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"old-pi-sid\",\"timestamp\":\"2026-12-27T14:53:58.685Z\",\"cwd\":\"{root_str}\"}}\n\
+             {{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"stopReason\":\"stop\"}}}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        pi_dir.join(format!("{matched_file_prefix}_matched-pi-sid.jsonl")),
+        format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"matched-pi-sid\",\"timestamp\":\"{matched_iso}\",\"cwd\":\"{root_str}\"}}\n\
+             {{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\"}}}}\n"
+        ),
+    )
+    .unwrap();
+
+    let state_dir = area.base.join("rex_state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let log = area.base.join("rex_pi_autopin.log");
+    // Mock rex reports the actual foreground cwd as `root_str` (main checkout, NOT wt_dir).
+    let mock = write_rex_cli_mock(
+        &area,
+        "mock_rex_pi_autopin.sh",
+        &state_dir,
+        &log,
+        live_pid,
+        &root_str,
+    );
+    let mock_str = mock.to_string_lossy().to_string();
+    let fake_home_str = fake_home.to_string_lossy().to_string();
+
+    let bound = success_json(&orbit_root_env(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "wt_pi_task",
+            "--role",
+            "executor",
+            "--session",
+            "executor/pi-wt",
+            "--harness",
+            "pi",
+            "--transport",
+            "rex_block",
+        ],
+        &[
+            ("REX_BLOCK", "block:01deadbeef"),
+            ("ORBIT_REX_BIN", &mock_str),
+            ("ORBIT_HOME", &fake_home_str),
+        ],
+        &[],
+    ));
+
+    assert_eq!(
+        bound["cwd"].as_str(),
+        Some(wt_canon.to_string_lossy().as_ref()),
+        "worktree override must still bind seat cwd to task worktree: {bound}"
+    );
+    assert_eq!(
+        bound["acp_session_id"].as_str(),
+        Some("matched-pi-sid"),
+        "orbit bind must auto-pin the Pi session ID discovered from detected terminal cwd before worktree override: {bound}"
+    );
+
+    // Explicit --acp-session must always win over auto-pinning.
+    let explicit = success_json(&orbit_root_env(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "wt_pi_task",
+            "--role",
+            "executor",
+            "--session",
+            "executor/pi-wt",
+            "--harness",
+            "pi",
+            "--transport",
+            "rex_block",
+            "--acp-session",
+            "explicit-override-sid",
+            "--replace",
+        ],
+        &[
+            ("REX_BLOCK", "block:01deadbeef"),
+            ("ORBIT_REX_BIN", &mock_str),
+            ("ORBIT_HOME", &fake_home_str),
+        ],
+        &[],
+    ));
+    assert_eq!(
+        explicit["acp_session_id"].as_str(),
+        Some("explicit-override-sid"),
+        "explicit --acp-session must never be overwritten by auto-pinning"
+    );
+}
