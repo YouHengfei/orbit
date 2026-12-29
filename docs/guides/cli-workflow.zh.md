@@ -61,13 +61,12 @@ orbit bind
 
 交互式选择器会依次询问：
 
-1. **任务** — 从当前活跃任务中选择。
-2. **角色** — `planner`、`executor`、`reviewer` 或 `solo`（会标记已被实时占用的席位，替换前需确认）。
-3. **会话标签** — 自动生成建议值（如 `planner/agy-rex`），可编辑。
-4. **传输协议** — Orbit 会发现本机实时席位与可用唤醒路径：
-   - **实时终端席位（`herdr_pane`、`rex_block`、`tmux_pane`）** — 支持在已打开的交互式 Agent 终端中同会话实时唤醒与观看。
-   - **ACP（`acp`）** — 后台无头 JSON-RPC 唤醒；在 `orbit tui` 的 `2 实时` 标签查看进度并审批权限。
-   - **手动模式（`external_card`）** — 纯人工切换，不由守护进程自动唤醒。
+1. **任务** — 若仅有一个活跃任务则自动选中，否则从当前活跃任务中选择。
+2. **角色** — `planner`、`executor`、`reviewer` 或 `solo`。
+3. **席位与传输协议** — Orbit 会自动发现本机实时席位并明确标注 `auto-wake` 与 `manual wake only`（同时自动生成如 `planner/rex`、`executor/pi` 等会话标签）：
+   - **实时终端席位（`herdr_pane`、`rex_block`、`tmux_pane`）** — 支持在已打开的交互式 Agent 终端中同会话实时唤醒与观看（当前窗格/块置顶）。
+   - **ACP（`acp`）** — 后台无头 JSON-RPC 唤醒（可选新建或绑定最近会话）；在 `orbit tui` 的 `2 实时` 标签查看进度并审批权限。
+   - **手动模式（`external_card`）** — 仅手动唤醒，不由守护进程自动唤醒。
 
 在终端复用器内运行时，终端句柄会从环境变量自动填充；否则可显式传入 `--handle`。确定性绑定示例：
 
@@ -104,7 +103,7 @@ orbit seats
 `orbit handoff` 会原子更新任务板，并在 `auto-wake` 模式下按需唤醒下一角色：
 
 ```bash
-orbit handoff --task fix_retry_timeout --state ready \
+orbit handoff --task fix_retry_timeout --by planner --state ready \
   --next "Executor: 实现重试上限并补测试" --msg "方案已确认"
 ```
 

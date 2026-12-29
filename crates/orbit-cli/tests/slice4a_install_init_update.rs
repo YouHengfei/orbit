@@ -77,6 +77,10 @@ fn apply_isolation(cmd: &mut Command, area: &TempArea) {
     cmd.env("ORBIT_CACHE_DIR", &area.cache);
     cmd.env("ORBIT_COORD_SCRIPT", area.base.join("missing-coord.py"));
     cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+    cmd.env("LANG", "en_US.UTF-8");
+    cmd.env_remove("LC_ALL");
+    cmd.env_remove("LC_MESSAGES");
+    cmd.env_remove("ORBIT_LANG");
     cmd.env_remove("ORBIT_TARGET_ROOT");
     cmd.env_remove("ORBIT_REPO_DIR");
     cmd.env_remove("ORBIT_TMUX_BIN");

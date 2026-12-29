@@ -83,9 +83,10 @@ jobs:
         run: |
           cargo test --locked -p orbit-core --lib
           cargo test --locked -p orbit-core --test storage_conformance conformance_09_claims_liveness_and_inbox
-          cargo test --locked -p orbit-cli --lib
+          cargo test --locked -p orbit-cli --bin orbit
           cargo test --locked -p orbit-tui --lib
           cargo test --locked -p orbit-tui --test stage03_slice_3a3a_unified_board startup_
+          cargo test --locked -p orbit-tui --test stage03_slice_3a3a_unified_board empty_board_single_key_create_task_modal
       - name: Build debug orbit.exe (verifies Windows stack size)
         run: cargo build --locked -p orbit-cli --bin orbit
       - name: Smoke test Windows install.ps1, mixed-case root, ACP .cmd/npx shims, daemon lifecycle, and doctor

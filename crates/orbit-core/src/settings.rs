@@ -509,8 +509,28 @@ pub fn detect_system_language() -> &'static str {
     "en"
 }
 
+/// Resolve default language for initial interactive setup (`orbit install --global`):
+/// `ORBIT_LANG` env -> global `settings.json` -> OS system locale (`detect_system_language()`).
+pub fn resolve_install_default_language() -> String {
+    if let Ok(env_val) = std::env::var("ORBIT_LANG")
+        && let Ok(norm) = normalize_language(&env_val)
+    {
+        return norm;
+    }
+    if let Some(global) = load_global_settings()
+        && let Some(lang) = global.language.as_deref()
+        && let Ok(norm) = normalize_language(lang)
+    {
+        return norm;
+    }
+    detect_system_language().to_string()
+}
+
 /// Resolve active UI/guide language:
-/// `ORBIT_LANG` env -> repo `settings.json` -> global `settings.json` -> `detect_system_language()`.
+/// `ORBIT_LANG` env -> repo `settings.json` -> global `settings.json` -> `"en"`.
+///
+/// Initial language auto-detection from the OS locale runs in `resolve_install_default_language()`
+/// during `orbit install --global` (which persists the user's chosen language to `settings.json`).
 pub fn resolve_ui_language(root: Option<&Path>) -> String {
     if let Ok(env_val) = std::env::var("ORBIT_LANG")
         && let Ok(norm) = normalize_language(&env_val)
@@ -530,7 +550,7 @@ pub fn resolve_ui_language(root: Option<&Path>) -> String {
     {
         return norm;
     }
-    detect_system_language().to_string()
+    "en".to_string()
 }
 
 /// Load global Orbit settings from `~/.config/orbit/settings.json` (respecting `ORBIT_CONFIG_DIR`).

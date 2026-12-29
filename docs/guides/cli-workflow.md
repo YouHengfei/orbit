@@ -61,13 +61,12 @@ orbit bind
 
 The interactive picker asks for:
 
-1. **Task** — choose from active tasks.
-2. **Role** — `planner`, `executor`, `reviewer`, or `solo` (occupied live seats are marked; confirming replacement is required).
-3. **Session label** — a generated suggestion such as `planner/agy-rex` that you can edit.
-4. **Transport** — Orbit discovers live seats and available wake paths:
-   - **Terminal seats (`herdr_pane`, `rex_block`, `tmux_pane`)** — auto-wake into an already-open interactive agent terminal for live same-session watching.
-   - **ACP (`acp`)** — headless JSON-RPC background wake; monitor and approve permissions in `orbit tui` Tab `2` (`Live`).
-   - **Manual (`external_card`)** — manual focus only; no daemon wake-ups.
+1. **Task** — auto-selected if only one active task exists, otherwise pick from active tasks.
+2. **Role** — `planner`, `executor`, `reviewer`, or `solo`.
+3. **Seat / transport** — Orbit discovers live seats via `discover_seats()` and labels each option as `auto-wake` vs `manual wake only` (auto-generating a session label such as `planner/rex` or `executor/pi`):
+   - **Terminal seats (`herdr_pane`, `rex_block`, `tmux_pane`)** — auto-wake into an already-open interactive agent terminal for live same-session watching (current pane/block listed first).
+   - **ACP (`acp`)** — headless JSON-RPC background wake (`--new-session` or `--latest`); monitor and approve permissions in `orbit tui` Tab `2` (`Live`).
+   - **Manual (`external_card`)** — manual wake only; no daemon wake-ups.
 
 Inside a multiplexer, terminal handles auto-fill from environment variables; otherwise pass `--handle` explicitly. For deterministic use:
 
@@ -104,7 +103,7 @@ On a TTY, `orbit status` prints a readable summary of active tasks, state, stage
 `orbit handoff` updates the task board atomically and optionally wakes the next role under `auto-wake`:
 
 ```bash
-orbit handoff --task fix_retry_timeout --state ready \
+orbit handoff --task fix_retry_timeout --by planner --state ready \
   --next "Executor: implement retry cap and tests" --msg "Plan approved"
 ```
 

@@ -141,7 +141,11 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     let initial_lang = chosen_lang
                         .as_deref()
                         .map(orbit_tui::i18n::UiLang::from_code)
-                        .unwrap_or_else(|| orbit_tui::i18n::UiLang::resolve(None));
+                        .unwrap_or_else(|| {
+                            orbit_tui::i18n::UiLang::from_code(
+                                &orbit_core::install::resolve_install_default_language(),
+                            )
+                        });
                     let existing_default_transport = existing_settings
                         .as_ref()
                         .and_then(|ex| ex.transport.default.clone())

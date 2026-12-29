@@ -1524,6 +1524,7 @@ fn startup_workspace_init_modal_only_opens_for_uninitialized_directories() {
 
 #[test]
 fn empty_board_single_key_create_task_modal_slugs_and_dispatches_action() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("empty_board_create_task");
     let root = tmp.path();
     fs::write(root.join("ORBIT.md"), "# ORBIT — project entry point\n").unwrap();

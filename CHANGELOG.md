@@ -6,9 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.3.7-rc.2] - 2026-12-29
 
-Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, Windows root and ACP shim hardening, the TUI workspace-init modal, and macOS release build consolidation (Issue #37, PR #39):
+Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, Windows root and ACP shim hardening, Issue #36 human-first CLI/TUI UX, and macOS release build consolidation (Issue #36, Issue #37, PR #39):
 
 ### Added
+- **Human-First TTY CLI Output, Interactive Pickers & Workflow Guide (Issue #36):**
+  - Defaulted read & write CLI commands (`status`, `seats`, `doctor`, `ready`, `search`, `mode`, `wake`, `daemon`, `slice`, `card`, `acp`, `worktree`, `migrate`, `init-task`, `bind`, `unbind`, `handoff`, `decide`, `set-state`, `claim`, `release`) to concise human-readable text on an interactive TTY while keeping JSON when piped; explicit `--format json` always wins (including JSON stderr errors for PTY-hosted agents), while TTY stderr errors render cleanly as `error: <msg>`.
+  - Added interactive `orbit init-task` (goal → editable auto-slugged `snake_case` task ID → mode → wake mode → optional immediate "Bind a seat now?") and interactive `orbit bind` using `discover_seats()` across Rex, Herdr, and tmux (current pane/block listed first) plus ACP adapters and `external_card`, clearly labeled `auto-wake` vs `manual wake only`, reusing `orbit_tui::wizard::run_single_select_tty`.
+  - Added a 1-key empty-board `CreateTask` modal (`n` / `Ctrl-P -> New task`) in `orbit tui` and grouped everyday commands first in `orbit --help`.
+  - Added OS locale auto-detection (`detect_system_language()` via `LC_ALL`/`LC_MESSAGES`/`LANG` and Windows `GetUserDefaultLocaleName`) and a 1-confirmation **Recommended Setup** first screen in `orbit install --global` (keeping full **Customize step-by-step** and existing **Refresh/Reconfigure** paths).
+  - Added EN + ZH workflow-oriented CLI guide (`docs/guides/cli-workflow.{md,zh.md}`) wired into MkDocs and hidden `--pre` / `-Pre` pre-release channel support across `orbit update`, `install.sh`, `update.sh`, and `install.ps1`.
 - **TUI Workspace Init Modal (`orbit-tui`, `orbit-cli`):**
   - Replaced the `orbit tui` stderr `[Y/n]` init prompt with a native `WorkspaceInit` modal. Interactive non-readonly launches in an uninitialized Git repo or plain folder open the TUI and offer **Initialize Orbit here** (`orbit init`) or **Quit without initializing**. `--readonly` and non-interactive launches remain fail-closed outside an Orbit workspace. After a successful init, the existing `orbitd` health check can run.
 

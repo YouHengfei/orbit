@@ -71,8 +71,9 @@ pub(crate) fn is_interactive_tty() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
-/// Interactive single-select helper (reuses `orbit-tui` wizard picker when integrated, with
-/// numbered-menu TTY fallback when compiled without `tui`).
+/// Interactive single-select helper: reuses `orbit_tui::wizard::run_single_select_tty`
+/// (arrow-key single-select picker) when compiled with `tui`, with a numbered-menu TTY
+/// fallback when compiled `--no-default-features`.
 pub(crate) fn pick_one_tty(
     title: &str,
     options: &[PickOption],
@@ -83,54 +84,83 @@ pub(crate) fn pick_one_tty(
         return Ok(None);
     }
     let default_idx = default_idx.min(options.len().saturating_sub(1));
-    let mut err = io::stderr();
-    writeln!(err)?;
-    writeln!(err, "{title}")?;
-    for (idx, opt) in options.iter().enumerate() {
-        let num = idx + 1;
-        let mark = if idx == default_idx { "*" } else { " " };
-        let badge = opt
-            .badge
-            .as_deref()
-            .map(|b| format!(" [{b}]"))
-            .unwrap_or_default();
-        writeln!(err, "  {mark} [{num}] {}{badge}", opt.label)?;
-        if let Some(ref desc) = opt.description {
-            writeln!(err, "        {desc}")?;
+
+    #[cfg(feature = "tui")]
+    {
+        let items: Vec<orbit_tui::wizard::ChoiceItem> = options
+            .iter()
+            .map(|o| orbit_tui::wizard::ChoiceItem {
+                id: o.id.clone(),
+                label: o.label.clone(),
+                badge: o.badge.clone(),
+                description: o.description.clone(),
+            })
+            .collect();
+        let mut picker = orbit_tui::wizard::SingleSelectState::new(title, items, default_idx);
+        let lang = if is_zh {
+            orbit_tui::i18n::UiLang::Zh
+        } else {
+            orbit_tui::i18n::UiLang::En
+        };
+        let ascii = orbit_tui::symbols::detect_ascii_mode(false);
+        if orbit_tui::wizard::run_single_select_tty(&mut picker, lang, ascii)? {
+            Ok(picker.selected_id().map(str::to_string))
+        } else {
+            Ok(None)
         }
     }
-    let prompt = if is_zh {
-        format!("选择编号 [默认 {}，输入 q 取消]: ", default_idx + 1)
-    } else {
-        format!("Select number [default {}, q to cancel]: ", default_idx + 1)
-    };
-    let stdin = io::stdin();
-    let mut reader = io::BufReader::new(stdin.lock());
-    loop {
-        let raw = prompt_line(&mut reader, &prompt)?;
-        if raw.is_empty() {
-            return Ok(Some(options[default_idx].id.clone()));
-        }
-        if matches!(raw.to_ascii_lowercase().as_str(), "q" | "quit" | "cancel") {
-            return Ok(None);
-        }
-        if let Ok(n) = raw.parse::<usize>()
-            && (1..=options.len()).contains(&n)
-        {
-            return Ok(Some(options[n - 1].id.clone()));
-        }
-        if let Some(found) = options.iter().find(|o| o.id.eq_ignore_ascii_case(&raw)) {
-            return Ok(Some(found.id.clone()));
-        }
-        writeln!(
-            err,
-            "{}",
-            if is_zh {
-                "无效选项，请输入列表中的编号。"
-            } else {
-                "Invalid selection; enter a number from the list."
+
+    #[cfg(not(feature = "tui"))]
+    {
+        let mut err = io::stderr();
+        writeln!(err)?;
+        writeln!(err, "{title}")?;
+        for (idx, opt) in options.iter().enumerate() {
+            let num = idx + 1;
+            let mark = if idx == default_idx { "*" } else { " " };
+            let badge = opt
+                .badge
+                .as_deref()
+                .map(|b| format!(" [{b}]"))
+                .unwrap_or_default();
+            writeln!(err, "  {mark} [{num}] {}{badge}", opt.label)?;
+            if let Some(ref desc) = opt.description {
+                writeln!(err, "        {desc}")?;
             }
-        )?;
+        }
+        let prompt = if is_zh {
+            format!("选择编号 [默认 {}，输入 q 取消]: ", default_idx + 1)
+        } else {
+            format!("Select number [default {}, q to cancel]: ", default_idx + 1)
+        };
+        let stdin = io::stdin();
+        let mut reader = io::BufReader::new(stdin.lock());
+        loop {
+            let raw = prompt_line(&mut reader, &prompt)?;
+            if raw.is_empty() {
+                return Ok(Some(options[default_idx].id.clone()));
+            }
+            if matches!(raw.to_ascii_lowercase().as_str(), "q" | "quit" | "cancel") {
+                return Ok(None);
+            }
+            if let Ok(n) = raw.parse::<usize>()
+                && (1..=options.len()).contains(&n)
+            {
+                return Ok(Some(options[n - 1].id.clone()));
+            }
+            if let Some(found) = options.iter().find(|o| o.id.eq_ignore_ascii_case(&raw)) {
+                return Ok(Some(found.id.clone()));
+            }
+            writeln!(
+                err,
+                "{}",
+                if is_zh {
+                    "无效选项，请输入列表中的编号。"
+                } else {
+                    "Invalid selection; enter a number from the list."
+                }
+            )?;
+        }
     }
 }
 
