@@ -29,7 +29,7 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
     # 如需指定版本或测试预发布版（通过 ORBIT_VERSION）：
-    # $env:ORBIT_VERSION="v0.3.7-rc.1"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    # $env:ORBIT_VERSION="v0.3.7-rc.2"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     若当前 PowerShell 会话尚未识别 `orbit`，新开一个终端窗口即可。

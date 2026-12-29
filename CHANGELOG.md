@@ -4,6 +4,26 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.7-rc.2] - 2026-12-29
+
+Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, and related documentation sync (Issue #37, PR #39):
+
+### Fixed
+- **Oversized Inbox Error Visibility (`orbitd`, `orbit-actions`, `orbit-tui`):**
+  - Stopped silently swallowing `read_inbox` (>32 MiB / unreadable) errors via `unwrap_or_default()`; `orbitd` lanes log read errors without starving sibling roles, `DaemonStatusReport` surfaces optional `inbox_errors` (omitted from JSON when healthy), `orbit-actions` returns retirement read errors, and `orbit-tui` captures them in `DaemonRuntimeSnapshot`.
+
+### Changed
+- **Crate Layout, Protocol Decoupling & Modular Refactor (RFC 0006, Issue #37, PR #39):**
+  - Decoupled `orbit-protocol` from `orbit-core` (zero Orbit crate dependencies), moved pure OSC 7501 rev 0.4 / 7577 parsing and `SeatModel`/`WatchClientRole`/`WatchTarget` into `orbit-protocol` (re-exported by `orbitd`), and added CI crate-dependency enforcement (`scripts/check_crate_deps.py`) plus `orbit-cli` feature-matrix `clippy` checks.
+  - Unified `.orbit/daemon/effects.jsonl` handling in `orbit-core/src/effects.rs` (keeping `pid.json` in `orbitd`), extracted shared `v4` helpers into `orbit-core/src/common.rs` and hardcoded prompts into `include_str!` templates, split `orbit-core/src/install.rs` into `orbit-core/src/settings.rs` (re-exported as `orbit_core::install`) + `orbit-cli/src/setup/`, split `orbit-cli/src/main.rs` (`6,191` → `82` LOC) into `cli.rs`/`output.rs`/`commands/*`/`setup/*`, split `orbit-tui/src/app.rs` & `v5_adapter.rs` into `app/*` & UI-agnostic `adapter/*`, extracted shared 5-layer terminal readiness/delivery helpers into `orbitd/src/transport/terminal_common.rs`, and drove runtime harness IDs/aliases/skills dirs/cold-resume commands from `orbit/adapters/harnesses.json`.
+  - Replaced SQLite-backed search with always-fresh pure-Rust direct scanning in `orbit search` (`crates/orbit-cli/src/search.rs`), preserving the exact 5-field `SearchHit` JSON schema and ordering while working with `--no-default-features`.
+
+### Deprecated
+- **`orbit index` & `orbit install --no-local-index`:** Retained for one transitional release printing deprecation notices to `stderr` (keeping `stdout` JSON valid on `orbit index search`) before removal in the next version. Legacy `enable_local_index` keys in `settings.json` remain readable and are dropped on the next save.
+
+### Removed
+- **SQLite Query Cache (`crates/orbit-index`, `rusqlite`):** Removed the disposable SQLite index crate and its bundled C dependency, shrinking release binaries (`~10M` → `~8.7M`) and making the entire default workspace 100% pure Rust (enforced in `scripts/check_crate_deps.py`). Also removed unreferenced pre-Orbit `.coworkers/tasks/` logs and superseded `display-case01.png` assets.
+
 ## [0.3.7-rc.1] - 2026-12-29
 
 Pre-release candidate for Windows Server 2022 / PowerShell 5.1 & first-run `orbit tui` verification (Issue #36 Part 1):
@@ -27,20 +47,6 @@ Pre-release candidate for Windows Server 2022 / PowerShell 5.1 & first-run `orbi
 - **Windows PowerShell 5.1 `install.ps1` (`scripts/install.ps1`):**
   - Replaced `exit 0` with `return` (and guarded checksum errors under `iex`) so `irm ... | iex` never closes the user's PowerShell window, passed `-UseBasicParsing` on all `Invoke-WebRequest` calls, enforced TLS 1.2, fixed PS 5.1 `.Headers["Location"]` lookup, and added `ORBIT_VERSION` / `ORBIT_PREFIX` / `ORBIT_RELEASE_REPO` env var support.
   - Unpinned `--version` in EN/ZH macOS/Linux onboarding commands so both Unix and Windows default to latest stable, and expanded `windows-smoke` CI with real PowerShell 5.1 `iex` install/re-install and Windows `orbitd` start/status/stop tests.
-- **Oversized Inbox Error Visibility (`orbitd`, `orbit-actions`, `orbit-tui`):**
-  - Stopped silently swallowing `read_inbox` (>32 MiB / unreadable) errors via `unwrap_or_default()`; `orbitd` lanes log read errors without starving sibling roles, `DaemonStatusReport` surfaces optional `inbox_errors` (omitted from JSON when healthy), `orbit-actions` returns retirement read errors, and `orbit-tui` captures them in `DaemonRuntimeSnapshot`.
-
-### Changed
-- **Crate Layout, Protocol Decoupling & Modular Refactor (RFC 0006, Issue #37, PR #39):**
-  - Decoupled `orbit-protocol` from `orbit-core` (zero Orbit crate dependencies), moved pure OSC 7501 rev 0.4 / 7577 parsing and `SeatModel`/`WatchClientRole`/`WatchTarget` into `orbit-protocol` (re-exported by `orbitd`), and added CI crate-dependency enforcement (`scripts/check_crate_deps.py`) plus `orbit-cli` feature-matrix `clippy` checks.
-  - Unified `.orbit/daemon/effects.jsonl` handling in `orbit-core/src/effects.rs` (keeping `pid.json` in `orbitd`), extracted shared `v4` helpers into `orbit-core/src/common.rs` and hardcoded prompts into `include_str!` templates, split `orbit-core/src/install.rs` into `orbit-core/src/settings.rs` (re-exported as `orbit_core::install`) + `orbit-cli/src/setup/`, split `orbit-cli/src/main.rs` (`6,191` → `82` LOC) into `cli.rs`/`output.rs`/`commands/*`/`setup/*`, split `orbit-tui/src/app.rs` & `v5_adapter.rs` into `app/*` & UI-agnostic `adapter/*`, extracted shared 5-layer terminal readiness/delivery helpers into `orbitd/src/transport/terminal_common.rs`, and drove runtime harness IDs/aliases/skills dirs/cold-resume commands from `orbit/adapters/harnesses.json`.
-  - Replaced SQLite-backed search with always-fresh pure-Rust direct scanning in `orbit search` (`crates/orbit-cli/src/search.rs`), preserving the exact 5-field `SearchHit` JSON schema and ordering while working with `--no-default-features`.
-
-### Deprecated
-- **`orbit index` & `orbit install --no-local-index`:** Retained for one transitional release printing deprecation notices to `stderr` (keeping `stdout` JSON valid on `orbit index search`) before removal in the next version. Legacy `enable_local_index` keys in `settings.json` remain readable and are dropped on the next save.
-
-### Removed
-- **SQLite Query Cache (`crates/orbit-index`, `rusqlite`):** Removed the disposable SQLite index crate and its bundled C dependency, shrinking release binaries (`~10M` → `~8.7M`) and making the entire default workspace 100% pure Rust (enforced in `scripts/check_crate_deps.py`). Also removed unreferenced pre-Orbit `.coworkers/tasks/` logs and superseded `display-case01.png` assets.
 
 ## [0.3.6] - 2026-12-29
 
