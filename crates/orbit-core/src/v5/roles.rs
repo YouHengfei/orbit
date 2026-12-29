@@ -268,7 +268,7 @@ pub fn builtin_roles() -> Vec<RoleSpec> {
             description: "Scope, design, plans, core code, task splits, or final acceptance"
                 .to_string(),
             status: RoleStatus::Active,
-            brief: "Before splitting or assigning work, read ## Team in state.md. If a bound seat's \"Use when\" matches the work, assign it to that seat. Use `orbit handoff --to <seat>` to transfer ownership; use `orbit notify --to <seat>` for parallel or advisory work while you remain the owner. If you intentionally skip a matching seat, state why in one line. Own scope, core code, plans, and verify actual diffs and raw test outputs before accepting."
+            brief: "Before splitting or assigning work, read ## Team in state.md. In cowork mode, prefer delegating matching work to bound seats in ## Team over doing it solo. Use `orbit handoff --to <seat>` to transfer ownership; use `orbit notify --to <seat>` for parallel or advisory work while you remain the owner. If you intentionally skip a matching seat, state why in one line. If an existing unbound role in `orbit role list` fits the work, suggest binding it to the human (never spawn seats yourself). Own scope, core code, plans, and verify actual diffs and raw test outputs before accepting."
                 .to_string(),
             scope: RoleScope::Builtin,
             source_path: None,
