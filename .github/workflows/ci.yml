@@ -213,16 +213,16 @@ jobs:
               if ($LASTEXITCODE -ne 0 -or -not $DocDirect.ok) {
                 throw "orbit acp doctor (pi-acp.cmd) failed: $($DocDirect | ConvertTo-Json -Compress)"
               }
-              $SessDirect = (& $InstalledBin acp sessions --harness pi --format json | Out-String) | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0 -or $SessDirect.sessions.Count -lt 1) {
+              $SessDirect = @((& $InstalledBin acp sessions --harness pi --format json | Out-String) | ConvertFrom-Json)
+              if ($LASTEXITCODE -ne 0 -or $SessDirect.Count -lt 1 -or $SessDirect[0].session_id -ne "win_sess_existing") {
                 throw "orbit acp sessions (pi-acp.cmd) failed: $($SessDirect | ConvertTo-Json -Compress)"
               }
-              $BindNew = (& $InstalledBin bind --task win_smoke --role executor --transport acp --harness pi --new-session --format json | Out-String) | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0 -or $BindNew.session.acp_session_id -ne "win_sess_new") {
+              $BindNew = (& $InstalledBin bind --task win_smoke --role executor --transport acp --harness pi --new-session | Out-String) | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $BindNew.acp_session_id -ne "win_sess_new") {
                 throw "orbit bind --transport acp --new-session failed: $($BindNew | ConvertTo-Json -Compress)"
               }
-              if ($BindNew.session.cwd -like '\\?\*') {
-                throw "bound ACP seat cwd leaked verbatim prefix: $($BindNew.session.cwd)"
+              if ($BindNew.cwd -like '\\?\*') {
+                throw "bound ACP seat cwd leaked verbatim prefix: $($BindNew.cwd)"
               }
 
               # 3b. `npx.cmd` fallback when `pi-acp` is absent (must beat extensionless POSIX `npx` decoy).
@@ -231,8 +231,8 @@ jobs:
               if ($LASTEXITCODE -ne 0 -or -not $DocNpx.ok) {
                 throw "orbit acp doctor (npx.cmd fallback) failed: $($DocNpx | ConvertTo-Json -Compress)"
               }
-              $SessNpx = (& $InstalledBin acp sessions --harness pi --format json | Out-String) | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0 -or $SessNpx.sessions.Count -lt 1) {
+              $SessNpx = @((& $InstalledBin acp sessions --harness pi --format json | Out-String) | ConvertFrom-Json)
+              if ($LASTEXITCODE -ne 0 -or $SessNpx.Count -lt 1 -or $SessNpx[0].session_id -ne "win_sess_existing") {
                 throw "orbit acp sessions (npx.cmd fallback) failed: $($SessNpx | ConvertTo-Json -Compress)"
               }
             } finally {
