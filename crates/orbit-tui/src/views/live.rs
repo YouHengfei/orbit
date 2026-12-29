@@ -863,12 +863,22 @@ impl LiveState {
                     for r in &matching_runs {
                         matched_ticket_ids.insert(r.ticket_id.clone());
                     }
+                    let seat_activity = if is_active_task {
+                        live_runtime
+                            .role_activity
+                            .get(&seat.seat_key())
+                            .or_else(|| live_runtime.role_activity.get(&role))
+                            .copied()
+                            .unwrap_or(activity)
+                    } else {
+                        RoleActivity::Idle
+                    };
                     seat_entries.push(build_seat_entry(
                         tid,
                         &role,
                         Some(seat),
                         matching_runs,
-                        activity,
+                        seat_activity,
                         live_runtime,
                         now_ms,
                     ));
@@ -1926,14 +1936,29 @@ fn build_seat_entry(
             .as_deref()
             .map(|h| format!(" {h}"))
             .unwrap_or_default();
+        let seat_key = s.seat_key();
         let defer_suffix = live_runtime
-            .all_deferred_wakes
-            .get(&(task_id.to_string(), role.to_string()))
+            .deferred_wakes
+            .get(&seat_key)
+            .filter(|dw| dw.task_id == task_id)
             .or_else(|| {
                 live_runtime
-                    .deferred_wakes
-                    .get(role)
-                    .filter(|dw| dw.task_id == task_id)
+                    .all_deferred_wakes
+                    .get(&(task_id.to_string(), role.to_string()))
+                    .filter(|dw| {
+                        dw.target_seat
+                            .as_deref()
+                            .is_none_or(|ts| ts == s.session_id || ts == seat_key)
+                    })
+            })
+            .or_else(|| {
+                live_runtime.deferred_wakes.get(role).filter(|dw| {
+                    dw.task_id == task_id
+                        && dw
+                            .target_seat
+                            .as_deref()
+                            .is_none_or(|ts| ts == s.session_id || ts == seat_key)
+                })
             })
             .map(|dw| {
                 format!(

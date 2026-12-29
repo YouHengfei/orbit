@@ -616,6 +616,38 @@ pub fn compute_task_live_runtime(
         rt.role_activity.insert(role.clone(), activity);
     }
 
+    // For base role keys (no `:`) with no direct seat entry, aggregate activity from any bound
+    // slotted seats (`<role>:<slot>`) so Live-tab role groups never falsely render `Unbound`.
+    let activity_rank = |a: RoleActivity| -> u8 {
+        match a {
+            RoleActivity::Working => 6,
+            RoleActivity::Review => 5,
+            RoleActivity::Queued => 4,
+            RoleActivity::Idle => 3,
+            RoleActivity::Unverifiable => 2,
+            RoleActivity::Exited => 1,
+            RoleActivity::Unbound => 0,
+        }
+    };
+    let slotted_entries: Vec<(String, RoleActivity)> = rt
+        .role_activity
+        .iter()
+        .filter(|(k, _)| k.contains(':'))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    for (seat_key, act) in slotted_entries {
+        if let Some((base, _)) = seat_key.split_once(':') {
+            let cur = rt
+                .role_activity
+                .get(base)
+                .copied()
+                .unwrap_or(RoleActivity::Unbound);
+            if activity_rank(act) > activity_rank(cur) {
+                rt.role_activity.insert(base.to_string(), act);
+            }
+        }
+    }
+
     rt
 }
 

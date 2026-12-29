@@ -64,7 +64,7 @@
 | `orbit acp models --harness <h>` | 实时发现适配器支持的模型与思考档位（零 Token） |
 | `orbit acp config` | 查看/设置默认模型、思考档位及 Live 面板显示参数 |
 | `orbit acp logs --task <id>` | 输出合并后的 ACP 实时日志（`acp_events.jsonl`） |
-| `orbit role list\|show\|register\|retire\|restore` | 查看和管理 4 层 `ROLE.md` 角色注册表（内置 `planner`、`executor`、`reviewer`、`tracker`、`solo` 及 `--global` / `--repo` / `--task` 自定义角色） |
+| `orbit role list\|show\|register\|retire\|restore` | 查看和管理 4 层 `ROLE.md` 角色注册表（内置 `planner`、`executor`、`reviewer`、`tracker`、`solo` 及 `--scope global\|repo\|task` 自定义角色，任务级配合 `--task <id>`） |
 | `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--role`、`--slot <name>` 支持多席位 `<role>:<slot>`、`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`） |
 | `orbit seat retire` | 安全退休席位（`--task`、`--seat <role\|role:slot>`）：取消排队唤醒，并在 `Next` 或资源锁未交接前拒绝退休（可用 `--next` / `--release-claims` / `--force` 显式处理） |
 | `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops`（`--by` 可省略，默认 `human`） |

@@ -14,7 +14,7 @@ We recommend running Cowork in **`auto-wake`** mode (the default for new tasks; 
 | **Executor** | Faster, lower-cost model | Bounded implementation slices, iterative build/test loops under `runs/`, and reporting raw evidence back |
 | **Reviewer** *(optional)* | Independent second model | Extra audit on risky or security-sensitive diffs |
 | **Tracker** *(optional)* | Fast / lightweight model | Monitor CI runs, PR checks, issues, and follow-up nudges (`orbit notify`) |
-| **Custom `ROLE.md`** *(optional)* | Any matching model | Register repo/global/task roles via `orbit role register <id> --description "..."` |
+| **Custom `ROLE.md`** *(optional)* | Any matching model | Register repo/global/task roles via `orbit role register <id> --desc "..."` |
 
 Any role can also hold **multiple concurrent seats** with `--slot <name>` (e.g. `executor:backend`, `executor:ui`, `reviewer:security`). Track module ownership via `orbit slice upsert --owner executor:backend --write-scope "crates/api/**"`, transfer `Next` with `orbit handoff --to <seat>`, send non-blocking alerts with `orbit notify --to <seat>`, and retire finished seats safely with `orbit seat retire`.
 

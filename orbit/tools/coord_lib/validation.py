@@ -15,7 +15,7 @@ def check_task(value):
 
 
 def check_session(value):
-    if not value or len(value) > 140 or not SESSION.fullmatch(value):
+    if not value or len(value) > 160 or not SESSION.fullmatch(value):
         raise CoordinationError(
             "invalid session identity; use <session> or <role>/<session> or <role>:<slot>/<session> "
             "(lowercase role slug, optional :slot; chars [A-Za-z0-9_.:-])"

@@ -930,7 +930,7 @@ pub(crate) enum RoleCommands {
     /// Register or update a role `ROLE.md` in the chosen writable scope (default repo)
     Register {
         id: String,
-        #[arg(long = "desc")]
+        #[arg(long = "desc", alias = "description")]
         desc: String,
         #[arg(long, conflicts_with = "brief_file")]
         brief: Option<String>,

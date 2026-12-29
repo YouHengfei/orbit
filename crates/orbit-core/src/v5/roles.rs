@@ -887,10 +887,31 @@ pub fn set_role_status_file(
             Some(&norm_id),
         )?
     } else {
-        let reg = RoleRegistry::load_with_global_dir(root, task_id, global_roles_dir)?;
-        reg.get(&norm_id).cloned().ok_or_else(|| {
+        // Resolve the inherited spec ONLY from layers strictly below `scope` so retiring
+        // at a lower layer (e.g. `--scope global`) never leaks repo- or task-only briefs upward.
+        let lower_reg = match scope {
+            RoleScope::Global => RoleRegistry::builtins_only(),
+            RoleScope::Repo => {
+                let mut reg = RoleRegistry::builtins_only();
+                if let Some(gdir) = global_roles_dir {
+                    reg.merge_roles_dir(gdir, RoleScope::Global)?;
+                } else {
+                    let gdir = OrbitGlobalPaths::resolve(None).config_dir.join("roles");
+                    reg.merge_roles_dir(&gdir, RoleScope::Global)?;
+                }
+                reg
+            }
+            RoleScope::Task => RoleRegistry::load_with_global_dir(root, None, global_roles_dir)?,
+            RoleScope::Builtin => {
+                return Err(OrbitError::invalid(
+                    "cannot write directly to builtin scope; choose global, repo, or task",
+                ));
+            }
+        };
+        lower_reg.get(&norm_id).cloned().ok_or_else(|| {
             OrbitError::invalid(format!(
-                "role '{norm_id}' does not exist in registry; register it first"
+                "role '{norm_id}' does not exist in '{}' or lower layers; register it first",
+                scope.as_str()
             ))
         })?
     };
@@ -1195,6 +1216,67 @@ mod tests {
             !backend_peers
                 .iter()
                 .any(|l| l.contains("Bound peer executor:backend"))
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn retire_lower_scope_never_leaks_higher_layer_brief() {
+        let root = tmp_root("retire_scope_isolation");
+        let global_dir = root.join("global-roles");
+        fs::create_dir_all(&global_dir).unwrap();
+
+        // Register a repo-scoped override of `reviewer` containing repo-private text.
+        register_role_file(
+            &root,
+            RoleScope::Repo,
+            None,
+            Some(&global_dir),
+            "reviewer",
+            "REPO ONLY reviewer desc",
+            "REPO ONLY secret brief",
+        )
+        .unwrap();
+
+        // Retiring `reviewer` in global scope must copy ONLY the builtin spec, never the repo override.
+        let global_retired = set_role_status_file(
+            &root,
+            RoleScope::Global,
+            None,
+            Some(&global_dir),
+            "reviewer",
+            RoleStatus::Retired,
+        )
+        .unwrap();
+        assert_eq!(global_retired.status, RoleStatus::Retired);
+        assert!(!global_retired.description.contains("REPO ONLY"));
+        assert!(!global_retired.brief.contains("REPO ONLY"));
+        let raw_global =
+            fs::read_to_string(global_dir.join("reviewer").join(ROLE_FILE_NAME)).unwrap();
+        assert!(!raw_global.contains("REPO ONLY"), "{raw_global}");
+
+        // Retiring a repo-only custom role in global scope must fail rather than leaking it globally.
+        register_role_file(
+            &root,
+            RoleScope::Repo,
+            None,
+            Some(&global_dir),
+            "repo_only_role",
+            "Repo custom",
+            "Private repo instructions",
+        )
+        .unwrap();
+        assert!(
+            set_role_status_file(
+                &root,
+                RoleScope::Global,
+                None,
+                Some(&global_dir),
+                "repo_only_role",
+                RoleStatus::Retired,
+            )
+            .is_err()
         );
 
         let _ = fs::remove_dir_all(&root);

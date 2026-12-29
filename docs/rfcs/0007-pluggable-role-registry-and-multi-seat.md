@@ -197,7 +197,7 @@ Inspired by Orca's separation of messaging from ownership transfer, Orbit formal
 | **Event recorded** | `EventKind::Handoff` | `EventKind::Notify` *(additive variant)* |
 | **Inbox message kind** | `kind: "wake"` | `kind: "notify"` |
 | **Policy & trust gates** | `always_on`, `trust.json`, `hop_count < max_hops`, seat `Live`, `!confirm_wake` | Same (`always_on`, `trust.json`, `hop_count < max_hops`, seat `Live`, `!confirm_wake`) |
-| **Target resolution** | Exact `seat_key`, or base `role` if unambiguous (1 live seat bound for that role); ambiguous base `role` with ≥2 live seats returns exit `2` listing available `<role>:<slot>` keys. | Same unambiguous resolution rule. |
+| **Target resolution** | Exact `seat_key`, or base `role` if unambiguous (1 live seat bound for that role); ambiguous base `role` with ≥2 live seats fails closed with a `HumanGateCard` (`role_ambiguous`) listing available `<role>:<slot>` keys (`orbit wake`/`watch` CLI return exit `2`). | Same unambiguous resolution rule (`HumanGateCard` `role_ambiguous` when ≥2 live seats). |
 
 ### 7.1 Coalescing Busy `notify` Pings (Preventing Orca #67209)
 

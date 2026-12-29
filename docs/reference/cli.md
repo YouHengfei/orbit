@@ -64,7 +64,7 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | `orbit acp models --harness <h>` | Live-discover available models and thinking levels (zero LLM spend) |
 | `orbit acp config` | View/set default ACP model/thinking profiles and Live tab settings (`--live-thoughts`, `--live-history`) |
 | `orbit acp logs --task <id>` | Print coalesced ACP live transcript blocks from `acp_events.jsonl` |
-| `orbit role list\|show\|register\|retire\|restore` | Inspect and manage the 4-layer `ROLE.md` registry (built-ins `planner`, `executor`, `reviewer`, `tracker`, `solo` + `--global` / `--repo` / `--task` custom roles) |
+| `orbit role list\|show\|register\|retire\|restore` | Inspect and manage the 4-layer `ROLE.md` registry (built-ins `planner`, `executor`, `reviewer`, `tracker`, `solo` + `--scope global\|repo\|task` custom roles, `--task <id>` for task scope) |
 | `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--role`, `--slot <name>` for multi-seat `<role>:<slot>`, `--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`) |
 | `orbit seat retire` | Safely retire a seat (`--task`, `--seat <role\|role:slot>`): cancels queued wakes, blocks stale `Next` / active claims unless `--next` / `--release-claims` / `--force` |
 | `orbit mode` | Configure `auto-wake` (default; `always-on` accepted as alias) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` (`--by` optional, defaults to `human`) |

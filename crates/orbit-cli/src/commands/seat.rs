@@ -683,6 +683,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
+            let use_safe_retire = retire || seat.is_some() || next.is_some() || release_claims;
             let target = match (role, seat) {
                 (Some(_), Some(_)) => {
                     return Err(OrbitError::invalid(
@@ -700,7 +701,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     SeatKey::parse(&seat)?.as_key()
                 }
             };
-            if retire || next.is_some() || release_claims {
+            if use_safe_retire {
                 let actor = session.clone().unwrap_or_else(|| "human".to_string());
                 return run_seat_retire_command(
                     &root,

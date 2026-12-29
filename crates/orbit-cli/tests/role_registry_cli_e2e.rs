@@ -992,4 +992,27 @@ fn peer_awareness_status_guidance_bind_tip_and_review_handoff_hint() {
     assert!(ho_rev.status.success());
     let ho_rev_txt = String::from_utf8_lossy(&ho_rev.stdout);
     assert!(!ho_rev_txt.contains("Hint: bound reviewer"), "{ho_rev_txt}");
+
+    // Plain `orbit unbind --task peer_task --seat reviewer` enforces safe retirement guards
+    // without needing `--retire` when `Next` still points at `reviewer/r1`.
+    let unsafe_unbind = orbit(
+        &area,
+        &[
+            "unbind",
+            "--task",
+            "peer_task",
+            "--seat",
+            "reviewer",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        unsafe_unbind.status.code(),
+        Some(3),
+        "expected exit 3 seat_owns_next on bare `orbit unbind --seat`: {}",
+        String::from_utf8_lossy(&unsafe_unbind.stderr)
+    );
+    let err_txt = String::from_utf8_lossy(&unsafe_unbind.stderr);
+    assert!(err_txt.contains("seat_owns_next"), "{err_txt}");
 }

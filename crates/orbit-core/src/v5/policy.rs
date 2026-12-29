@@ -249,7 +249,15 @@ pub fn evaluate_wake_policy(
     }
 
     // Resolve exact `seat_key` first (e.g. `executor:backend`), then unambiguous base `role`
-    // across bound seats. Ambiguous base role with >=2 seats fails closed with a HumanGateCard.
+    // across bound seats (preferring a sole live seat when stale/exited seats also exist).
+    // Ambiguous base role with >=2 live seats fails closed with a HumanGateCard (`role_ambiguous`).
+    let effective_liveness = |s: &RoleSeat| {
+        if s.pid.is_some() {
+            evaluate_pid_liveness(s.pid, s.host.as_deref())
+        } else {
+            s.liveness
+        }
+    };
     let seat: &RoleSeat = if let Some(exact) = state.seats.get(target_role) {
         exact
     } else if !target_role.contains(':') {
@@ -272,16 +280,39 @@ pub fn evaluate_wake_policy(
             }
             [(_, only)] => only,
             many => {
-                let seat_keys: Vec<&str> = many.iter().map(|(k, _)| k.as_str()).collect();
-                return WakeDecision::HumanGateCard {
-                    reason_code: "role_ambiguous",
-                    title: format!("Role '{target_role}' has multiple bound seats"),
-                    prompt: format!(
-                        "Target an explicit seat key instead of bare '{target_role}': {}",
-                        seat_keys.join(", ")
-                    ),
-                    block_task: false,
-                };
+                let live_matches: Vec<(&String, &RoleSeat)> = many
+                    .iter()
+                    .copied()
+                    .filter(|(_, s)| effective_liveness(s) == LivenessState::Live)
+                    .collect();
+                match live_matches.as_slice() {
+                    [(_, only_live)] => only_live,
+                    [] => {
+                        let seat_keys: Vec<&str> = many.iter().map(|(k, _)| k.as_str()).collect();
+                        return WakeDecision::HumanGateCard {
+                            reason_code: "role_ambiguous",
+                            title: format!("Role '{target_role}' has multiple non-live seats"),
+                            prompt: format!(
+                                "No single live seat found for '{target_role}'; target an explicit seat key or rebind: {}",
+                                seat_keys.join(", ")
+                            ),
+                            block_task: false,
+                        };
+                    }
+                    live_many => {
+                        let seat_keys: Vec<&str> =
+                            live_many.iter().map(|(k, _)| k.as_str()).collect();
+                        return WakeDecision::HumanGateCard {
+                            reason_code: "role_ambiguous",
+                            title: format!("Role '{target_role}' has multiple live seats"),
+                            prompt: format!(
+                                "Target an explicit seat key instead of bare '{target_role}': {}",
+                                seat_keys.join(", ")
+                            ),
+                            block_task: false,
+                        };
+                    }
+                }
             }
         }
     } else {

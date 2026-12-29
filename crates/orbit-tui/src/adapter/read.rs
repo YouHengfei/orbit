@@ -424,6 +424,30 @@ pub fn compute_watch_signature(root: &Path) -> String {
                     .unwrap_or(0);
                 parts.push(format!("{tid}/state.json:{}:{}", meta.len(), mtime));
             }
+            let task_roles_dir = root.join(STATE_DIR).join("tasks").join(&tid).join("roles");
+            if let Ok(r_entries) = fs::read_dir(&task_roles_dir) {
+                let mut r_names: Vec<String> = r_entries
+                    .flatten()
+                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                    .collect();
+                r_names.sort();
+                for slug in r_names {
+                    let role_md = task_roles_dir.join(&slug).join("ROLE.md");
+                    if let Ok(meta) = fs::metadata(&role_md) {
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0);
+                        parts.push(format!(
+                            "{tid}/roles/{slug}/ROLE.md:{}:{}",
+                            meta.len(),
+                            mtime
+                        ));
+                    }
+                }
+            }
         }
     }
     sha256_hex(parts.join("|").as_bytes())

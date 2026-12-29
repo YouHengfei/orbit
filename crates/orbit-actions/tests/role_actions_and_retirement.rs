@@ -274,6 +274,43 @@ fn notify_bare_role_with_two_live_slots_opens_role_ambiguous_card() {
     );
     let ro = JsonlDirStorage::open(&fixture.root, OpenMode::ReadOnly).unwrap();
     assert!(ro.read_inbox("executor").unwrap().is_empty());
+
+    // When one of two slots is Exited and the other is Live, bare `executor` resolves the sole live seat.
+    bind_seat(
+        &fixture.root,
+        BindRoleRequest {
+            task_id: "ambiguous_task".to_string(),
+            role: "executor:backend".to_string(),
+            session_id: "executor/b1".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::ExternalCard,
+            handle: None,
+            acp_session_id: None,
+            cwd: None,
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: Some(orbit_core::v5::schema::LivenessState::Exited),
+        },
+        2.0,
+    )
+    .expect("mark backend exited");
+
+    let resolved = notify_seat(
+        &fixture.root,
+        notify_req("ambiguous_task", "executor", "Sole live executor resolves"),
+        2.0,
+    )
+    .expect("sole live bare role notify");
+    assert!(matches!(
+        resolved,
+        NotifyOutcome::Enqueued {
+            ref target_seat,
+            ..
+        } if target_seat == "executor/u1"
+    ));
 }
 
 #[test]
