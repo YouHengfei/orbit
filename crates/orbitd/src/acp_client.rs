@@ -309,7 +309,9 @@ fn path_allowed_for_seat(
         if is_read_only
             && (canon_path == canon_root.join("ORBIT.md")
                 || canon_path == canon_root.join(".orbit").join("WORKFLOW.md")
-                || canon_path.starts_with(canon_root.join(".orbit").join("shared")))
+                || canon_path == canon_root.join(".orbit").join("reviewer.md")
+                || canon_path.starts_with(canon_root.join(".orbit").join("shared"))
+                || canon_path.starts_with(canon_root.join(".orbit").join("roles")))
         {
             return true;
         }
@@ -329,7 +331,7 @@ pub fn is_workspace_safe_permission(params: &Value, seat_cwd: &Path) -> bool {
 /// the seat's own `seat_cwd`/worktree plus `canonical_root/.orbit/tasks/<task_id>/`, while
 /// blocking sibling linked worktrees, other tasks' boards, and main-checkout edits from a
 /// linked worktree seat. Read-only tools may also inspect `ORBIT.md`, `.orbit/WORKFLOW.md`,
-/// and `.orbit/shared/` at `canonical_root`.
+/// `.orbit/shared/`, `.orbit/roles/`, and `.orbit/reviewer.md` at `canonical_root`.
 pub fn is_workspace_safe_permission_for_task(
     params: &Value,
     seat_cwd: &Path,
@@ -1559,7 +1561,14 @@ mod tests {
             "task_a"
         ));
 
-        // 3. Read-only inspection of ORBIT.md, WORKFLOW.md, and .orbit/shared/ -> ALLOWED
+        // 3. Read-only inspection of ORBIT.md, WORKFLOW.md, .orbit/shared/, and .orbit/roles/ -> ALLOWED
+        std::fs::create_dir_all(main_repo.join(".orbit/roles/security_reviewer")).unwrap();
+        std::fs::write(
+            main_repo.join(".orbit/roles/security_reviewer/ROLE.md"),
+            "---\nid: security_reviewer\ndescription: Audit\n---\n",
+        )
+        .unwrap();
+        std::fs::write(main_repo.join(".orbit/reviewer.md"), "# reviewer\n").unwrap();
         assert!(is_workspace_safe_permission_for_task(
             &make_tool("read", &main_repo.join("ORBIT.md")),
             &wt_a,
@@ -1574,6 +1583,30 @@ mod tests {
         ));
         assert!(is_workspace_safe_permission_for_task(
             &make_tool("read", &main_repo.join(".orbit/shared/README.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool(
+                "read",
+                &main_repo.join(".orbit/roles/security_reviewer/ROLE.md")
+            ),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(is_workspace_safe_permission_for_task(
+            &make_tool("read", &main_repo.join(".orbit/reviewer.md")),
+            &wt_a,
+            &main_repo,
+            "task_a"
+        ));
+        assert!(!is_workspace_safe_permission_for_task(
+            &make_tool(
+                "write",
+                &main_repo.join(".orbit/roles/security_reviewer/ROLE.md")
+            ),
             &wt_a,
             &main_repo,
             "task_a"

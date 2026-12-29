@@ -4,32 +4,24 @@ use std::path::Path;
 
 #[cfg(feature = "daemon")]
 use orbit_core::install::resolve_effective_transport_settings;
-use orbit_core::v5::sessions::list_sessions;
 use orbit_core::{OrbitError, resolve_root};
 #[cfg(feature = "daemon")]
 use serde_json::json;
 
 use crate::cli::*;
+use crate::commands::seat::resolve_target_seat;
 #[cfg(feature = "daemon")]
 use crate::output::*;
 
 pub(crate) fn handle_watch_command(
     root: &Path,
     task: &str,
-    role: &str,
+    role: Option<&str>,
+    seat: Option<&str>,
     exec: bool,
     format: OutputFormat,
 ) -> Result<i32, OrbitError> {
-    let role_norm = role.trim().to_ascii_lowercase();
-    let seats = list_sessions(root, Some(task))?;
-    let seat = seats
-        .into_iter()
-        .find(|s| s.role == role_norm)
-        .ok_or_else(|| {
-            OrbitError::invalid(format!(
-                "role '{role_norm}' is not bound on task '{task}'; run `orbit seats --task {task}`"
-            ))
-        })?;
+    let seat = resolve_target_seat(root, task, role, seat)?;
 
     #[cfg(feature = "daemon")]
     {
@@ -62,6 +54,7 @@ pub(crate) fn handle_watch_command(
                 print_json(&json!({
                     "task_id": seat.task_id,
                     "role": seat.role,
+                    "seat_key": seat.seat_key(),
                     "session_id": seat.session_id,
                     "harness": seat.harness,
                     "transport": seat.transport.as_str(),
@@ -73,10 +66,15 @@ pub(crate) fn handle_watch_command(
                 }))?;
             }
             OutputFormat::Text => {
+                let label = if seat.slot.is_some() {
+                    seat.seat_key()
+                } else {
+                    seat.role.clone()
+                };
                 println!(
                     "Seat: {} {}={} [{}] ({} / {})",
                     seat.task_id,
-                    seat.role,
+                    label,
                     seat.session_id,
                     seat.liveness.as_str(),
                     seat.transport.as_str(),
@@ -155,11 +153,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
         Commands::Watch {
             task,
             role,
+            seat,
             exec,
             format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            handle_watch_command(&root, &task, &role, exec, format)
+            handle_watch_command(&root, &task, role.as_deref(), seat.as_deref(), exec, format)
         }
         _ => Err(OrbitError::invalid("internal dispatch error")),
     }

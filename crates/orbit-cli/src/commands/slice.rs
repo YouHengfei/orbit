@@ -7,6 +7,7 @@ use orbit_core::{OrbitError, resolve_root};
 use orbit_core::storage::Storage;
 
 use crate::cli::*;
+use crate::commands::seat::{commit_cli_roster_delta, prepare_cli_write_roster_delta};
 use crate::output::*;
 
 pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> {
@@ -22,6 +23,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         by,
                         title,
                         owner,
+                        write_scope,
                         expected_attempt,
                         bump_attempt,
                         state,
@@ -51,12 +53,13 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         )
                     };
                     let (_state, updated_slice) = rw.upsert_slice(UpsertSliceRequest {
-                        task_id: task,
+                        task_id: task.clone(),
                         slice_id: slice,
                         title,
-                        actor: by,
+                        actor: by.clone(),
                         expected_attempt_id: expected_attempt,
                         assign_owner: owner.map(Some),
+                        write_scope: write_scope.map(Some),
                         bump_attempt,
                         state: parsed_state,
                         outcome: parsed_outcome,
@@ -65,7 +68,23 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         msg,
                         op_id,
                     })?;
-                    print_json(&updated_slice)?;
+                    let roster_sync =
+                        prepare_cli_write_roster_delta(&root, &task, &by, lock_timeout);
+                    let mut val = serde_json::to_value(&updated_slice)
+                        .map_err(|e| OrbitError::invalid(format!("serialize slice: {e}")))?;
+                    if let Some((_, ref delta)) = roster_sync
+                        && delta.changed
+                        && let Some(obj) = val.as_object_mut()
+                    {
+                        obj.insert(
+                            "team_delta".to_string(),
+                            serde_json::to_value(delta).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                    print_json(&val)?;
+                    if let Some((ref seat_key, ref delta)) = roster_sync {
+                        commit_cli_roster_delta(&root, &task, seat_key, delta);
+                    }
                 }
                 SliceCommands::List { task, format } => {
                     let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;
@@ -77,12 +96,19 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                                 println!("(no slices)");
                             }
                             for s in &st.slices {
+                                let scope_part = s
+                                    .write_scope
+                                    .as_deref()
+                                    .filter(|w| !w.trim().is_empty())
+                                    .map(|w| format!(" scope={w}"))
+                                    .unwrap_or_default();
                                 println!(
-                                    "{} (attempt={}) [{}] owner={} — {}",
+                                    "{} (attempt={}) [{}] owner={}{} — {}",
                                     s.slice_id,
                                     s.attempt_id,
                                     s.state.as_str(),
                                     s.owner.as_deref().unwrap_or("-"),
+                                    scope_part,
                                     s.title
                                 );
                             }

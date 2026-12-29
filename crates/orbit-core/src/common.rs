@@ -13,8 +13,7 @@ use crate::OrbitError;
 use crate::model::{TaskSummary, WorkspaceResolution};
 use crate::root::{ROOT_INDEX, STATE_DIR};
 use crate::v4::reader::SHARED_REL;
-
-pub(crate) const VALID_ROLES: &[&str] = &["planner", "executor", "reviewer", "solo"];
+use crate::v5::roles::SeatKey;
 
 pub fn is_valid_task_id(value: &str) -> bool {
     if value.is_empty() || value.len() > 64 {
@@ -53,11 +52,13 @@ pub fn check_task(value: &str) -> Result<(), OrbitError> {
 }
 
 pub fn is_valid_session(value: &str) -> bool {
-    if value.is_empty() || value.len() > 140 {
+    if value.is_empty() || value.len() > 160 {
         return false;
     }
-    let rest = if let Some((role, rem)) = value.split_once('/') {
-        if !VALID_ROLES.contains(&role) {
+    let rest = if let Some((prefix, rem)) = value.split_once('/') {
+        let valid_prefix = matches!(prefix, "human" | "user")
+            || (prefix == prefix.to_ascii_lowercase() && SeatKey::parse(prefix).is_ok());
+        if !valid_prefix {
             return false;
         }
         rem

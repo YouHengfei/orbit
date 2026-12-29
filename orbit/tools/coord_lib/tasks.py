@@ -15,8 +15,8 @@ from .errors import (
     MODES,
     NUMBERED_STAGE,
     OP_ID,
-    ROLES,
     ROOT_INDEX,
+    SEAT_KEY_RE,
     SHARED,
     STATE_DIR,
     STATUS_SCHEMA_VERSION,
@@ -223,8 +223,12 @@ class TasksMixin:
     def task_status(self, task, role=None):
         """Read-only scoped summary for a single task; reads zero sibling task boards."""
         check_task(task)
-        if role is not None and role not in ROLES:
-            raise CoordinationError(f"role must be one of: {', '.join(ROLES)}")
+        if role is not None and not SEAT_KEY_RE.fullmatch(role):
+            raise CoordinationError(
+                "role must be a lowercase role slug or <role>:<slot> seat key "
+                "(excluding reserved human/user/all/system)"
+            )
+        base_role = role.split(":", 1)[0] if role is not None else None
         board = task_board_rel(task)
         raw = self.read(board)
         if raw is None:
@@ -273,20 +277,20 @@ class TasksMixin:
         planner_val = fields.get("Planner", "")
         owner_val = fields.get("Owner", "")
         role_guidance = []
-        if role == "executor":
+        if base_role == "executor":
             next_low = next_val.strip().lower()
             if next_low.startswith(("planner/", "reviewer/", "user ")):
                 role_guidance.append(
                     "You are not the Next owner; report evidence via note-only handoff without advancing State/Next."
                 )
-        elif role == "planner":
+        elif base_role == "planner":
             if mode == "solo":
                 role_guidance.append("Task mode is solo, not cowork; confirm before taking Planner role.")
             elif planner_val and planner_val.strip().lower() not in ("(unassigned)", "(optional)"):
                 role_guidance.append(
                     f"Verify whether your session owns Planner ({_sanitize_line(planner_val)}); confirm takeover before updating board ownership."
                 )
-        elif role == "solo":
+        elif base_role == "solo":
             if mode != "solo":
                 role_guidance.append("Task mode is cowork, not solo; confirm before taking solo ownership.")
             elif owner_val and owner_val.strip().lower() not in ("(unassigned)", "(optional)"):

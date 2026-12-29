@@ -88,11 +88,12 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 |---|---|
 | **`.orbit/settings.json`** *（可选）* | 仓库级覆盖：`skills` 增删差量（如 `["-dream-reflect", "+fork-task"]`）、`transport`、`acp_harnesses`、`acp_profiles`、`live_history_lines`、`live_show_thoughts`（`orbit transport` / `orbit acp` 加 `--local`） |
 | **`.orbit/acp-registry.json`** *（可选）* | 仓库级自定义 ACP 适配器 |
-| **`.orbit/sessions.json`** | 角色席位绑定表（`planner`/`executor`/`reviewer`、传输方式 `native_termd`/`herdr_pane`/`rex_block`/`tmux_pane`/`acp`/`external_card`、`handle`、`acp_session_id`、`cwd`、席位级模型/思考覆盖） |
+| **`.orbit/roles/<id>/ROLE.md`** *（可选）* | 仓库级自定义角色定义或覆盖（单文件 YAML Frontmatter Markdown：`id`、`description`、可选 `status: active\|retired`；4 层优先级 `builtin < ~/.config/orbit/roles/ < .orbit/roles/ < .orbit/tasks/<id>/roles/`，并兼容 `.orbit/reviewer.md` 作为 `reviewer` 回退） |
+| **`.orbit/sessions.json`** | 角色席位绑定表（支持 `<role>` 与多席位 `<role>:<slot>`，如 `planner`、`executor:backend`、`reviewer:security`、`tracker` 或自定义角色；含传输方式 `native_termd`/`herdr_pane`/`rex_block`/`tmux_pane`/`acp`/`external_card`、`handle`、`acp_session_id`、`cwd` 与席位级模型/思考覆盖） |
 | **`.orbit/install-manifest.json`** | Schema v3 仓库安装清单 |
 | **`.orbit/project-profile.md`** *（可选）* | 仓库画像与 `<!-- orbit:learned:start/end -->` 块（升级时完整保留） |
 | **`.orbit/daemon/`** | `orbitd` 运行时的 `pid.json`、`daemon.log`、`effects.jsonl` |
-| **`.orbit/tasks/<id>/`** | 单个任务工作单元：`events.jsonl`、`state.json`、`state.md`、`README.md`、`stages/`、`assets/`、`runs/` |
+| **`.orbit/tasks/<id>/`** | 单个任务工作单元：`events.jsonl`、`state.json`、自动投影的 `state.md`（含 `## Team` 表）、本地 `roster-seen/<seat>.json` 团队变更已读快照（不计入修订号）、`records.md` / `README.md`、`stages/`、`assets/`、`runs/` |
 | **`.orbit/shared/`** | 跨任务资源锁 `README.md`、共享脚本/基线与 `findings.md` |
 
 ---

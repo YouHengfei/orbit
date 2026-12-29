@@ -7,6 +7,7 @@ use orbit_core::{OrbitError, resolve_root};
 use serde_json::json;
 
 use crate::cli::*;
+use crate::commands::seat::resolve_target_seat;
 use crate::output::*;
 
 pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> {
@@ -156,18 +157,21 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
         Commands::Wake {
             task,
             role,
+            seat,
             by,
             msg,
             force,
             format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
+            let target = resolve_target_seat(&root, &task, role.as_deref(), seat.as_deref())?;
+            let target_key = target.seat_key();
             let outcome = orbit_actions::wake_role(
                 &root,
                 orbit_actions::WakeRoleAction {
                     task_id: task.clone(),
                     actor: by,
-                    target_role: role.clone(),
+                    target_role: target_key.clone(),
                     summary: msg,
                     ticket_prefix: Some(if force {
                         "wake_force_".to_string()
@@ -217,7 +221,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     OutputFormat::Json => print_json(&json!({
                         "status": "human_gate_card",
                         "task": task,
-                        "target_role": role,
+                        "target_role": target_key,
                         "reason_code": reason_code,
                         "card_id": card_id,
                         "detail": detail,

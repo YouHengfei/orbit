@@ -62,19 +62,15 @@ fn render_hot_state_md_inner(
         non_empty_or(&state.stage, "single_stage")
     ));
     if state.mode == TaskMode::Solo {
-        let owner_val = role_or_seat(&state.owner, state.seats.get("solo"), "(unassigned)");
+        let owner_val = role_or_seats(&state.owner, state, "solo", "(unassigned)");
         out.push_str(&format!("- Owner: {owner_val}\n"));
     } else {
-        let planner_val = role_or_seat(&state.planner, state.seats.get("planner"), "(unassigned)");
-        let executors_val = role_or_seat(
-            &state.executors,
-            state.seats.get("executor"),
-            "(unassigned)",
-        );
+        let planner_val = role_or_seats(&state.planner, state, "planner", "(unassigned)");
+        let executors_val = role_or_seats(&state.executors, state, "executor", "(unassigned)");
         out.push_str(&format!("- Planner: {planner_val}\n"));
         out.push_str(&format!("- Executors: {executors_val}\n"));
     }
-    let reviewer_val = role_or_seat(&state.reviewer, state.seats.get("reviewer"), "(optional)");
+    let reviewer_val = role_or_seats(&state.reviewer, state, "reviewer", "(optional)");
     out.push_str(&format!("- Reviewer: {reviewer_val}\n"));
     out.push_str(&format!(
         "- Next: {}\n",
@@ -111,10 +107,40 @@ fn render_hot_state_md_inner(
         out.push_str(&format!("- Blocked by / Unblock: {}\n", state.blocked_by));
     }
 
+    let show_team_table =
+        !state.seats.is_empty() && (state.mode != TaskMode::Solo || state.seats.len() > 1);
+    if show_team_table {
+        let registry = root
+            .and_then(|r| crate::v5::roles::RoleRegistry::load(r, Some(&state.task_id)).ok())
+            .unwrap_or_else(crate::v5::roles::RoleRegistry::builtins_only);
+        out.push_str("\n## Team\n");
+        out.push_str("| Seat | Use when |\n|---|---|\n");
+        for (seat_key, seat) in &state.seats {
+            let desc = registry
+                .get(&seat.role)
+                .map(|spec| crate::common::sanitize_line(&spec.description, 120))
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| format!("Custom role '{}'", seat.role));
+            let cell_seat = seat_key.replace('|', "\\|");
+            let cell_desc = desc.replace('|', "\\|");
+            out.push_str(&format!("| {cell_seat} | {cell_desc} |\n"));
+        }
+    }
+
     if !state.slices.is_empty() {
+        let has_scope = state.slices.iter().any(|s| {
+            s.write_scope
+                .as_deref()
+                .is_some_and(|w| !w.trim().is_empty())
+        });
         out.push_str("\n## Active slices\n\n");
-        out.push_str("| Slice | Attempt | State | Owner | Outcome | Blockers |\n");
-        out.push_str("|---|---|---|---|---|---|\n");
+        if has_scope {
+            out.push_str("| Slice | Attempt | State | Owner | Outcome | Blockers | Scope |\n");
+            out.push_str("|---|---|---|---|---|---|---|\n");
+        } else {
+            out.push_str("| Slice | Attempt | State | Owner | Outcome | Blockers |\n");
+            out.push_str("|---|---|---|---|---|---|\n");
+        }
         for slice in &state.slices {
             let owner = slice.owner.as_deref().unwrap_or("-");
             let outcome = slice.outcome.map(|o| o.as_str()).unwrap_or("-");
@@ -124,15 +150,34 @@ fn render_hot_state_md_inner(
             } else {
                 blockers.join(", ")
             };
-            out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} |\n",
-                slice.slice_id,
-                slice.attempt_id,
-                slice.state.as_str(),
-                owner,
-                outcome,
-                blocker_str
-            ));
+            if has_scope {
+                let scope = slice
+                    .write_scope
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
+                out.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} | {} |\n",
+                    slice.slice_id,
+                    slice.attempt_id,
+                    slice.state.as_str(),
+                    owner,
+                    outcome,
+                    blocker_str,
+                    scope
+                ));
+            } else {
+                out.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} |\n",
+                    slice.slice_id,
+                    slice.attempt_id,
+                    slice.state.as_str(),
+                    owner,
+                    outcome,
+                    blocker_str
+                ));
+            }
         }
     }
 
@@ -211,7 +256,35 @@ fn render_hot_state_md_inner(
         out.push('\n');
     }
 
+    let notice_lines: Vec<String> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Notify)
+        .map(format_notify_line)
+        .collect();
+    if !notice_lines.is_empty() {
+        out.push_str("\n## Notices\n");
+        let n_start = notice_lines.len().saturating_sub(5);
+        for line in &notice_lines[n_start..] {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
     out
+}
+
+fn format_notify_line(ev: &OrbitEvent) -> String {
+    let target = ev
+        .payload
+        .get("target")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?");
+    let text = ev
+        .payload
+        .get("msg")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(notify)");
+    format!("- {} {} -> {} — {}", ev.ts, ev.actor, target, text)
 }
 
 fn format_event_line(ev: &OrbitEvent) -> String {
@@ -445,11 +518,7 @@ fn replace_marker_block(doc: &str, start_marker: &str, end_marker: &str, block: 
     doc.to_string()
 }
 
-fn role_or_seat<'a>(
-    field: &'a str,
-    seat: Option<&'a crate::v5::schema::RoleSeat>,
-    fallback: &'a str,
-) -> &'a str {
+fn role_or_seats(field: &str, state: &TaskStateV5, base_role: &str, fallback: &str) -> String {
     let trimmed = field.trim();
     let is_placeholder = trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("(unassigned)")
@@ -457,17 +526,26 @@ fn role_or_seat<'a>(
         || trimmed.eq_ignore_ascii_case("planner")
         || trimmed.eq_ignore_ascii_case("executor")
         || trimmed.eq_ignore_ascii_case("reviewer");
-    if let Some(s) = seat {
-        let sid = s.session_id.trim();
-        if !sid.is_empty() && is_placeholder {
-            return sid;
-        }
+    let matching_seats: Vec<&str> = state
+        .seats
+        .values()
+        .filter(|s| s.role == base_role)
+        .map(|s| s.session_id.trim())
+        .filter(|sid| !sid.is_empty())
+        .collect();
+    if matching_seats.len() > 1 {
+        return matching_seats.join(", ");
+    }
+    if let Some(first) = matching_seats.first()
+        && is_placeholder
+    {
+        return (*first).to_string();
     }
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("(unassigned)")
         || trimmed.eq_ignore_ascii_case("(optional)")
     {
-        return fallback;
+        return fallback.to_string();
     }
-    trimmed
+    trimmed.to_string()
 }

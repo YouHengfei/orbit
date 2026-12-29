@@ -769,7 +769,27 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
             {
                 report.warnings.push(format!(
                     "unverifiable seat on always-on task '{}' ({} / {}): wakes will fail closed until rebound with live pid/metadata",
-                    seat.task_id, seat.role, seat.session_id
+                    seat.task_id,
+                    seat.seat_key(),
+                    seat.session_id
+                ));
+            }
+        }
+    }
+
+    // Validate layered ROLE.md registry files (repo/global + active task-local).
+    if let Err(err) = orbit_core::v5::roles::RoleRegistry::load(root, None) {
+        report
+            .issues
+            .push(format!("invalid ROLE.md in role registry: {err}"));
+    } else if let Ok(ro) = JsonlDirStorage::open(root, OpenMode::ReadOnly)
+        && let Ok(tasks) = ro.list_tasks(false)
+    {
+        for task in tasks {
+            if let Err(err) = orbit_core::v5::roles::RoleRegistry::load(root, Some(&task.task_id)) {
+                report.issues.push(format!(
+                    "invalid task-local ROLE.md on task '{}': {err}",
+                    task.task_id
                 ));
             }
         }

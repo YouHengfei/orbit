@@ -13,6 +13,10 @@
 | **Planner** | 高推理 / 高思考模型 | 范围界定、方案设计、核心代码、验收测试，以及对真实 `git diff` 与原始日志做**独立怀疑式复核** |
 | **Executor** | 更快、低成本模型 | 边界清晰的子切片实现、在 `runs/` 下迭代编译/测试循环、回报原始证据 |
 | **Reviewer** *（可选）* | 独立第二模型 | 对高风险或安全敏感改动做二次审计 |
+| **Tracker** *（可选）* | 快速轻量模型 | 跟踪 CI 流水线、PR 检查、Issue 进展并发出提醒（`orbit notify`） |
+| **自定义 `ROLE.md`** *（可选）* | 任意适配模型 | 通过 `orbit role register <id> --desc "..."` 注册全局/仓库/任务级角色 |
+
+任意角色均可通过 `--slot <name>` 绑定**多个并发席位**（例如 `executor:backend`、`executor:ui`、`reviewer:security`）：用 `orbit slice upsert --owner executor:backend --write-scope "crates/api/**"` 锁定模块归属，用 `orbit handoff --to <seat>` 移交 `Next`，用 `orbit notify --to <seat>` 发送不改归属的提醒，用 `orbit seat retire` 安全退休席位。
 
 所有角色共享 `.orbit/tasks/<id>/state.md` 作为唯一事实来源——零手动复制聊天记录，零无关任务噪音。
 

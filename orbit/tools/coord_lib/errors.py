@@ -28,7 +28,18 @@ LEGACY_END = "<!-- blueberry:claims:end -->"
 HEADER = "| Claim | Task | Session | Resources | Since | Job |"
 SEPARATOR = "|---|---|---|---|---|---|"
 TASK = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*\Z")
-SESSION = re.compile(r"(?:(?:planner|executor|reviewer|solo)/)?[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+RESERVED_ROLES = ("human", "user", "all", "system")
+ROLE_SLUG = r"[a-z][a-z0-9_]{0,31}"
+SLOT_NAME = r"[a-z0-9][a-z0-9_-]{0,23}"
+# `<role>` or `<role>:<slot>` excluding reserved role IDs (`human`/`user`/`all`/`system`).
+SEAT_KEY_RE = re.compile(
+    rf"(?!(?:human|user|all|system)(?::|\Z))(?:{ROLE_SLUG})(?::{SLOT_NAME})?\Z"
+)
+_SESSION_ROLE_PREFIX = rf"(?!(?:human|user|all|system)(?::|/)){ROLE_SLUG}(?::{SLOT_NAME})?"
+_SESSION_REST = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}"
+SESSION = re.compile(
+    rf"(?:(?:human|user|{_SESSION_ROLE_PREFIX})/)?{_SESSION_REST}\Z"
+)
 COMPONENT = re.compile(r"[A-Za-z0-9_.:-]+\Z")
 OP_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
 NUMBERED_STAGE = re.compile(r"\d{2}_[a-z0-9][a-z0-9_-]*\Z")
@@ -36,7 +47,7 @@ ACTIVE_STATES = ("ready", "running", "blocked", "review")
 TERMINAL_STATES = ("done", "cancelled")
 STATES = ACTIVE_STATES + TERMINAL_STATES
 MODES = ("cowork", "solo")
-ROLES = ("planner", "executor", "reviewer", "solo")
+ROLES = ("planner", "executor", "reviewer", "tracker", "solo")
 DECISION_KINDS = ("decision", "correction")
 
 ROUTER_START = "<!-- orbit:router:start -->"

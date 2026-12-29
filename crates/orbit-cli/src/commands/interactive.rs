@@ -12,6 +12,7 @@ use orbit_core::install::resolve_ui_language;
 use orbit_core::storage::{JsonlDirStorage, OpenMode, Storage};
 use orbit_core::v4::reader::is_valid_task_id;
 use orbit_core::v5::acp_catalog::{load_acp_catalog, resolve_acp_command};
+use orbit_core::v5::roles::RoleRegistry;
 use orbit_core::v5::schema::{ExecutionMode, TaskMode};
 use orbit_core::v5::sessions::TransportKind;
 
@@ -656,53 +657,20 @@ pub(crate) fn resolve_bind_inputs(
     let resolved_role = match role {
         Some(r) if !r.trim().is_empty() => r,
         _ => {
-            let role_opts = vec![
-                PickOption {
-                    id: "planner".into(),
-                    label: "planner".into(),
-                    badge: Some(
-                        if is_zh {
-                            "规划/审查"
-                        } else {
-                            "design & review"
-                        }
-                        .into(),
-                    ),
+            let registry = RoleRegistry::load(root, Some(&resolved_task))?;
+            let role_opts: Vec<PickOption> = registry
+                .list(false)
+                .into_iter()
+                .map(|spec| PickOption {
+                    id: spec.id.clone(),
+                    label: spec.id.clone(),
+                    badge: Some(spec.description.clone()),
                     description: None,
-                },
-                PickOption {
-                    id: "executor".into(),
-                    label: "executor".into(),
-                    badge: Some(
-                        if is_zh {
-                            "执行/测试"
-                        } else {
-                            "build & test"
-                        }
-                        .into(),
-                    ),
-                    description: None,
-                },
-                PickOption {
-                    id: "reviewer".into(),
-                    label: "reviewer".into(),
-                    badge: Some(
-                        if is_zh {
-                            "独立审计"
-                        } else {
-                            "independent audit"
-                        }
-                        .into(),
-                    ),
-                    description: None,
-                },
-                PickOption {
-                    id: "solo".into(),
-                    label: "solo".into(),
-                    badge: Some(if is_zh { "单会话" } else { "single owner" }.into()),
-                    description: None,
-                },
-            ];
+                })
+                .collect();
+            if role_opts.is_empty() {
+                return Err(OrbitError::invalid("no active roles in registry"));
+            }
             pick_one_tty(
                 if is_zh {
                     "选择角色："

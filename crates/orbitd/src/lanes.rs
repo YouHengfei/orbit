@@ -1,7 +1,7 @@
-//! Isolated per-role `EffectWorker` lanes (`planner`, `executor`, `reviewer`, `solo`)
-//! with crash-safe stranded-effect retirement and fail-closed Human Gate Decision Cards.
+//! Isolated per-role `EffectWorker` lanes (dynamically discovered inbox roles) with
+//! crash-safe stranded-effect retirement and fail-closed Human Gate Decision Cards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,8 +10,12 @@ use orbit_core::OrbitError;
 use orbit_core::root::validate_canonical_root;
 use orbit_core::storage::{EventQuery, JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
 use orbit_core::v5::now_board_timestamp;
+use orbit_core::v5::roles::{SeatKey, is_valid_inbox_role};
+use orbit_core::v5::roster_seen::{
+    commit_roster_seen, compute_roster_delta, refresh_hot_state_md_locked,
+};
 use orbit_core::v5::schema::{
-    DecisionCardKind, EventKind, ExecutionMode, InboxMessage, LivenessState,
+    DecisionCardKind, EventKind, ExecutionMode, InboxMessage, LivenessState, V5_INBOX_DIR,
 };
 use orbit_core::v5::sessions::{SessionRecord, TransportKind, list_sessions};
 use serde::{Deserialize, Serialize};
@@ -21,11 +25,41 @@ use crate::effect_log::{EffectJournal, EffectRecord, EffectStatus, infer_defer_r
 use crate::hooks::{HookEvent, run_transition_hooks};
 use crate::remote::{RemoteWakePayload, execute_remote_wake};
 use crate::transport::{
-    DeliveryStatus, ReadinessState, WakeContext, WakeTransport, build_wake_prompt,
+    DeliveryStatus, ReadinessState, WakeContext, WakeTransport, build_ticket_prompt_with_suffix,
     default_transport_for, split_shell_words,
 };
 
-pub const ROLE_LANES: [&str; 4] = ["planner", "executor", "reviewer", "solo"];
+/// Dynamically discover valid role inboxes from `<root>/.orbit/inbox/*.jsonl`.
+///
+/// Replaces the hardcoded 4-role `ROLE_LANES` constant so newly registered roles
+/// (e.g. `tracker`, custom `security_reviewer`) are picked up without code changes.
+/// Hidden and invalid files are ignored; results are sorted for deterministic ticks.
+pub fn discover_inbox_roles(root: &Path) -> Vec<String> {
+    let mut roles: BTreeSet<String> = orbit_core::v5::roles::builtin_roles()
+        .into_iter()
+        .map(|spec| spec.id)
+        .collect();
+    let inbox_dir = root.join(V5_INBOX_DIR);
+    let Ok(entries) = std::fs::read_dir(&inbox_dir) else {
+        return roles.into_iter().collect();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Some(stem) = name.strip_suffix(".jsonl") else {
+            continue;
+        };
+        if stem.is_empty() || stem.starts_with('.') {
+            continue;
+        }
+        if is_valid_inbox_role(stem) {
+            roles.insert(stem.to_string());
+        }
+    }
+    roles.into_iter().collect()
+}
 
 #[derive(Clone)]
 pub struct LaneConfig {
@@ -209,16 +243,70 @@ pub(crate) fn compute_defer_backoff(consecutive_defers: u32) -> Duration {
     Duration::from_millis(ms)
 }
 
-fn infer_role_token(text: &str) -> Option<String> {
-    let first = text.split_whitespace().next()?.to_ascii_lowercase();
-    let prefix = first
-        .split(['/', ':', '—', '–', '-', '@'])
-        .next()
-        .unwrap_or(&first);
-    match prefix {
-        "planner" | "executor" | "reviewer" | "solo" => Some(prefix.to_string()),
-        _ => None,
+/// Parse the leading agent token of `text` into a dynamic [`SeatKey`] (`<role>` or
+/// `<role>:<slot>`), accepting legacy separators (`/`, `-`, en/em dash, `@`).
+fn infer_seat_token(text: &str) -> Option<SeatKey> {
+    let first = text.split_whitespace().next()?;
+    let cleaned =
+        first.trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '(' | ')' | '[' | ']'));
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
     }
+    if let Ok(seat) = SeatKey::parse(&lower) {
+        return Some(seat);
+    }
+    let stripped = lower.split(['/', '—', '–', '@']).next().unwrap_or(&lower);
+    if let Ok(seat) = SeatKey::parse(stripped) {
+        return Some(seat);
+    }
+    let stripped = stripped.split('-').next().unwrap_or(stripped);
+    if let Ok(seat) = SeatKey::parse(stripped) {
+        return Some(seat);
+    }
+    let stripped = stripped.split(':').next().unwrap_or(stripped);
+    SeatKey::parse(stripped).ok()
+}
+
+fn infer_role_token(text: &str) -> Option<String> {
+    infer_seat_token(text).map(|seat| seat.role)
+}
+
+/// Whether `task.next` still targets the given lane `role` / `requested_seat`.
+///
+/// Explicit `<role>:<slot>` targets only match the corresponding seat; bare `<role>` tokens
+/// (ambiguous across sibling seats) conservatively match every seat of that role.
+fn next_targets_lane(
+    next: &str,
+    role: &str,
+    requested_seat: Option<&str>,
+    sessions: &[SessionRecord],
+    task_id: &str,
+) -> bool {
+    let Some(token) = infer_seat_token(next) else {
+        return false;
+    };
+    if token.role != role {
+        return false;
+    }
+    let Some(slot) = token.slot else {
+        return true;
+    };
+    let Some(req) = requested_seat else {
+        return true;
+    };
+    let key = format!("{role}:{slot}");
+    req == key
+        || sessions
+            .iter()
+            .any(|s| s.task_id == task_id && s.seat_key() == key && req == s.session_id)
+}
+
+fn select_primary_ticket_idx(tickets: &[InboxMessage]) -> usize {
+    tickets
+        .iter()
+        .rposition(|t| t.kind == "wake")
+        .unwrap_or_else(|| tickets.len().saturating_sub(1))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -338,23 +426,24 @@ impl DaemonRuntime {
         let sessions = list_sessions(&canonical, None)?;
         let now = tokio::time::Instant::now();
 
-        for role in ROLE_LANES {
-            let msgs = match ro.read_inbox(role) {
+        for role in discover_inbox_roles(&canonical) {
+            let msgs = match ro.read_inbox(&role) {
                 Ok(msgs) => msgs,
                 Err(e) => {
                     eprintln!("orbitd: error reading inbox '{role}': {e}");
                     continue;
                 }
             };
-            // Group ALL non-terminal wake tickets per `(task_id, role, target_seat)` BEFORE
-            // checking `deferred_backoff` so a newer/forced wake cleanly supersedes any sleeping
+            // Group ALL non-terminal wake/notify tickets per `(task_id, role, target_seat)` BEFORE
+            // checking `deferred_backoff` so a newer/forced ticket cleanly supersedes any sleeping
             // deferred ticket for the SAME seat while keeping sibling seats in the same role
             // isolated in independent coalescing buckets and worker lanes.
             let mut by_task_seat: BTreeMap<(String, String), Vec<InboxMessage>> = BTreeMap::new();
             for m in msgs.into_iter().filter(|m| {
-                m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
+                matches!(m.kind.as_str(), "wake" | "notify")
+                    && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
             }) {
-                let seat_key = effective_seat_key(&m, role, &sessions);
+                let seat_key = effective_seat_key(&m, &role, &sessions);
                 by_task_seat
                     .entry((m.task_id.clone(), seat_key))
                     .or_default()
@@ -373,25 +462,31 @@ impl DaemonRuntime {
                     continue;
                 }
                 let effective_force = task_tickets.iter().any(|t| t.force);
-                let Some(latest_ticket) = task_tickets.last() else {
+                if task_tickets.is_empty() {
                     continue;
-                };
+                }
+                let primary_idx = select_primary_ticket_idx(&task_tickets);
+                let primary_ticket = &task_tickets[primary_idx];
                 if !effective_force
                     && self
                         .deferred_backoff
-                        .get(&latest_ticket.id)
+                        .get(&primary_ticket.id)
                         .is_some_and(|(until, _)| now < *until)
                 {
                     continue;
                 }
                 let prior_defers = self
                     .deferred_backoff
-                    .get(&latest_ticket.id)
+                    .get(&primary_ticket.id)
                     .map(|(_, c)| *c)
                     .unwrap_or(0);
-                // Prune any older tickets that are about to be superseded by `latest_ticket`.
-                for older in &task_tickets[..task_tickets.len().saturating_sub(1)] {
-                    self.deferred_backoff.remove(&older.id);
+                // Prune backoff entries only for older same-kind tickets that will be
+                // superseded eagerly before delivery (preserve primary wake backoff when
+                // a late notify arrives behind a deferred wake).
+                for (idx, item) in task_tickets.iter().enumerate() {
+                    if idx < primary_idx && item.kind == primary_ticket.kind {
+                        self.deferred_backoff.remove(&item.id);
+                    }
                 }
                 let role_name = role.to_string();
                 let lane_cfg = cfg.clone();
@@ -463,8 +558,8 @@ pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
     let sessions = list_sessions(&canonical, None)?;
 
     let mut handles = Vec::new();
-    for role in ROLE_LANES {
-        let msgs = match ro.read_inbox(role) {
+    for role in discover_inbox_roles(&canonical) {
+        let msgs = match ro.read_inbox(&role) {
             Ok(msgs) => msgs,
             Err(e) => {
                 eprintln!("orbitd: error reading inbox '{role}': {e}");
@@ -473,9 +568,10 @@ pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
         };
         let mut by_task_seat: BTreeMap<(String, String), Vec<InboxMessage>> = BTreeMap::new();
         for m in msgs.into_iter().filter(|m| {
-            m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
+            matches!(m.kind.as_str(), "wake" | "notify")
+                && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
         }) {
-            let seat_key = effective_seat_key(&m, role, &sessions);
+            let seat_key = effective_seat_key(&m, &role, &sessions);
             by_task_seat
                 .entry((m.task_id.clone(), seat_key))
                 .or_default()
@@ -537,43 +633,100 @@ async fn process_role_lane(
     let mut local_effects = initial_effects;
     let effective_force = tickets.iter().any(|t| t.force);
 
-    // Coalesce multiple pending wake tickets for the same `(task_id, role, target_seat)`: retire
-    // all older tickets as `Superseded` and deliver only the latest ticket (preserving `force` if
-    // any ticket in the coalesced batch requested `--force`).
+    if tickets.is_empty() {
+        return outcomes;
+    }
+
+    // Coalesce multiple pending tickets for the same `(task_id, role, target_seat)`:
+    // If both `wake` and `notify` exist in the same batch, keep the latest `wake` as primary
+    // (never let a late `notify` downgrade a pending handoff `wake`!) and append the latest
+    // `notify` summary/count onto the primary summary.
+    //
+    // Older same-kind tickets (`idx < primary_idx && item.kind == ticket.kind`) are strictly
+    // replaced by the newer primary and can be superseded immediately. By contrast, `notify`
+    // tickets merged into a `wake` primary are ONLY marked `Superseded` after the primary
+    // reaches `Delivered` or `Failed`: if the `wake` is `Deferred` (busy/draft) or turns out
+    // to be stale (`Superseded`), the held `notify` tickets stay pending so they are never lost.
+    let primary_idx = select_primary_ticket_idx(&tickets);
+    let primary_id = tickets[primary_idx].id.clone();
+    let mut ticket = tickets[primary_idx].clone();
+    if effective_force {
+        ticket.force = true;
+    }
+
+    let mut held_for_post_delivery: Vec<&InboxMessage> = Vec::new();
     if tickets.len() > 1 {
-        let latest_id = tickets.last().map(|t| t.id.clone()).unwrap_or_default();
-        for older in &tickets[..tickets.len() - 1] {
-            let outcome = record_superseded(
-                &cfg,
-                &root,
-                older,
-                &role,
-                older.target_seat.as_deref(),
-                "coalesced",
-                format!("superseded by newer wake ticket '{latest_id}'"),
-                &mut local_effects,
-            );
-            outcomes.push(outcome);
+        let mut notify_count: usize = 0;
+        let mut latest_notify_summary: Option<String> = None;
+        for (idx, item) in tickets.iter().enumerate() {
+            if idx == primary_idx {
+                continue;
+            }
+            if item.kind == "notify" {
+                notify_count += 1;
+                if !item.summary.trim().is_empty() {
+                    latest_notify_summary = Some(item.summary.trim().to_string());
+                }
+            }
+            if idx < primary_idx && item.kind == ticket.kind {
+                let outcome = record_superseded(
+                    &cfg,
+                    &root,
+                    item,
+                    &role,
+                    item.target_seat.as_deref(),
+                    "coalesced",
+                    format!("superseded by ticket '{primary_id}'"),
+                    &mut local_effects,
+                );
+                outcomes.push(outcome);
+            } else {
+                held_for_post_delivery.push(item);
+            }
+        }
+        if ticket.kind == "wake" && notify_count > 0 {
+            if let Some(ns) = latest_notify_summary {
+                if notify_count > 1 {
+                    ticket.summary = format!("{} | +{notify_count} notices: {ns}", ticket.summary);
+                } else {
+                    ticket.summary = format!("{} | Notice: {ns}", ticket.summary);
+                }
+            }
+        } else if ticket.kind == "notify" && notify_count > 0 {
+            let total_notices = notify_count + 1;
+            ticket.summary = format!("({total_notices} notices) {}", ticket.summary);
         }
     }
 
-    if let Some(latest_ticket) = tickets.last() {
-        let mut ticket = latest_ticket.clone();
-        if effective_force {
-            ticket.force = true;
+    let outcome = process_single_ticket(
+        &cfg,
+        &root,
+        &role,
+        &ticket,
+        &sessions,
+        &mut local_effects,
+        prior_consecutive_defers,
+    )
+    .await;
+    if matches!(
+        outcome.status,
+        EffectStatus::Delivered | EffectStatus::Failed
+    ) {
+        for item in held_for_post_delivery {
+            let sup = record_superseded(
+                &cfg,
+                &root,
+                item,
+                &role,
+                item.target_seat.as_deref(),
+                "coalesced",
+                format!("superseded by ticket '{primary_id}'"),
+                &mut local_effects,
+            );
+            outcomes.push(sup);
         }
-        let outcome = process_single_ticket(
-            &cfg,
-            &root,
-            &role,
-            &ticket,
-            &sessions,
-            &mut local_effects,
-            prior_consecutive_defers,
-        )
-        .await;
-        outcomes.push(outcome);
     }
+    outcomes.push(outcome);
     outcomes
 }
 
@@ -656,11 +809,16 @@ async fn process_single_ticket(
     // 2. If `!ticket.force` and the board moved past `ticket.board_revision`, check using the
     //    exact `origin_event_id` (or `wake_<ev_id>`) whether `role` already recorded a newer
     //    handoff after `ticket`'s originating event AND ownership (`task.next`) moved away from
-    //    `role`. Never guess by minute-precision timestamps.
+    //    the ticket's seat. Never guess by minute-precision timestamps.
+    let requested_seat = ticket
+        .target_seat
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if !ticket.force
         && !ticket.board_revision.is_empty()
         && task.board_revision != ticket.board_revision
-        && infer_role_token(&task.next).as_deref() != Some(role)
+        && !next_targets_lane(&task.next, role, requested_seat, sessions, &ticket.task_id)
         && let Some(origin_ev_id) = ticket
             .origin_event_id
             .as_deref()
@@ -670,13 +828,13 @@ async fn process_single_ticket(
     {
         let role_acted_after = events[idx + 1..].iter().any(|e| {
             e.kind == EventKind::Handoff
-                && match ticket
-                    .target_seat
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(seat) => e.actor == seat,
+                && match requested_seat {
+                    Some(seat) => {
+                        e.actor == seat
+                            || infer_seat_token(&e.actor)
+                                .map(|s| s.as_key())
+                                .is_some_and(|k| k == seat)
+                    }
                     None => infer_role_token(&e.actor).as_deref() == Some(role),
                 }
         });
@@ -699,15 +857,13 @@ async fn process_single_ticket(
         }
     }
 
-    let requested_seat = ticket
-        .target_seat
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let seat_opt = match requested_seat {
         Some(target_seat) => sessions
             .iter()
-            .find(|s| s.task_id == ticket.task_id && s.role == role && s.session_id == target_seat)
+            .find(|s| {
+                s.task_id == ticket.task_id
+                    && (s.session_id == target_seat || s.seat_key() == target_seat)
+            })
             .cloned(),
         None => sessions
             .iter()
@@ -740,12 +896,38 @@ async fn process_single_ticket(
         .await;
     };
 
-    let prompt_text = build_wake_prompt(
+    let seat_key_str = seat.seat_key();
+    let roster_delta =
+        compute_roster_delta(root, &ticket.task_id, &seat_key_str, &seat.session_id).ok();
+    let (team_suffix, pending_roster_snap) = match roster_delta {
+        Some(delta) => {
+            let refreshed = if delta.changed {
+                matches!(
+                    refresh_hot_state_md_locked(root, &ticket.task_id, 0.25),
+                    Ok(true)
+                )
+            } else {
+                true
+            };
+            let suffix = delta.prompt_suffix();
+            let snap = if refreshed {
+                delta.pending_snapshot
+            } else {
+                None
+            };
+            (suffix, snap)
+        }
+        None => (None, None),
+    };
+
+    let prompt_text = build_ticket_prompt_with_suffix(
+        &ticket.kind,
         &ticket.task_id,
         role,
         &ticket.from_actor,
         &ticket.summary,
         &ticket.board_revision,
+        team_suffix.as_deref(),
     );
 
     // Handle remote/unverifiable seats via capability-gated wire handshake when explicitly configured;
@@ -830,6 +1012,9 @@ async fn process_single_ticket(
                     };
                     let _ = EffectJournal::append(root, &delivered, cfg.timeout_secs);
                     local_effects.push(delivered);
+                    if let Some(ref snap) = pending_roster_snap {
+                        let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
+                    }
                     let _ = run_transition_hooks(
                         root,
                         HookEvent::OnWake,
@@ -1067,6 +1252,11 @@ async fn process_single_ticket(
     // `check_readiness` ran, abort cleanly with ZERO bytes injected!
     match EffectJournal::try_transition_to_in_flight(root, &in_flight, cfg.timeout_secs) {
         Ok(Some(existing)) => {
+            if existing.status == EffectStatus::Delivered
+                && let Some(ref snap) = pending_roster_snap
+            {
+                let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
+            }
             local_effects.push(existing.clone());
             return LaneOutcome {
                 role: role.to_string(),
@@ -1111,6 +1301,9 @@ async fn process_single_ticket(
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
+            if let Some(ref snap) = pending_roster_snap {
+                let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
+            }
             let _ = run_transition_hooks(
                 root,
                 HookEvent::OnWake,

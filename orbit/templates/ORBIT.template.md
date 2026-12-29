@@ -16,12 +16,10 @@ An index, not a global current task.
 
 ## Roles
 
-- **Planner** — owns scope, design, core code (assume Executor may be a weaker/faster model), explicit plans, and acceptance checks before handoff; treat Executor conclusions with reservation and independently verify actual code diffs and raw test results before accepting.
-- **Executor** — bounded delegated slices, test/benchmark runs and raw evidence; owns its jobs and `runs/`.
-- **Reviewer (optional)** — independent audit of risky diffs, core code or disputed evidence.
-- **Solo (opt-in)** — single session owns a task end-to-end (cowork is default).
+- Registry: `orbit role list` (built-ins: `planner`/`executor`/`reviewer`/`tracker`/`solo`; 4-layer `ROLE.md`, harness-agnostic).
+- Planner owns scope, plans, core code & acceptance checks before handoff (assume Executor may be a weaker/faster model; treat conclusions with reservation, independently verify actual diffs).
 
-Roles are harness-agnostic; each task lives under `.orbit/tasks/<task_id>/{README.md,state.md,stages/,assets/,runs/}`.
+Each task lives under `.orbit/tasks/<task_id>/{README.md,state.md,stages/,assets/,runs/}`.
 
 ## Active task index
 

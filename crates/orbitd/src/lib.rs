@@ -41,8 +41,8 @@ pub use hooks::{
     run_transition_hooks,
 };
 pub use lanes::{
-    DaemonRuntime, LaneConfig, LaneOutcome, ROLE_LANES, TickReport, recover_stranded_effects,
-    run_tick,
+    DaemonRuntime, LaneConfig, LaneOutcome, TickReport, discover_inbox_roles,
+    recover_stranded_effects, run_tick,
 };
 pub use remote::{
     RemoteWakePayload, RemoteWakeResponse, execute_remote_wake, serve_remote_handshake,
@@ -120,20 +120,21 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
     let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
     let mut pending_inbox_by_role = BTreeMap::new();
     let mut inbox_errors: Vec<String> = Vec::new();
-    for role in ROLE_LANES {
-        match ro.read_inbox(role) {
+    for role in discover_inbox_roles(&canonical) {
+        match ro.read_inbox(&role) {
             Ok(msgs) => {
                 let pending = msgs
                     .iter()
                     .filter(|m| {
-                        m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest, &m.id)
+                        matches!(m.kind.as_str(), "wake" | "notify")
+                            && !EffectJournal::is_ticket_terminal(&latest, &m.id)
                     })
                     .count();
-                pending_inbox_by_role.insert((*role).to_string(), pending);
+                pending_inbox_by_role.insert(role, pending);
             }
             Err(e) => {
                 inbox_errors.push(format!("{role}: {e}"));
-                pending_inbox_by_role.insert((*role).to_string(), 0);
+                pending_inbox_by_role.insert(role, 0);
             }
         }
     }

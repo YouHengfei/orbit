@@ -481,20 +481,104 @@ pub fn build_wake_prompt(
     summary: &str,
     board_revision: &str,
 ) -> String {
+    build_ticket_prompt("wake", task_id, role, from_actor, summary, board_revision)
+}
+
+/// Build the single-line (`<= 240` chars) inbox prompt for a `wake` or `notify` ticket.
+///
+/// `kind` controls the `[Orbit wake ...]` vs `[Orbit notify ...]` prefix; unknown kinds
+/// fall back to `wake`.
+pub fn build_ticket_prompt(
+    kind: &str,
+    task_id: &str,
+    role: &str,
+    from_actor: &str,
+    summary: &str,
+    board_revision: &str,
+) -> String {
+    build_ticket_prompt_with_suffix(
+        kind,
+        task_id,
+        role,
+        from_actor,
+        summary,
+        board_revision,
+        None,
+    )
+}
+
+/// Build the single-line (`<= 240` chars) inbox prompt with an optional compact `team_suffix`
+/// (e.g. ` | Team: +reviewer:security (see ## Team)`). Reserves `team_suffix`'s length BEFORE
+/// truncating `summary` so the 240-char clamp never clips the team delta suffix.
+pub fn build_ticket_prompt_with_suffix(
+    kind: &str,
+    task_id: &str,
+    role: &str,
+    from_actor: &str,
+    summary: &str,
+    board_revision: &str,
+    team_suffix: Option<&str>,
+) -> String {
+    const MAX_PROMPT_CHARS: usize = 240;
+    let kind_label = match kind.trim().to_ascii_lowercase().as_str() {
+        "notify" => "notify",
+        _ => "wake",
+    };
     let rev_short: String = board_revision.chars().take(8).collect();
     let rev_tag = if rev_short.is_empty() {
         String::new()
     } else {
         format!(" (rev {rev_short})")
     };
-    let short_summary = truncate_single_line(summary, 120);
-    let prompt = WAKE_PROMPT_TEMPLATE
+    let clean_suffix = team_suffix
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| {
+            let single = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let body = single.trim_start_matches('|').trim();
+            if body.is_empty() {
+                None
+            } else {
+                // Keep leading " | " outside truncate_single_line, which strips leading whitespace.
+                Some(format!(" | {}", truncate_single_line(body, 62)))
+            }
+        });
+    let suffix_len = clean_suffix
+        .as_deref()
+        .map(|s| s.chars().count())
+        .unwrap_or(0);
+    let base_without_summary = WAKE_PROMPT_TEMPLATE
+        .replace("{kind}", kind_label)
+        .replace("{task_id}", task_id)
+        .replace("{role}", role)
+        .replace("{rev_tag}", &rev_tag)
+        .replace("{from_actor}", from_actor)
+        .replace("{short_summary}", "");
+    let base_len = base_without_summary.chars().count();
+    let summary_budget = MAX_PROMPT_CHARS
+        .saturating_sub(base_len)
+        .saturating_sub(suffix_len)
+        .min(120);
+    let short_summary = if summary_budget >= 4 {
+        truncate_single_line(summary, summary_budget)
+    } else {
+        String::new()
+    };
+    let mut prompt = WAKE_PROMPT_TEMPLATE
+        .replace("{kind}", kind_label)
         .replace("{task_id}", task_id)
         .replace("{role}", role)
         .replace("{rev_tag}", &rev_tag)
         .replace("{from_actor}", from_actor)
         .replace("{short_summary}", &short_summary);
-    truncate_single_line(&prompt, 240)
+    if let Some(suf) = clean_suffix {
+        prompt.push_str(&suf);
+    }
+    if prompt.chars().count() <= MAX_PROMPT_CHARS {
+        prompt
+    } else {
+        truncate_single_line(&prompt, MAX_PROMPT_CHARS)
+    }
 }
 
 /// Split a `cmd:<program> <args...>` handle into argv tokens (respecting single/double quotes).
@@ -589,6 +673,7 @@ mod tests {
             session: SessionRecord {
                 task_id: "t1".to_string(),
                 role: "planner".to_string(),
+                slot: None,
                 session_id: "planner/p1".to_string(),
                 harness: Some("antigravity".to_string()),
                 transport: TransportKind::Acp,
@@ -699,6 +784,40 @@ mod tests {
         assert_eq!(
             build_wake_prompt("demo", "planner", "executor/pi-1", "Ping", ""),
             "[Orbit wake task=demo role=planner from=executor/pi-1] Read .orbit/tasks/demo/state.md — Ping"
+        );
+    }
+
+    #[test]
+    fn team_suffix_preserves_leading_space_and_240_char_cap() {
+        let prompt = build_ticket_prompt_with_suffix(
+            "notify",
+            "dogfood_auth",
+            "planner",
+            "tracker/t1",
+            "Joined task as tracker (tracker/t1)",
+            "1c149a87e20f3325",
+            Some(" | Team: +tracker (see ## Team)"),
+        );
+        assert!(
+            prompt.ends_with("Joined task as tracker (tracker/t1) | Team: +tracker (see ## Team)"),
+            "expected preserved space before | Team suffix, got: {prompt}"
+        );
+        assert!(prompt.chars().count() <= 240);
+
+        let long_summary = "Detailed summary ".repeat(20);
+        let bounded = build_ticket_prompt_with_suffix(
+            "wake",
+            "dogfood_auth",
+            "planner",
+            "executor/b1",
+            &long_summary,
+            "1c149a87e20f3325",
+            Some(" | Team: +reviewer:security (see ## Team)"),
+        );
+        assert!(bounded.chars().count() <= 240);
+        assert!(
+            bounded.ends_with(" | Team: +reviewer:security (see ## Team)"),
+            "expected suffix preserved with space on truncation, got: {bounded}"
         );
     }
 }

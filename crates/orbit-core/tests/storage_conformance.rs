@@ -134,6 +134,7 @@ fn slice_create_req(
         actor: "planner/p1".to_string(),
         expected_attempt_id: None,
         assign_owner: owner.map(|o| Some(o.to_string())),
+        write_scope: None,
         bump_attempt: false,
         state: Some(WorkState::Ready),
         outcome: None,
@@ -1095,6 +1096,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "executor/e1".to_string(),
                 expected_attempt_id: Some(1),
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Running),
                 outcome: None,
@@ -1114,6 +1116,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "executor/e2".to_string(),
                 expected_attempt_id: Some(1),
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Running),
                 outcome: None,
@@ -1156,6 +1159,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "planner/p1".to_string(),
                 expected_attempt_id: Some(1),
                 assign_owner: Some(Some("executor/e3".to_string())),
+                write_scope: None,
                 bump_attempt: true,
                 state: Some(WorkState::Done),
                 outcome: Some(Some(SliceOutcome::Succeeded)),
@@ -1176,6 +1180,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "executor/e1".to_string(),
                 expected_attempt_id: Some(1),
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Running),
                 outcome: None,
@@ -1208,6 +1213,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "planner/p1".to_string(),
                 expected_attempt_id: Some(1),
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Ready),
                 outcome: None,
@@ -1228,6 +1234,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "planner/p1".to_string(),
                 expected_attempt_id: None,
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Ready),
                 outcome: None,
@@ -1248,6 +1255,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "planner/p1".to_string(),
                 expected_attempt_id: None,
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Ready),
                 outcome: None,
@@ -1268,6 +1276,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "planner/p1".to_string(),
                 expected_attempt_id: None,
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Ready),
                 outcome: None,
@@ -1302,6 +1311,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "planner/p1".to_string(),
                 expected_attempt_id: None,
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: Some(WorkState::Ready),
                 outcome: None,
@@ -1322,6 +1332,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                 actor: "planner/p1".to_string(),
                 expected_attempt_id: Some(1),
                 assign_owner: None,
+                write_scope: None,
                 bump_attempt: false,
                 state: None,
                 outcome: None,
@@ -1443,6 +1454,7 @@ fn conformance_07_parallel_slices_attempt_authority_and_dag() {
                             actor: format!("executor/e{}", idx + 1),
                             expected_attempt_id: Some(1),
                             assign_owner: None,
+                            write_scope: None,
                             bump_attempt: false,
                             state: Some(WorkState::Running),
                             outcome: None,
@@ -2024,17 +2036,21 @@ fn conformance_09_claims_liveness_and_inbox() {
         assert_eq!(exec_inbox, vec![msg1.clone(), msg2.clone()]);
         assert_eq!(store.read_inbox("planner").unwrap(), vec![msg3]);
         assert!(store.read_inbox("reviewer").unwrap().is_empty());
-        assert_eq!(store.read_inbox("bogus").unwrap_err().code, EXIT_INVALID);
-        assert_eq!(
-            store
-                .append_inbox(
-                    "bogus",
-                    inbox_message("inb_x", "claim_task", "bogus", "bad")
-                )
-                .unwrap_err()
-                .code,
-            EXIT_INVALID
-        );
+        assert!(store.read_inbox("tracker").unwrap().is_empty());
+        assert!(store.read_inbox("qa").unwrap().is_empty());
+        for bad_role in ["../escape", "BadRole", "system", "all"] {
+            assert_eq!(store.read_inbox(bad_role).unwrap_err().code, EXIT_INVALID);
+            assert_eq!(
+                store
+                    .append_inbox(
+                        bad_role,
+                        inbox_message("inb_x", "claim_task", bad_role, "bad")
+                    )
+                    .unwrap_err()
+                    .code,
+                EXIT_INVALID
+            );
+        }
         if backend == Backend::Jsonl {
             let inbox_file = fs::read_to_string(root.join(".orbit/inbox/executor.jsonl")).unwrap();
             let lines: Vec<&str> = inbox_file.lines().collect();

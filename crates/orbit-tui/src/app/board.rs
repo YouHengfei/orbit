@@ -881,7 +881,7 @@ pub(super) fn list_task_subdir_entries(abs_dir: &Path) -> (Vec<String>, Vec<Stri
 }
 
 /// Deduplicate v5 Board `state.md` for unified overview display:
-/// - Strips `## Active slices` and `## Pending decisions` (rendered natively above).
+/// - Strips `## Team`, `## Active slices`, and `## Pending decisions` (rendered natively above).
 /// - Displays both `## Decisions` and `## Handoffs` newest-first in the TUI overview
 ///   (while keeping on-disk `state.md` append-only for protocol & prompt-cache stability).
 pub(super) fn dedupe_v5_board_markdown(raw: &str) -> String {
@@ -908,7 +908,7 @@ pub(super) fn dedupe_v5_board_markdown(raw: &str) -> String {
                 flush_reversed(&mut out, &mut chronological_lines);
             }
             let key = h.trim().to_ascii_lowercase();
-            if key == "active slices" || key == "pending decisions" {
+            if key == "team" || key == "active slices" || key == "pending decisions" {
                 section = Some("skip".to_string());
                 continue;
             }

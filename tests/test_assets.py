@@ -254,8 +254,10 @@ class AssetTests(unittest.TestCase):
     def test_index_defines_roles_and_avoids_noise(self):
         index = (GENERAL / "templates/ORBIT.template.md").read_text()
         self.assertLessEqual(len(index.splitlines()), 40)
-        for role in ("**Planner**", "**Executor**", "**Reviewer (optional)**", "**Solo (opt-in)**"):
+        for role in ("planner", "executor", "reviewer", "tracker", "solo"):
             self.assertIn(role, index)
+        self.assertIn("orbit role list", index)
+        self.assertIn("ROLE.md", index)
         self.assertIn("core code", index)
         self.assertIn("weaker/faster model", index)
         self.assertIn("with reservation", index)

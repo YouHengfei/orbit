@@ -9,14 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
 
 use crate::OrbitError;
-use crate::common::{check_task, sha256_hex};
+use crate::common::{check_task, sanitize_line, sha256_hex};
 use crate::lock::AdvisoryLock;
 use crate::root::{safe_relative_path, validate_canonical_root};
 use crate::storage::{EventQuery, JsonlDirStorage, OpenMode, Storage};
 use crate::v5::acp_catalog::is_local_host;
 use crate::v5::projector::render_hot_state_md_with_root;
+use crate::v5::roles::{RoleRegistry, SeatKey};
 use crate::v5::schema::{
-    AcpPermissionPolicy, EventKind, ExecutionMode, LivenessState, OrbitEvent, RoleSeat,
+    AcpPermissionPolicy, EventKind, ExecutionMode, LivenessState, OrbitEvent, RoleSeat, TaskMode,
     TaskStateV5, V5_EVENTS_FILE, V5_SCHEMA_VERSION, V5_SESSIONS_REL, V5_STATE_FILE, check_actor,
 };
 use crate::v5::{evaluate_pid_liveness, now_board_timestamp};
@@ -73,6 +74,8 @@ impl TransportKind {
 pub struct SessionRecord {
     pub task_id: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -99,9 +102,18 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
+    /// Canonical task-local seat key: `<role>` (default slot) or `<role>:<slot>`.
+    pub fn seat_key(&self) -> String {
+        match self.slot.as_deref() {
+            Some(slot) if !slot.is_empty() => format!("{}:{slot}", self.role),
+            _ => self.role.clone(),
+        }
+    }
+
     pub fn to_role_seat(&self) -> RoleSeat {
         RoleSeat {
             role: self.role.clone(),
+            slot: self.slot.clone(),
             session_id: self.session_id.clone(),
             harness: self.harness.clone(),
             transport: Some(self.transport.as_str().to_string()),
@@ -151,6 +163,7 @@ impl SessionsFileV5 {
 #[derive(Debug, Clone)]
 pub struct BindRoleRequest {
     pub task_id: String,
+    /// Target role or `<role>:<slot>` seat key.
     pub role: String,
     pub session_id: String,
     pub harness: Option<String>,
@@ -166,21 +179,30 @@ pub struct BindRoleRequest {
     pub liveness_override: Option<LivenessState>,
 }
 
+impl BindRoleRequest {
+    /// Attach an optional multi-seat slot name to this bind request (`<role>:<slot>`).
+    pub fn with_slot(mut self, slot: Option<&str>) -> Result<Self, OrbitError> {
+        let key = SeatKey::from_parts(&self.role, slot)?;
+        self.role = key.as_key();
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UnbindRoleRequest {
     pub task_id: String,
+    /// Target role or `<role>:<slot>` seat key.
     pub role: String,
     pub session_id: Option<String>,
     pub force: bool,
 }
 
-fn check_bindable_role(role: &str) -> Result<String, OrbitError> {
-    let lower = role.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "planner" | "executor" | "reviewer" | "solo" => Ok(lower),
-        other => Err(OrbitError::invalid(format!(
-            "invalid bindable role '{other}'; expected planner, executor, reviewer, or solo"
-        ))),
+impl UnbindRoleRequest {
+    /// Attach an optional multi-seat slot name to this unbind request (`<role>:<slot>`).
+    pub fn with_slot(mut self, slot: Option<&str>) -> Result<Self, OrbitError> {
+        let key = SeatKey::from_parts(&self.role, slot)?;
+        self.role = key.as_key();
+        Ok(self)
     }
 }
 
@@ -275,9 +297,11 @@ pub fn list_sessions(
     Ok(out)
 }
 
-/// Bind a human session to `(task_id, role)` in `.orbit/sessions.json` and `TaskStateV5::seats`.
+/// Bind a human session to `(task_id, seat_key)` in `.orbit/sessions.json` and `TaskStateV5::seats`.
 ///
-/// Refuses silent seat hijacking with exit `3` (`code: "seat_already_bound"`) unless `replace == true`.
+/// Validates `req.role` (`<role>` or `<role>:<slot>`) against the 4-layer `RoleRegistry`
+/// (rejecting unregistered or retired roles). Refuses silent seat hijacking on the same
+/// `seat_key` with exit `3` (`code: "seat_already_bound"`) unless `replace == true`.
 pub fn bind_role(
     root: &Path,
     req: BindRoleRequest,
@@ -285,7 +309,10 @@ pub fn bind_role(
 ) -> Result<SessionRecord, OrbitError> {
     let canonical = validate_canonical_root(root)?;
     check_task(&req.task_id)?;
-    let role = check_bindable_role(&req.role)?;
+    let registry = RoleRegistry::load(&canonical, Some(&req.task_id))?;
+    let (seat_key, _spec) = registry.resolve_bindable(&req.role)?;
+    let seat_key_str = seat_key.as_key();
+    let role = seat_key.role.clone();
     check_actor(&req.session_id)?;
 
     let _sessions_lock = AdvisoryLock::acquire(&canonical, V5_SESSIONS_REL, timeout_secs)?;
@@ -294,13 +321,18 @@ pub fn bind_role(
 
     let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
     let mut state = ro.get_task(&req.task_id)?;
+    if state.mode == TaskMode::Solo && role == "solo" && seat_key.slot.is_some() {
+        return Err(OrbitError::invalid(
+            "solo mode supports only the default 'solo' seat without a --slot suffix",
+        ));
+    }
     let mut events = ro.get_events(&req.task_id, &EventQuery::default())?;
 
     let mut sessions_file = read_sessions_file(&canonical)?;
     let existing_session = sessions_file
         .sessions
         .iter()
-        .find(|s| s.task_id == req.task_id && s.role == role)
+        .find(|s| s.task_id == req.task_id && s.seat_key() == seat_key_str)
         .map(|s| s.session_id.clone());
     if let Some(ref existing) = existing_session
         && !req.replace
@@ -309,9 +341,10 @@ pub fn bind_role(
         details.insert("code".to_string(), json!("seat_already_bound"));
         details.insert("task_id".to_string(), json!(req.task_id));
         details.insert("role".to_string(), json!(role));
+        details.insert("seat_key".to_string(), json!(seat_key_str));
         details.insert("existing_session".to_string(), json!(existing));
         return Err(OrbitError::conflict(format!(
-            "role '{role}' on task '{}' is already bound to '{existing}'; pass --replace to rebind explicitly",
+            "seat '{seat_key_str}' on task '{}' is already bound to '{existing}'; pass --replace to rebind or --slot <name> to add another seat",
             req.task_id
         ))
         .with_details(details));
@@ -331,6 +364,7 @@ pub fn bind_role(
     let record = SessionRecord {
         task_id: req.task_id.clone(),
         role: role.clone(),
+        slot: seat_key.slot.clone(),
         session_id: req.session_id.clone(),
         harness: req.harness,
         transport: req.transport,
@@ -348,11 +382,11 @@ pub fn bind_role(
 
     sessions_file
         .sessions
-        .retain(|s| !(s.task_id == req.task_id && s.role == role));
+        .retain(|s| !(s.task_id == req.task_id && s.seat_key() == seat_key_str));
     sessions_file.sessions.push(record.clone());
-    sessions_file
-        .sessions
-        .sort_by(|a, b| (&a.task_id, &a.role).cmp(&(&b.task_id, &b.role)));
+    sessions_file.sessions.sort_by(|a, b| {
+        (a.task_id.as_str(), a.seat_key()).cmp(&(b.task_id.as_str(), b.seat_key()))
+    });
     sessions_file.recompute_revision()?;
 
     let sessions_path = safe_relative_path(&canonical, V5_SESSIONS_REL, true)?;
@@ -361,7 +395,9 @@ pub fn bind_role(
     write_atomic(&sessions_path, &sessions_bytes)?;
 
     // Sync into TaskStateV5::seats + role header fields + events.jsonl + projected Hot state.md.
-    state.seats.insert(role.clone(), record.to_role_seat());
+    state
+        .seats
+        .insert(seat_key_str.clone(), record.to_role_seat());
     sync_role_field_on_bind(
         &mut state,
         &role,
@@ -374,6 +410,8 @@ pub fn bind_role(
         &req.session_id,
         "bound",
         &role,
+        &seat_key_str,
+        seat_key.slot.as_deref(),
         &req.session_id,
         record.transport.as_str(),
     );
@@ -386,15 +424,36 @@ pub fn bind_role(
     Ok(record)
 }
 
-/// Unbind `(task_id, role)` from `.orbit/sessions.json` and `TaskStateV5::seats`.
+/// Unbind `(task_id, seat_key)` from `.orbit/sessions.json` and `TaskStateV5::seats`.
+///
+/// Accepts `<role>` or `<role>:<slot>` in `req.role` (and still allows unbinding seats of
+/// retired role definitions).
 pub fn unbind_role(
     root: &Path,
     req: UnbindRoleRequest,
     timeout_secs: f64,
 ) -> Result<SessionRecord, OrbitError> {
+    unbind_role_with_action(root, req, "unbound", None, None, timeout_secs)
+}
+
+/// Unbind `(task_id, seat_key)` while emitting a `SeatUpdated` event carrying `action`
+/// (e.g. `"retired"` for safe seat retirement, distinct from `"unbound"`).
+///
+/// When `new_next` is provided, `state.next` is updated atomically inside the same
+/// task mutation so the stale-`Next` guard never leaves a half-applied retirement.
+/// When `actor_override` is provided, that actor is recorded on the emitted event.
+pub fn unbind_role_with_action(
+    root: &Path,
+    req: UnbindRoleRequest,
+    action: &str,
+    new_next: Option<&str>,
+    actor_override: Option<&str>,
+    timeout_secs: f64,
+) -> Result<SessionRecord, OrbitError> {
     let canonical = validate_canonical_root(root)?;
     check_task(&req.task_id)?;
-    let role = check_bindable_role(&req.role)?;
+    let seat_key = SeatKey::parse(&req.role)?;
+    let seat_key_str = seat_key.as_key();
     if let Some(ref sid) = req.session_id {
         check_actor(sid)?;
     }
@@ -407,10 +466,34 @@ pub fn unbind_role(
     let idx = sessions_file
         .sessions
         .iter()
-        .position(|s| s.task_id == req.task_id && s.role == role)
+        .position(|s| s.task_id == req.task_id && s.seat_key() == seat_key_str)
+        .or_else(|| {
+            // Fallback when bare `<role>` is passed and the target seat is named by `session_id`
+            // or is the sole bound seat of that base role.
+            if seat_key.slot.is_some() {
+                return None;
+            }
+            if let Some(ref sid) = req.session_id {
+                return sessions_file.sessions.iter().position(|s| {
+                    s.task_id == req.task_id && s.role == seat_key.role && s.session_id == *sid
+                });
+            }
+            let matching: Vec<usize> = sessions_file
+                .sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.task_id == req.task_id && s.role == seat_key.role)
+                .map(|(i, _)| i)
+                .collect();
+            if matching.len() == 1 {
+                Some(matching[0])
+            } else {
+                None
+            }
+        })
         .ok_or_else(|| {
             OrbitError::invalid(format!(
-                "role '{role}' on task '{}' is not currently bound",
+                "seat '{seat_key_str}' on task '{}' is not currently bound",
                 req.task_id
             ))
         })?;
@@ -419,13 +502,15 @@ pub fn unbind_role(
             Some(caller) if caller == sessions_file.sessions[idx].session_id => {}
             Some(caller) => {
                 return Err(OrbitError::conflict(format!(
-                    "role '{role}' is bound to '{}', not '{caller}'; pass --force to unbind",
+                    "seat '{}' is bound to '{}', not '{caller}'; pass --force to unbind",
+                    sessions_file.sessions[idx].seat_key(),
                     sessions_file.sessions[idx].session_id
                 )));
             }
             None => {
                 return Err(OrbitError::conflict(format!(
-                    "role '{role}' is bound to '{}'; pass --session or --force to unbind",
+                    "seat '{}' is bound to '{}'; pass --session or --force to unbind",
+                    sessions_file.sessions[idx].seat_key(),
                     sessions_file.sessions[idx].session_id
                 )));
             }
@@ -433,6 +518,7 @@ pub fn unbind_role(
     }
 
     let removed = sessions_file.sessions.remove(idx);
+    let removed_seat_key = removed.seat_key();
     sessions_file.recompute_revision()?;
     let sessions_path = safe_relative_path(&canonical, V5_SESSIONS_REL, true)?;
     let sessions_bytes = serde_json::to_vec_pretty(&sessions_file)
@@ -442,15 +528,23 @@ pub fn unbind_role(
     let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
     if let Ok(mut state) = ro.get_task(&req.task_id) {
         let mut events = ro.get_events(&req.task_id, &EventQuery::default())?;
-        state.seats.remove(&role);
-        sync_role_field_on_unbind(&mut state, &role, &removed.session_id);
-        let actor = req.session_id.unwrap_or_else(|| removed.session_id.clone());
+        state.seats.remove(&removed_seat_key);
+        sync_role_field_on_unbind(&mut state, &removed.role, &removed.session_id);
+        if let Some(next_value) = new_next {
+            state.next = sanitize_line(next_value, 512);
+        }
+        let actor = actor_override
+            .map(str::to_string)
+            .or_else(|| req.session_id.clone())
+            .unwrap_or_else(|| removed.session_id.clone());
         let ev = build_seat_event(
             &state,
             &events,
             &actor,
-            "unbound",
-            &role,
+            action,
+            &removed.role,
+            &removed_seat_key,
+            removed.slot.as_deref(),
             &removed.session_id,
             removed.transport.as_str(),
         );
@@ -460,6 +554,7 @@ pub fn unbind_role(
         state.recompute_revision()?;
         append_and_persist_task(&canonical, &state, &mut events, &ev)?;
     }
+    let _ = crate::v5::roster_seen::remove_roster_seen(&canonical, &req.task_id, &removed_seat_key);
 
     Ok(removed)
 }
@@ -618,12 +713,15 @@ pub fn increment_task_hop_count(
     Ok(state)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_seat_event(
     state: &TaskStateV5,
     events: &[OrbitEvent],
     actor: &str,
     action: &str,
     role: &str,
+    seat_key: &str,
+    slot: Option<&str>,
     session_id: &str,
     transport: &str,
 ) -> OrbitEvent {
@@ -634,6 +732,19 @@ fn build_seat_event(
         events.last().map(|e| e.id.as_str()).unwrap_or("root")
     );
     let ev_id = format!("ev_{seq:06}_{}", &sha256_hex(seed.as_bytes())[..6]);
+    let mut payload = json!({
+        "msg": format!("seat {seat_key} {action}: {session_id} ({transport})"),
+        "action": action,
+        "role": role,
+        "seat_key": seat_key,
+        "session_id": session_id,
+        "transport": transport,
+    });
+    if let Some(s) = slot
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("slot".to_string(), json!(s));
+    }
     OrbitEvent {
         id: ev_id,
         parent_id: state.head_event_id.clone(),
@@ -641,13 +752,7 @@ fn build_seat_event(
         actor: actor.to_string(),
         op_id: None,
         kind: EventKind::SeatUpdated,
-        payload: json!({
-            "msg": format!("seat {role} {action}: {session_id} ({transport})"),
-            "action": action,
-            "role": role,
-            "session_id": session_id,
-            "transport": transport,
-        }),
+        payload,
         evidence: Vec::new(),
     }
 }

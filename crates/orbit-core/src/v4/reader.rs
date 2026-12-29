@@ -20,10 +20,10 @@ const CLAIMS_HEADER: &str = "| Claim | Task | Session | Resources | Since | Job 
 const CLAIMS_SEPARATOR: &str = "|---|---|---|---|---|---|";
 const TERMINAL_STATES: &[&str] = &["done", "cancelled"];
 
-use crate::common::VALID_ROLES;
 pub use crate::common::{
     check_task, is_valid_session, is_valid_task_id, sanitize_line, sha256_hex,
 };
+use crate::v5::roles::SeatKey;
 
 fn check_cell(value: &str) -> Result<&str, OrbitError> {
     if value.is_empty() || value.len() > 512 || value != value.trim() {
@@ -533,11 +533,10 @@ pub fn read_task_status(
 ) -> Result<TaskStatus, OrbitError> {
     check_task(task)?;
     if let Some(r) = role
-        && !VALID_ROLES.contains(&r)
+        && SeatKey::parse(r).is_err()
     {
         return Err(OrbitError::invalid(format!(
-            "role must be one of: {}",
-            VALID_ROLES.join(", ")
+            "invalid role '{r}'; expected a valid role slug or <role>:<slot>"
         )));
     }
 
@@ -695,6 +694,16 @@ pub fn read_task_status(
         owner: owner_val,
         executors: fields.get("Executors").cloned().unwrap_or_default(),
         reviewer: fields.get("Reviewer").cloned().unwrap_or_default(),
+        extra_roles: fields
+            .get("Extra roles")
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         next: next_val,
         blocked: fields
             .get("Blocked by / Unblock")

@@ -44,6 +44,7 @@ pub struct DeferredWakeInfo {
     pub ticket_id: String,
     pub task_id: String,
     pub target_role: String,
+    pub target_seat: Option<String>,
     pub reason: String,
     pub detail: String,
     pub deferred_since_ms: Option<u64>,
@@ -144,6 +145,78 @@ pub struct DaemonRuntimeSnapshot {
     pub inbox_errors: Vec<String>,
 }
 
+/// Discover valid role inbox tokens from `.orbit/inbox/*.jsonl` (union with built-in roles)
+/// so custom roles (e.g. `tracker`, `security_reviewer`) are scanned without hardcoding.
+fn discover_inbox_role_names(root: &Path) -> Vec<String> {
+    let mut roles: BTreeSet<String> = orbit_core::v5::roles::builtin_roles()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    let inbox_dir = root.join(orbit_core::v5::schema::V5_INBOX_DIR);
+    if let Ok(entries) = fs::read_dir(&inbox_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Some(stem) = name.strip_suffix(".jsonl") else {
+                continue;
+            };
+            if stem.is_empty() || stem.starts_with('.') {
+                continue;
+            }
+            if orbit_core::v5::roles::is_valid_inbox_role(stem) {
+                roles.insert(stem.to_string());
+            }
+        }
+    }
+    roles.into_iter().collect()
+}
+
+/// Dynamic role/seat keys relevant for live runtime rendering: built-in roles, bound seat keys,
+/// task seat map entries, and daemon ticket roles for the active task.
+fn live_role_keys(
+    sessions: &[SessionRecord],
+    v5: Option<&TaskStateV5>,
+    daemon: &DaemonRuntimeSnapshot,
+    task_id: Option<&str>,
+) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for spec in orbit_core::v5::roles::builtin_roles() {
+        keys.push(spec.id);
+    }
+    for s in sessions {
+        let key = s.seat_key();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if let Some(t) = v5 {
+        for seat in t.seats.values() {
+            let key = seat.seat_key();
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    for (task, role, _) in daemon.ticket_latest_status.values() {
+        if task_id.is_none_or(|t| t == task) && !keys.contains(role) {
+            keys.push(role.clone());
+        }
+    }
+    for dw in daemon.deferred_by_ticket.values() {
+        if task_id.is_none_or(|t| t == dw.task_id) && !keys.contains(&dw.target_role) {
+            keys.push(dw.target_role.clone());
+        }
+    }
+    for (task, role) in daemon.pending_by_task_role.keys() {
+        if task_id.is_none_or(|t| t == task) && !keys.contains(role) {
+            keys.push(role.clone());
+        }
+    }
+    keys
+}
+
 /// Read `.orbit/daemon/pid.json`, `.orbit/daemon/effects.jsonl`, and `.orbit/inbox/*.jsonl`
 /// once for the whole workspace (`O(1)` file reads regardless of task count).
 pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
@@ -186,6 +259,7 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
                     ticket_id: rec.ticket_id.clone(),
                     task_id: rec.task_id.clone(),
                     target_role: rec.target_role.clone(),
+                    target_seat: rec.session_id.clone(),
                     reason,
                     detail,
                     deferred_since_ms: rec.deferred_since_ms,
@@ -210,16 +284,16 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
     // 3. Scan `.orbit/inbox/<role>.jsonl` via `Storage::read_inbox` (enforces safe size bounds)
     match JsonlDirStorage::open(root, OpenMode::ReadOnly) {
         Ok(ro) => {
-            for role in ["planner", "executor", "reviewer", "solo"] {
-                match ro.read_inbox(role) {
+            for role in discover_inbox_role_names(root) {
+                match ro.read_inbox(&role) {
                     Ok(msgs) => {
-                        for msg in msgs
-                            .into_iter()
-                            .filter(|m| m.kind == "wake" && !snap.settled_tickets.contains(&m.id))
-                        {
+                        for msg in msgs.into_iter().filter(|m| {
+                            matches!(m.kind.as_str(), "wake" | "notify")
+                                && !snap.settled_tickets.contains(&m.id)
+                        }) {
                             *snap
                                 .pending_by_task_role
-                                .entry((msg.task_id, role.to_string()))
+                                .entry((msg.task_id, role.clone()))
                                 .or_insert(0) += 1;
                         }
                     }
@@ -327,12 +401,22 @@ pub fn compute_task_live_runtime(
             rt.all_deferred_wakes.insert(all_key, dw.clone());
         }
         if task_id.is_none_or(|t| t == dw.task_id) {
+            let defer_key = dw
+                .target_seat
+                .as_deref()
+                .and_then(|ts| {
+                    sessions
+                        .iter()
+                        .find(|s| s.session_id == ts || s.seat_key() == ts)
+                        .map(SessionRecord::seat_key)
+                })
+                .unwrap_or_else(|| dw.target_role.clone());
             let replace = rt
                 .deferred_wakes
-                .get(&dw.target_role)
+                .get(&defer_key)
                 .is_none_or(|cur| dw.sort_key() >= cur.sort_key());
             if replace {
-                rt.deferred_wakes.insert(dw.target_role.clone(), dw.clone());
+                rt.deferred_wakes.insert(defer_key, dw.clone());
             }
         }
     }
@@ -365,14 +449,21 @@ pub fn compute_task_live_runtime(
             ambiguous_unclaimed_buckets,
             Some(root),
         );
-        transcript_states.insert(seat.role.clone(), t_state);
+        let role_key = seat.seat_key();
+        transcript_states.insert(role_key.clone(), t_state);
+        if role_key != seat.role {
+            transcript_states
+                .entry(seat.role.clone())
+                .or_insert(t_state);
+        }
         match t_state {
             HarnessTurnState::Working => {
-                in_flight_roles.insert(seat.role.clone());
+                in_flight_roles.insert(role_key);
             }
             HarnessTurnState::WaitingUser => {
+                in_flight_roles.remove(&role_key);
                 in_flight_roles.remove(&seat.role);
-                waiting_user_roles.insert(seat.role.clone());
+                waiting_user_roles.insert(role_key);
             }
             HarnessTurnState::Idle | HarnessTurnState::Unavailable => {}
         }
@@ -398,33 +489,45 @@ pub fn compute_task_live_runtime(
     sorted_waiting.sort();
     rt.waiting_user_roles = sorted_waiting;
 
-    for role in ["planner", "executor", "reviewer", "solo"] {
-        let pending = if let Some(tid) = task_id {
-            daemon
+    let role_keys = live_role_keys(sessions, v5, daemon, task_id);
+    let pending_for = |role_key: &str| -> usize {
+        if let Some(tid) = task_id {
+            if let Some(count) = daemon
                 .pending_by_task_role
-                .get(&(tid.to_string(), role.to_string()))
+                .get(&(tid.to_string(), role_key.to_string()))
+            {
+                return *count;
+            }
+            let base = role_key.split(':').next().unwrap_or(role_key);
+            return daemon
+                .pending_by_task_role
+                .get(&(tid.to_string(), base.to_string()))
                 .copied()
-                .unwrap_or(0)
-        } else {
-            daemon
-                .pending_by_task_role
-                .iter()
-                .filter(|((_, r), _)| r == role)
-                .map(|(_, c)| *c)
-                .sum()
-        };
+                .unwrap_or(0);
+        }
+        let base = role_key.split(':').next().unwrap_or(role_key);
+        daemon
+            .pending_by_task_role
+            .iter()
+            .filter(|((_, r), _)| r == role_key || r == base)
+            .map(|(_, c)| *c)
+            .sum()
+    };
+    for role in &role_keys {
+        let pending = pending_for(role);
         if pending > 0 {
-            rt.pending_inbox.insert(role.to_string(), pending);
+            rt.pending_inbox.insert(role.clone(), pending);
         }
     }
 
-    // Derive live activity per role combining OS PID liveness, local transcript state,
+    // Derive live activity per role/seat combining OS PID liveness, local transcript state,
     // daemon effects, inbox & task state.
     let task_running = v5.is_some_and(|t| t.state == WorkState::Running);
     let next_role_hint = v5.map(|t| t.next.to_ascii_lowercase()).unwrap_or_default();
 
-    for role in ["planner", "executor", "reviewer", "solo"] {
-        let live_rec = sessions.iter().find(|s| s.role == role);
+    for role in &role_keys {
+        let base_role = role.split(':').next().unwrap_or(role.as_str());
+        let live_rec = sessions.iter().find(|s| s.seat_key() == *role);
         let seat_fb = v5.and_then(|t| t.seats.get(role));
         let liveness = if let Some(rec) = live_rec {
             Some(rec.liveness)
@@ -433,20 +536,23 @@ pub fn compute_task_live_runtime(
         };
         let t_state = transcript_states
             .get(role)
+            .or_else(|| transcript_states.get(base_role))
             .copied()
             .unwrap_or(HarnessTurnState::Unavailable);
         let owns_running_slice = v5.is_some_and(|t| {
             t.slices.iter().any(|s| {
                 s.state == WorkState::Running
-                    && s.owner
-                        .as_deref()
-                        .is_some_and(|o| o.eq_ignore_ascii_case(role))
+                    && s.owner.as_deref().is_some_and(|o| {
+                        o.eq_ignore_ascii_case(role) || o.eq_ignore_ascii_case(base_role)
+                    })
             })
         });
-        let owns_running_next = task_running && next_role_hint.starts_with(role);
+        let owns_running_next = task_running && next_role_hint.starts_with(role.as_str());
         let pending = rt.pending_inbox.get(role).copied().unwrap_or(0);
+        let is_in_flight = in_flight_roles.contains(role) || in_flight_roles.contains(base_role);
 
-        let is_waiting_user = waiting_user_roles.contains(role);
+        let is_waiting_user =
+            waiting_user_roles.contains(role) || waiting_user_roles.contains(base_role);
         let activity = match liveness {
             None => RoleActivity::Unbound,
             Some(LivenessState::Exited) => RoleActivity::Exited,
@@ -458,7 +564,7 @@ pub fn compute_task_live_runtime(
                         HarnessTurnState::WaitingUser => RoleActivity::Review,
                         HarnessTurnState::Working => RoleActivity::Working,
                         HarnessTurnState::Idle => {
-                            if in_flight_roles.contains(role) {
+                            if is_in_flight {
                                 RoleActivity::Working
                             } else if pending > 0 {
                                 RoleActivity::Queued
@@ -467,7 +573,7 @@ pub fn compute_task_live_runtime(
                             }
                         }
                         HarnessTurnState::Unavailable => {
-                            if in_flight_roles.contains(role) {
+                            if is_in_flight {
                                 RoleActivity::Working
                             } else if pending > 0 {
                                 RoleActivity::Queued
@@ -486,7 +592,7 @@ pub fn compute_task_live_runtime(
                         HarnessTurnState::WaitingUser => RoleActivity::Review,
                         HarnessTurnState::Working => RoleActivity::Working,
                         HarnessTurnState::Idle => {
-                            if in_flight_roles.contains(role) {
+                            if is_in_flight {
                                 RoleActivity::Working
                             } else if pending > 0 {
                                 RoleActivity::Queued
@@ -495,10 +601,7 @@ pub fn compute_task_live_runtime(
                             }
                         }
                         HarnessTurnState::Unavailable => {
-                            if in_flight_roles.contains(role)
-                                || owns_running_slice
-                                || owns_running_next
-                            {
+                            if is_in_flight || owns_running_slice || owns_running_next {
                                 RoleActivity::Working
                             } else if pending > 0 {
                                 RoleActivity::Queued
@@ -510,7 +613,39 @@ pub fn compute_task_live_runtime(
                 }
             }
         };
-        rt.role_activity.insert(role.to_string(), activity);
+        rt.role_activity.insert(role.clone(), activity);
+    }
+
+    // For base role keys (no `:`) with no direct seat entry, aggregate activity from any bound
+    // slotted seats (`<role>:<slot>`) so Live-tab role groups never falsely render `Unbound`.
+    let activity_rank = |a: RoleActivity| -> u8 {
+        match a {
+            RoleActivity::Working => 6,
+            RoleActivity::Review => 5,
+            RoleActivity::Queued => 4,
+            RoleActivity::Idle => 3,
+            RoleActivity::Unverifiable => 2,
+            RoleActivity::Exited => 1,
+            RoleActivity::Unbound => 0,
+        }
+    };
+    let slotted_entries: Vec<(String, RoleActivity)> = rt
+        .role_activity
+        .iter()
+        .filter(|(k, _)| k.contains(':'))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    for (seat_key, act) in slotted_entries {
+        if let Some((base, _)) = seat_key.split_once(':') {
+            let cur = rt
+                .role_activity
+                .get(base)
+                .copied()
+                .unwrap_or(RoleActivity::Unbound);
+            if activity_rank(act) > activity_rank(cur) {
+                rt.role_activity.insert(base.to_string(), act);
+            }
+        }
     }
 
     rt
@@ -535,25 +670,26 @@ pub fn board_pending_cards(v5: &TaskStateV5) -> Vec<&orbit_core::v5::schema::Dec
 
 /// Extract roles blocked on a pending ACP permission Decision Card (`ACP permission (<role>): ...`).
 pub fn pending_acp_permission_roles(v5: &TaskStateV5) -> Vec<String> {
+    fn push_unique(roles: &mut Vec<String>, raw: &str) {
+        let role = raw.trim();
+        if !role.is_empty() && !roles.iter().any(|r| r == role) {
+            roles.push(role.to_string());
+        }
+    }
     let mut roles = Vec::new();
     for card in v5.pending_cards() {
         let title_lower = card.title.to_ascii_lowercase();
         if let Some(rest) = title_lower.strip_prefix("acp permission (")
             && let Some((role_raw, _)) = rest.split_once(')')
         {
-            let role = role_raw.trim();
-            if matches!(role, "planner" | "executor" | "reviewer" | "solo")
-                && !roles.iter().any(|r| r == role)
-            {
-                roles.push(role.to_string());
-                continue;
-            }
+            push_unique(&mut roles, role_raw);
+            continue;
         }
         let prompt_lower = card.prompt.to_ascii_lowercase();
-        for role in ["planner", "executor", "reviewer", "solo"] {
-            if prompt_lower.contains(&format!("(role '{role}'")) && !roles.iter().any(|r| r == role)
-            {
-                roles.push(role.to_string());
+        if let Some(idx) = prompt_lower.find("(role '") {
+            let after = &prompt_lower[idx + "(role '".len()..];
+            if let Some(end) = after.find('\'') {
+                push_unique(&mut roles, &after[..end]);
             }
         }
     }

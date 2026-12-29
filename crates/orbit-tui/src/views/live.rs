@@ -659,7 +659,7 @@ impl LiveState {
 
     pub fn cycle_merged_role_filter(&mut self) {
         let mut choices: Vec<Option<String>> = vec![None];
-        for role in ["planner", "executor", "reviewer", "solo"] {
+        for role in ["planner", "executor", "reviewer", "tracker", "solo"] {
             if self.roles.iter().any(|r| r.role == role) {
                 choices.push(Some(role.to_string()));
             }
@@ -806,11 +806,16 @@ impl LiveState {
             let is_active_task = active_task_id == Some(tid.as_str());
 
             let mut role_names: Vec<String> = Vec::new();
-            for std_role in ["planner", "executor", "reviewer", "solo"] {
+            for std_role in ["planner", "executor", "reviewer", "tracker", "solo"] {
                 let has_seat = task_sessions.iter().any(|s| s.role == std_role);
                 let has_runs = runs_by_role.contains_key(std_role);
                 if has_seat || has_runs {
                     role_names.push(std_role.to_string());
+                }
+            }
+            for s in &task_sessions {
+                if !role_names.iter().any(|r| r == &s.role) {
+                    role_names.push(s.role.clone());
                 }
             }
             for extra in runs_by_role.keys() {
@@ -858,12 +863,22 @@ impl LiveState {
                     for r in &matching_runs {
                         matched_ticket_ids.insert(r.ticket_id.clone());
                     }
+                    let seat_activity = if is_active_task {
+                        live_runtime
+                            .role_activity
+                            .get(&seat.seat_key())
+                            .or_else(|| live_runtime.role_activity.get(&role))
+                            .copied()
+                            .unwrap_or(activity)
+                    } else {
+                        RoleActivity::Idle
+                    };
                     seat_entries.push(build_seat_entry(
                         tid,
                         &role,
                         Some(seat),
                         matching_runs,
-                        activity,
+                        seat_activity,
                         live_runtime,
                         now_ms,
                     ));
@@ -1921,14 +1936,29 @@ fn build_seat_entry(
             .as_deref()
             .map(|h| format!(" {h}"))
             .unwrap_or_default();
+        let seat_key = s.seat_key();
         let defer_suffix = live_runtime
-            .all_deferred_wakes
-            .get(&(task_id.to_string(), role.to_string()))
+            .deferred_wakes
+            .get(&seat_key)
+            .filter(|dw| dw.task_id == task_id)
             .or_else(|| {
                 live_runtime
-                    .deferred_wakes
-                    .get(role)
-                    .filter(|dw| dw.task_id == task_id)
+                    .all_deferred_wakes
+                    .get(&(task_id.to_string(), role.to_string()))
+                    .filter(|dw| {
+                        dw.target_seat
+                            .as_deref()
+                            .is_none_or(|ts| ts == s.session_id || ts == seat_key)
+                    })
+            })
+            .or_else(|| {
+                live_runtime.deferred_wakes.get(role).filter(|dw| {
+                    dw.task_id == task_id
+                        && dw
+                            .target_seat
+                            .as_deref()
+                            .is_none_or(|ts| ts == s.session_id || ts == seat_key)
+                })
             })
             .map(|dw| {
                 format!(
@@ -1987,12 +2017,26 @@ fn short_seat_label(session_id: &str, role: &str) -> String {
 }
 
 fn role_accent_color(role: &str, theme: &Theme) -> Color {
-    match role {
+    let base = role.split(':').next().unwrap_or(role);
+    match base {
         "planner" => theme.accent,
         "executor" => theme.success,
         "reviewer" => theme.warning,
+        "tracker" => theme.badge_protected,
         "solo" => theme.info,
-        _ => theme.fg,
+        _ => {
+            let palette = [
+                theme.accent,
+                theme.success,
+                theme.warning,
+                theme.info,
+                theme.badge_protected,
+            ];
+            let hash = base.bytes().fold(0u32, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(u32::from(b))
+            });
+            palette[(hash as usize) % palette.len()]
+        }
     }
 }
 

@@ -233,7 +233,7 @@ pub fn execute_toggle_mode(root: &Path, req: &ToggleModeAction) -> MutationOutco
             max_hops: None,
             restart_limit: None,
             confirm_wake: None,
-            reset_hops: false,
+            reset_hops: req.target_mode == ExecutionMode::AlwaysOn,
             trust_file: None,
         },
         2.0,

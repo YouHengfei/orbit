@@ -248,13 +248,80 @@ pub fn evaluate_wake_policy(
         };
     }
 
-    let Some(seat) = state.seats.get(target_role) else {
+    // Resolve exact `seat_key` first (e.g. `executor:backend`), then unambiguous base `role`
+    // across bound seats (preferring a sole live seat when stale/exited seats also exist).
+    // Ambiguous base role with >=2 live seats fails closed with a HumanGateCard (`role_ambiguous`).
+    let effective_liveness = |s: &RoleSeat| {
+        if s.pid.is_some() {
+            evaluate_pid_liveness(s.pid, s.host.as_deref())
+        } else {
+            s.liveness
+        }
+    };
+    let seat: &RoleSeat = if let Some(exact) = state.seats.get(target_role) {
+        exact
+    } else if !target_role.contains(':') {
+        let matches: Vec<(&String, &RoleSeat)> = state
+            .seats
+            .iter()
+            .filter(|(_, s)| s.role == target_role)
+            .collect();
+        match matches.as_slice() {
+            [] => {
+                return WakeDecision::HumanGateCard {
+                    reason_code: "role_unbound",
+                    title: format!("Role '{target_role}' is unbound"),
+                    prompt: format!(
+                        "Bind a human session with `/bind-task {} {target_role}` or `orbit bind` (Orbit never auto-spawns agents).",
+                        state.task_id
+                    ),
+                    block_task: false,
+                };
+            }
+            [(_, only)] => only,
+            many => {
+                let live_matches: Vec<(&String, &RoleSeat)> = many
+                    .iter()
+                    .copied()
+                    .filter(|(_, s)| effective_liveness(s) == LivenessState::Live)
+                    .collect();
+                match live_matches.as_slice() {
+                    [(_, only_live)] => only_live,
+                    [] => {
+                        let seat_keys: Vec<&str> = many.iter().map(|(k, _)| k.as_str()).collect();
+                        return WakeDecision::HumanGateCard {
+                            reason_code: "role_ambiguous",
+                            title: format!("Role '{target_role}' has multiple non-live seats"),
+                            prompt: format!(
+                                "No single live seat found for '{target_role}'; target an explicit seat key or rebind: {}",
+                                seat_keys.join(", ")
+                            ),
+                            block_task: false,
+                        };
+                    }
+                    live_many => {
+                        let seat_keys: Vec<&str> =
+                            live_many.iter().map(|(k, _)| k.as_str()).collect();
+                        return WakeDecision::HumanGateCard {
+                            reason_code: "role_ambiguous",
+                            title: format!("Role '{target_role}' has multiple live seats"),
+                            prompt: format!(
+                                "Target an explicit seat key instead of bare '{target_role}': {}",
+                                seat_keys.join(", ")
+                            ),
+                            block_task: false,
+                        };
+                    }
+                }
+            }
+        }
+    } else {
         return WakeDecision::HumanGateCard {
             reason_code: "role_unbound",
-            title: format!("Role '{target_role}' is unbound"),
+            title: format!("Seat '{target_role}' is unbound"),
             prompt: format!(
-                "Bind a human session with `/bind-task {} {target_role}` or `orbit bind` (Orbit never auto-spawns agents).",
-                state.task_id
+                "Bind a human session with `orbit bind --task {} --role {}` (Orbit never auto-spawns agents).",
+                state.task_id, target_role
             ),
             block_task: false,
         };
@@ -271,7 +338,7 @@ pub fn evaluate_wake_policy(
             if state.confirm_wake {
                 WakeDecision::HumanGateCard {
                     reason_code: "confirm_wake",
-                    title: format!("Confirm wake for {target_role} ({})", seat.session_id),
+                    title: format!("Confirm wake for {} ({})", seat.seat_key(), seat.session_id),
                     prompt: format!(
                         "Task '{}' has confirm_wake enabled. Approve waking '{}'?",
                         state.task_id, seat.session_id
@@ -282,14 +349,14 @@ pub fn evaluate_wake_policy(
                 let mut refreshed = seat.clone();
                 refreshed.liveness = LivenessState::Live;
                 WakeDecision::Enqueue {
-                    target_role: target_role.to_string(),
+                    target_role: refreshed.role.clone(),
                     seat: refreshed,
                 }
             }
         }
         LivenessState::Exited => WakeDecision::HumanGateCard {
             reason_code: "seat_offline",
-            title: format!("Bound seat '{target_role}' is offline"),
+            title: format!("Bound seat '{}' is offline", seat.seat_key()),
             prompt: format!(
                 "Session '{}' exited; restart or rebind with `orbit bind --replace` (Orbit never auto-spawns agents).",
                 seat.session_id
@@ -298,7 +365,7 @@ pub fn evaluate_wake_policy(
         },
         LivenessState::Unverifiable => WakeDecision::HumanGateCard {
             reason_code: "seat_unverifiable",
-            title: format!("Bound seat '{target_role}' liveness is unverifiable"),
+            title: format!("Bound seat '{}' liveness is unverifiable", seat.seat_key()),
             prompt: format!(
                 "Session '{}' liveness cannot be verified locally; confirm seat health or rebind with `orbit bind --replace`.",
                 seat.session_id

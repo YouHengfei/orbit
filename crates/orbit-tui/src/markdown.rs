@@ -513,7 +513,7 @@ impl<'a> MarkdownRenderer<'a> {
                     .add_modifier(Modifier::BOLD),
                 None,
             ),
-            "planner" | "executors" | "executor" | "reviewer" => {
+            "planner" | "executors" | "executor" | "reviewer" | "tracker" | "extra roles" => {
                 let empty = val_head.is_empty() || val_head == "-" || val_head.starts_with('(');
                 let col = if empty {
                     self.theme.muted
