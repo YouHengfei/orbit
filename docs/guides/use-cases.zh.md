@@ -1,6 +1,6 @@
 # 典型用例
 
-Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级到基于 **Herdr / Rex / tmux** 的实时同会话 `always-on` 多 Agent 协同，再到多任务并行 worktree 与无头双 ACP 自动化。
+Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级到基于 **Herdr / Rex / tmux** 的实时同会话 `auto-wake` 多 Agent 协同，再到多任务并行 worktree 与无头双 ACP 自动化。
 
 ---
 
@@ -20,7 +20,7 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 ---
 
-## 2. 推荐：实时同会话 `always-on` 协同 — Herdr / Rex / tmux
+## 2. 推荐：实时同会话 `auto-wake` 协同 — Herdr / Rex / tmux
 
 **适用场景：** 用高推理模型当 **Planner**（如 Antigravity / Claude Opus），搭配更快更省成本的 **Executor**（如 Pi / Codex / Sonnet），让双方在**你眼前打开的交互式终端窗格里**自动来回唤醒推进切片，同时你可以随时插话或授权。
 
@@ -32,7 +32,7 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 ### 3 步搭好实时协同
 
-1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`always_on`**、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
+1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`auto-wake`**、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
 2. **窗格 B（Executor）：** 运行 `/bind-task` → 选定该任务、**`executor`** 及对应的终端传输协议（`herdr_pane` / `rex_block` / `tmux_pane`）。
 3. **窗格 C（驾驶舱）：** 直接打开 `orbit tui`，并在启动弹出的 `orbitd Health Check` 对话框按 **`Enter`** 后台启动 `orbitd`*（无需单独手动执行 `orbit daemon start`）*：
    ```bash
@@ -47,7 +47,7 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 ![Rex 多 Agent 协同引导图：orbit tui 伴随驾驶舱配合 Pi Executor、Antigravity Planner 与 orbitd 自动唤醒](../assets/display-case01-guided.png)
 
-*Rex 真实开发示例：左侧 `orbit tui` 监控 4 个并行任务（`always-on` + `rex_block` 席位），右侧并行运行 Pi（上）与 Antigravity（下）。*
+*Rex 真实开发示例：左侧 `orbit tui` 监控 4 个并行任务（`auto-wake` + `rex_block` 席位），右侧并行运行 Pi（上）与 Antigravity（下）。*
 
 ---
 
@@ -73,7 +73,7 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 ---
 
-## 4. 无头双 ACP `always-on` 协同 — 无需终端复用器
+## 4. 无头双 ACP `auto-wake` 协同 — 无需终端复用器
 
 **适用场景：** 不想为每个角色常驻打开终端窗格，希望通过 JSON-RPC **ACP v1** 在后台自动互唤，并在 `orbit tui` 的 `2 实时` 标签统一监控与审批权限。
 
@@ -95,8 +95,8 @@ orbit bind --task my_task --role executor --session executor/pi-acp \
   --harness pi --transport acp --new-session --cwd ../myrepo-task-a --replace
 
 # 4. 配置权限策略与 10 跳熔断器
-orbit mode --task my_task --by planner/agy-acp \
-  --execution always_on --acp-permissions workspace_auto --max-hops 10
+orbit mode --task my_task \
+  --execution auto-wake --acp-permissions workspace_auto --max-hops 10
 
 # 5. 打开 orbit tui（启动弹窗按 Enter 一键启动 orbitd），并在标签 2（实时）监控
 orbit tui

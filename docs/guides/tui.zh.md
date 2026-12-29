@@ -43,7 +43,7 @@ ORBIT_LANG=zh orbit tui          # 临时切换中文界面（或在 orbit insta
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](../assets/tui-board-annotated.svg)
 
 - **左侧栏：** `进行中（ACTIVE）`、`已关闭（CLOSED，按 c 切换）`、`资源占用（CLAIMS，按 C 切换）`；展开任务可浏览 `state.md`、`stages/`（右侧对齐显示实时进度 `done`/`已完成` 或 `k/n`）、`assets/` 与 `README.md`。
-- **主面板：** 宽度自适应 Markdown 表格与语法高亮代码块、突出显示的 `Current state`（含实时 `● running (<role>)` 与阶段进度）、**角色席位（Role Seat Roster）**（每 ~200ms 综合 `orbitd` 与本地会话 JSONL 探测实时同步 `working`/`idle`）、待处理决策卡（`a` 应答）与活跃切片表；按 **`l`** 打开底部实时 `runs/*.log` 追踪分屏。
+- **主面板：** 宽度自适应 Markdown 表格与语法高亮代码块、突出显示的 `Current state`（含实时 `● running (<role>)` 与阶段进度）、**角色席位（Role Seat Roster）**（每 ~200ms 综合 `orbitd` 与本地会话 JSONL 探测实时同步 `working`/`idle`，高亮展示传输协议 `acp` / `rex_block` / `herdr_pane` / `tmux_pane`；ACP 权限暂停时在对应角色行显示琥珀色 `[PERM · 2 Live]` 提示并将审批留在 Tab `2` `实时`）、任务级待处理决策卡（`a` 应答）与活跃切片表；按 **`l`** 打开底部实时 `runs/*.log` 追踪分屏。
 - **常驻底部状态栏（`orbitd` 健康检测与 `auto-wake` 模式切换）：**
   - 左下角在全部 4 个标签页（`看板`、`实时`、`文件`、`差异`）中并排常驻展示项目级守护进程健康状态与当前任务的唤醒模式：**`● orbitd · auto-wake 0/10`**（或 **`manual`**、**`⚠ orbitd off`**、**`⚠ orbitd stale`**）。
   - **启动健康检查：** 打开 `orbit tui` 时执行 `<1ms` 只读扫描；当存在活跃 `auto-wake` 任务或待派发唤醒而 `orbitd` 未运行/PID 失效时，会弹出单键 **`orbitd Health Check`** 弹窗，按 `Enter` 即可后台启动（`Esc` 保持关闭；`--readonly` 或纯 `manual` 仓库绝不打扰）。

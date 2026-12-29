@@ -26,7 +26,7 @@
 | 命令 | 作用说明 | 示例 |
 |---|---|---|
 | `orbit status` | 只读查看全局或单任务（`--task <id>`）状态与 `[STALE?]` 提示 | `orbit status --format text` |
-| `orbit init-task` | 创建任务工作单元（`.orbit/tasks/<id>/`，支持 `cowork` / `solo`，默认 `--execution always-on`，传 `--execution manual` 切回手动） | `orbit init-task --task hello --goal "修复超时" --by planner --mode solo` |
+| `orbit init-task` | 创建任务工作单元（`.orbit/tasks/<id>/`，支持 `cowork` / `solo`，默认 `--execution auto-wake`，传 `--execution manual` 切回手动；兼容别名 `always-on`） | `orbit init-task --task hello --goal "修复超时" --by planner --mode solo` |
 | `orbit handoff` | CAS 原子提交交接，更新 `State` 与 `Next`（`--no-wake` / `--wake`） | `orbit handoff --task hello --by planner --state ready --next "Executor: 跑测试" --msg "已就绪"` |
 | `orbit decide` | 原子记录决策（`--kind correction` 标记纠偏供反思复盘） | `orbit decide --task hello --by planner --msg "采用 SQLite 缓存"` |
 | `orbit set-state` | 切换任务状态（`ready`、`running`、`blocked`、`review`、`done`、`cancelled`） | `orbit set-state --task hello --state done --by planner` |

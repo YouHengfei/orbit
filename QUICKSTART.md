@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.md) | [Install](INSTALL.md) | [TUI Guide](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [Worked Examples](examples/README.md)
 
-A 5-minute walkthrough to go from zero to running **Orbit v0.3.5** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and **`always-on`** wake-ups over **Herdr / Rex / tmux** (live same-session) or **ACP v1** (headless).
+A 5-minute walkthrough to go from zero to running **Orbit v0.3.5** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and **`auto-wake`** wake-ups over **Herdr / Rex / tmux** (live same-session) or **ACP v1** (headless).
 
 ---
 
@@ -153,7 +153,7 @@ Install the skills you need via `orbit install --global` (full guide in [skills/
 | Hand-edit claim rows in `shared/README.md` or delete `.orbit/.locks/*.lock`. | Always use `orbit claim`/`release` (or `coord.py`) with `--pid`/`--ttl` for `[STALE?]` hints; keep `.locks/` intact. |
 | Create a linked Git worktree for every single task. | Stay in the current checkout for single-goal work; add a worktree (`orbit worktree`) only when parallel edits collide. |
 | Cram two unrelated goals or two Planners onto one task board. | Keep one Planner per task and use `/fork-task` for parallel tracks or detours. |
-| Forget to start `orbitd` before expecting `always-on` wakes. | Open `orbit tui` and press `Enter` on the startup `orbitd Health Check` prompt (or click `⚠ orbitd off` in the bottom-left bar); for headless setups, run `orbit daemon start --background --root .`. |
+| Forget to start `orbitd` before expecting `auto-wake` wakes. | Open `orbit tui` and press `Enter` on the startup `orbitd Health Check` prompt (or click `⚠ orbitd off` in the bottom-left bar); for headless setups, run `orbit daemon start --background --root .`. |
 
 ---
 

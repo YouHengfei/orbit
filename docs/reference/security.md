@@ -6,7 +6,7 @@ Orbit is designed around **explicit human consent, preserve-first file operation
 
 ## 1. Execution consent & global-only backend overrides
 
-- **Explicit `always-on` consent (`trust.json` sunset):** `~/.config/orbit/trust.json` has been sunset as an execution gate (`orbit trust` remains only as a hidden deprecated no-op). Explicitly running a task in `always-on` mode IS your automation consent; switch any task back to `manual` anytime with `orbit mode --task <id> --by planner --execution manual`.
+- **Explicit `auto-wake` consent (`trust.json` sunset):** `~/.config/orbit/trust.json` has been sunset as an execution gate (`orbit trust` remains only as a hidden deprecated no-op). Explicitly running a task in `auto-wake` mode (`always-on` accepted as alias) IS your automation consent; switch any task back to `manual` anytime with `orbit mode --task <id> --execution manual` (or click `auto-wake` in `orbit tui`).
 - **Global-only executable & socket overrides:** Backend binary paths and sockets (`backends.*.bin`, `backends.*.socket`) are loaded **strictly from global `~/.config/orbit/settings.json`** — never from repository checkouts — so opening or cloning an untrusted repo cannot hijack local binaries.
 - **Important distinction:** Orbit is a coordination and automation layer, **not an OS kernel sandbox**. When a bound agent wakes up, it executes with whatever permissions and sandbox its own harness provides. Inspect this contract offline anytime with `orbit guide trust`.
 

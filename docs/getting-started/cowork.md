@@ -2,7 +2,7 @@
 
 **Cowork** pairs **two (or more) coding-agent sessions on the exact same task** — even across different models or harnesses (for example Antigravity as Planner + Pi or Codex CLI as Executor).
 
-We recommend running Cowork in **`always-on`** mode (the default for new tasks) over a **live terminal transport (`herdr_pane`, `rex_block`, or `tmux_pane`)**, so Planner ↔ Executor handoffs wake each other automatically right inside your visible terminal panes.
+We recommend running Cowork in **`auto-wake`** mode (the default for new tasks; `always-on` accepted as alias) over a **live terminal transport (`herdr_pane`, `rex_block`, or `tmux_pane`)**, so Planner ↔ Executor handoffs wake each other automatically right inside your visible terminal panes.
 
 ---
 
@@ -31,7 +31,7 @@ All roles share `.orbit/tasks/<id>/state.md` as their single source of truth —
 
 ---
 
-## Recommended setup: Live same-session `always-on` Cowork
+## Recommended setup: Live same-session `auto-wake` Cowork
 
 Open **3 panes** in **Herdr, Rex, or tmux**:
 
@@ -111,7 +111,7 @@ If `orbitd` isn't running yet, press **`Enter`** on the startup **`orbitd Health
      --next "Executor: implement lazy config load and run pytest tests/test_startup.py" \
      --msg "Plan and acceptance check ready in stages/01_lazy_load.md"
    ```
-   **What happens automatically:** `orbitd` sees `always_on` + bound `executor` seat and injects the wake prompt straight into **Pane B**!
+   **What happens automatically:** `orbitd` sees `auto-wake` (`always_on`) + bound `executor` seat and injects the wake prompt straight into **Pane B**!
 2. **Executor implements & hands back (Pane B):** Executor wakes up live in Pane B, implements the slice, runs the acceptance test, and hands raw evidence back:
    ```bash
    orbit handoff --task startup_latency --by executor --state review \
@@ -122,7 +122,7 @@ If `orbitd` isn't running yet, press **`Enter`** on the startup **`orbitd Health
 3. **Planner audits independently & wraps up (Pane A):** Planner reviews the actual diff (never trusting summaries blindly), logs approved decisions via `orbit decide`, and either dispatches the next slice or marks the task `done`.
 
 !!! tip "Loop safety built in"
-    Every `always-on` task enforces a `max_hops` circuit breaker (default `10` consecutive agent-to-agent wakes) so runaway loops stop cleanly for human review. Human check-ins reset `hop_count` to `0`.
+    Every `auto-wake` task enforces a `max_hops` circuit breaker (default `10` consecutive agent-to-agent wakes) so runaway loops stop cleanly for human review. Human check-ins reset `hop_count` to `0`.
 
 ---
 
@@ -130,7 +130,7 @@ If `orbitd` isn't running yet, press **`Enter`** on the startup **`orbitd Health
 
 You can disable automatic waking on any task (no daemon needed):
 
-- Pick **`manual`** in `/create-task`, pass `--execution manual` to `orbit init-task`, or press **`M`** on any task inside `orbit tui` to toggle between `always-on` and `manual` anytime.
+- Pick **`manual`** in `/create-task`, pass `--execution manual` to `orbit init-task`, or press **`M`** (or click `auto-wake` in the bottom-left bar) inside `orbit tui` to toggle between `auto-wake` and `manual` anytime.
 
 ---
 

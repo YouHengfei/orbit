@@ -118,13 +118,13 @@ orbit init
 
 ## 4. `orbitd` 守护进程与安全边界
 
-只读命令、`orbit tui` 和 `manual` 手动交接开箱即用。如需启用 `always-on` 自动唤醒，直接打开 **`orbit tui`** 即可——启动健康检测会自动发现未运行或失效的 `orbitd`，按 **`Enter`** 一键后台启动。仅在无 TUI 的纯命令行场景才需手动运行：
+只读命令、`orbit tui` 和 `manual` 手动交接开箱即用。如需启用 `auto-wake` 自动唤醒，直接打开 **`orbit tui`** 即可——启动健康检测会自动发现未运行或失效的 `orbitd`，按 **`Enter`** 一键后台启动。仅在无 TUI 的纯命令行场景才需手动运行：
 
 ```bash
 orbit daemon start --background --root /path/to/your-repo
 ```
 
-旧版 `trust.json` 门槛已下线——在任务上显式启用 `always-on` 即代表自动化授权，而可执行文件/Socket 路径覆盖严格限定在全局 `~/.config/orbit/settings.json` 中。详见 [信任与安全](../reference/security.md)。
+旧版 `trust.json` 门槛已下线——在任务上显式启用 `auto-wake`（兼容别名 `always-on`）即代表自动化授权，而可执行文件/Socket 路径覆盖严格限定在全局 `~/.config/orbit/settings.json` 中。详见 [信任与安全](../reference/security.md)。
 
 ---
 

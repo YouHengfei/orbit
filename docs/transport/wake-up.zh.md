@@ -3,8 +3,8 @@
 本文档详细说明 Orbit 常驻守护进程（`orbitd`）在各种交互式终端与无头（headless）传输后端下，**何时唤醒、何时延后（Deferred）、何时去重作废（Superseded）以及何时直接阻断（FailedClosed）**。
 
 !!! info "核心心智模型"
-    - **默认零守护进程 `manual` 模式**：在任务切换到 `always_on`（`orbit mode --task <id> --execution always_on`）之前，`orbitd` 不会自动唤醒任何 Agent。
-    - **已下线 `trust.json` 门禁**：开启 `always_on` 后即可直接执行。安全边界由「仅允许全局 `~/.config/orbit/settings.json` 配置 `backends.*.bin` / `backends.*.socket`」、仓库配置符号链接防护以及拒绝 Git 跟踪的 `.orbit/hooks/*` 共同保障（详见 [信任与安全](../reference/security.md)）。
+    - **新建任务默认启用 `auto-wake`（`always_on`）模式**；而只要 `orbitd` 未启动或任务切换到 `manual`（`orbit mode --task <id> --execution manual`；兼容别名 `always-on` / `always_on`），**零守护进程 Layer 0 手动模式**依然开箱可用。
+    - **已下线 `trust.json` 门禁**：启用 `auto-wake` 后即可直接执行。安全边界由「仅允许全局 `~/.config/orbit/settings.json` 配置 `backends.*.bin` / `backends.*.socket`」、仓库配置符号链接防护以及拒绝 Git 跟踪的 `.orbit/hooks/*` 共同保障（详见 [信任与安全](../reference/security.md)）。
     - **绝不自动拉起新 Agent**：`orbitd` 只会唤醒已在 `.orbit/sessions.json` 中由人类显式绑定的席位（seat）。席位未绑定、已退出或无法验证时，一律 fail-closed 并生成人工决策卡（Decision Card）。
 
 ---
@@ -61,7 +61,7 @@ orbit handoff / orbit wake
 
 ### 2.1 何时自动入队唤醒
 
-- 任务处于 `always_on` 模式且执行 `orbit handoff` 时，满足以下条件会自动入队：
+- 任务处于 `auto-wake`（`always_on`）模式且执行 `orbit handoff` 时，满足以下条件会自动入队：
   - 目标角色与发起者角色不同（仅跨角色触发，Agent 不会自动唤醒自己）。
   - 任务状态为 `ready` 或 `review`（若状态为 `running`，仅在显式传入 `--next` / `--next-role` 时触发）。
   - 未传入 `--no-wake`（`orbit tui` 的 Save 操作使用 `NoWake`，仅保存草稿不会误唤醒）。

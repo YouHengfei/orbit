@@ -1,10 +1,10 @@
 # Wake-Up Mechanics & Per-Terminal Behavior
 
-This guide explains **exactly when, why, and how** Orbit's always-on daemon (`orbitd`) delivers, defers, supersedes, or blocks wake-ups across every supported terminal and headless transport.
+This guide explains **exactly when, why, and how** Orbit's wake daemon (`orbitd`) delivers, defers, supersedes, or blocks wake-ups across every supported terminal and headless transport.
 
 !!! info "Quick mental model"
-    - **Zero-daemon `manual` mode** is the default: `orbitd` never wakes agents until a task switches to `always_on` (`orbit mode --task <id> --execution always_on`).
-    - **No `trust.json` gate:** Enabling `always_on` is immediately executable. Security is enforced by keeping `backends.*.bin` / `backends.*.socket` global-only (`~/.config/orbit/settings.json`), symlink-guarding repo settings, and refusing git-tracked `.orbit/hooks/*` (see [Trust & Security](../reference/security.md)).
+    - **`auto-wake` (`always_on`) is the default for new tasks**, while **zero-daemon `manual` mode** stays intact whenever `orbitd` is stopped or a task switches to `manual` (`orbit mode --task <id> --execution manual`; `always-on` / `always_on` remain accepted as aliases).
+    - **No `trust.json` gate:** Enabling `auto-wake` is immediately executable. Security is enforced by keeping `backends.*.bin` / `backends.*.socket` global-only (`~/.config/orbit/settings.json`), symlink-guarding repo settings, and refusing git-tracked `.orbit/hooks/*` (see [Trust & Security](../reference/security.md)).
     - **Never auto-spawns agents:** `orbitd` only wakes **human-bound seats** recorded in `.orbit/sessions.json`. Any missing, exited, or unverifiable seat fails closed to a Human Gate Decision Card.
 
 ---
@@ -61,7 +61,7 @@ orbit handoff / orbit wake
 
 ### 2.1 When a Wake Is Enqueued Automatically
 
-- `orbit handoff` in `always_on` mode auto-enqueues a wake when:
+- `orbit handoff` in `auto-wake` (`always_on`) mode auto-enqueues a wake when:
   - Target role differs from the caller's role (cross-role only — an agent never auto-wakes itself).
   - Task state is `ready` or `review` (or `running` when `--next` / `--next-role` is explicitly passed).
   - `--no-wake` was **not** passed (and `orbit tui` Save uses `NoWake`, so saving edits never fires a surprise wake).

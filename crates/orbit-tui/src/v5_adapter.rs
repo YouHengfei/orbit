@@ -1979,7 +1979,7 @@ pub fn execute_toggle_mode(root: &Path, req: &ToggleModeAction) -> MutationOutco
             message: format!(
                 "Task {} execution mode -> {}",
                 state.task_id,
-                state.execution_mode.as_str()
+                state.execution_mode.display_str()
             ),
         },
         Err(e) => MutationOutcome {

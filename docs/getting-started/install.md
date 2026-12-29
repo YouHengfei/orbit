@@ -122,13 +122,13 @@ orbit init
 
 ## 4. `orbitd` wake daemon & safety boundary
 
-Passive reads, `orbit tui`, and `manual` handoffs work immediately. For automatic `always-on` role wake-ups, simply open **`orbit tui`** — its startup health scan detects if `orbitd` is stopped or stale and lets you start it in the background with one keypress (`Enter`). For headless / CLI-only setups without `orbit tui`, run:
+Passive reads, `orbit tui`, and `manual` handoffs work immediately. For automatic `auto-wake` role wake-ups, simply open **`orbit tui`** — its startup health scan detects if `orbitd` is stopped or stale and lets you start it in the background with one keypress (`Enter`). For headless / CLI-only setups without `orbit tui`, run:
 
 ```bash
 orbit daemon start --background --root /path/to/your-repo
 ```
 
-`trust.json` has been sunset — explicitly enabling `always-on` on a task is your automation consent, while executable/socket path overrides remain global-only in `~/.config/orbit/settings.json`. See [Trust & Security](../reference/security.md) for the exact security boundary.
+`trust.json` has been sunset — explicitly enabling `auto-wake` (`always-on` alias) on a task is your automation consent, while executable/socket path overrides remain global-only in `~/.config/orbit/settings.json`. See [Trust & Security](../reference/security.md) for the exact security boundary.
 
 ---
 

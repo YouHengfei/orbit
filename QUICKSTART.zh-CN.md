@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.zh-CN.md) | [安装手册](INSTALL.md) | [TUI 指南](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [实战示例](examples/README.md)
 
-5 分钟跑通 **Orbit v0.3.5**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同，以及基于 **Herdr / Rex / tmux**（实时同会话）或 **ACP v1**（无头后台）的 **`always-on`** 自动唤醒。
+5 分钟跑通 **Orbit v0.3.5**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同，以及基于 **Herdr / Rex / tmux**（实时同会话）或 **ACP v1**（无头后台）的 **`auto-wake`** 自动唤醒。
 
 ---
 
@@ -153,7 +153,7 @@ orbit daemon start --background --root .             # 后台守护进程：驱�
 | 手改 `shared/README.md` 锁表或删除 `.orbit/.locks/*.lock`。 | 一律使用 `orbit claim`/`release`（或 `coord.py`）加 `--pid`/`--ttl` 获取 `[STALE?]` 提示；锁文件需长期保留。 |
 | 哪怕单个任务也默认新建 Git worktree。 | 单目标工作留在当前 checkout；仅当并行修改冲突时建 worktree（`orbit worktree`）。 |
 | 把两个不相关目标或两个 Planner 塞进同一任务板。 | 每个任务保持单一 Planner，并行思路或分支调研用 `/fork-task`。 |
-| 忘记启动 `orbitd` 就期待 `always-on` 自动唤醒。 | 打开 `orbit tui` 按 `Enter` 确认启动弹窗（或点击左下角 `⚠ orbitd off`）；仅在无 TUI 场景才需手动执行 `orbit daemon start --background --root .`。 |
+| 忘记启动 `orbitd` 就期待 `auto-wake` 自动唤醒。 | 打开 `orbit tui` 按 `Enter` 确认启动弹窗（或点击左下角 `⚠ orbitd off`）；仅在无 TUI 场景才需手动执行 `orbit daemon start --background --root .`。 |
 
 ---
 

@@ -68,7 +68,7 @@ cd /path/to/your-repo && orbit init
     orbit init-task --task hello --goal "one-line change" --by planner --mode solo
     ```
 
-    *你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`，默认执行模式为 `always_on`。
+    *你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`，默认执行模式为 `always_on`（`auto-wake`）。
 
 ### 4. 打开伴随式终端驾驶舱（`orbit tui`）——自动检测并拉起 `orbitd`
 
@@ -137,7 +137,7 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 | 首个任务完整步骤、核心术语与传输协议 | [第一个任务](getting-started/first-task.md) |
 | 安装方式、交互向导与 `orbit init` | [安装指南](getting-started/install.md) |
 | 全局升级（`orbit update` / `update.sh`）与安全卸载（`orbit uninstall` / `uninstall.sh`） | [更新与卸载](getting-started/update-uninstall.md) |
-| 多 Agent `always-on` 协同（Herdr / Rex / tmux 与 ACP） | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
+| 多 Agent `auto-wake` 协同（Herdr / Rex / tmux 与 ACP） | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
 | 真实工作流与典型配方 | [典型用例](guides/use-cases.md) |
 | 4 标签终端驾驶舱（`看板` / `实时` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
 | 无头 ACP v1 自动唤醒（`orbitd`） | [ACP Always-On 自动唤醒](guides/acp-always-on.md) |

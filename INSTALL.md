@@ -32,9 +32,9 @@ irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.p
 # 2. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
 orbit init                          # add --vendor to also drop standalone .orbit/tools/coord.py
 
-# 3. Enable always-on wake-ups (live via herdr_pane/rex_block/tmux_pane, or headless via acp):
+# 3. Enable auto-wake handoffs (live via herdr_pane/rex_block/tmux_pane, or headless via acp):
 orbit transport doctor --format text
-orbit daemon start --background --root .
+orbit tui                           # scans orbitd health on startup (1-key Enter start); headless: orbit daemon start --background --root .
 
 # 4. Update or uninstall safely (macOS, Linux & Windows):
 orbit update --dry-run && orbit update --apply
@@ -43,7 +43,7 @@ orbit uninstall --dry-run
 
 See the full [Install & Setup Guide](docs/getting-started/install.md), [Configuration Files](docs/reference/configuration.md), and [ACP Always-On Guide](docs/guides/acp-always-on.md).
 
-> **Safety boundary:** `trust.json` has been sunset — explicitly selecting `always-on` mode on a task IS your automation consent, while backend binary/socket overrides (`backends.*.bin` / `backends.*.socket`) remain strictly global-only in `~/.config/orbit/settings.json` (never loaded from repo checkouts). Orbit is **not an OS kernel sandbox** (inspect offline with `orbit guide trust` or read [SECURITY.md](SECURITY.md)).
+> **Safety boundary:** `trust.json` has been sunset — explicitly selecting `auto-wake` (`always-on` alias) mode on a task IS your automation consent, while backend binary/socket overrides (`backends.*.bin` / `backends.*.socket`) remain strictly global-only in `~/.config/orbit/settings.json` (never loaded from repo checkouts). Orbit is **not an OS kernel sandbox** (inspect offline with `orbit guide trust` or read [SECURITY.md](SECURITY.md)).
 
 The agent-executable file-copy procedures below remain fully supported for vendored/Python-only or custom manual installs.
 

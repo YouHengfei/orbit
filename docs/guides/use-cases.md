@@ -1,6 +1,6 @@
 # Use Cases & Recipes
 
-Orbit scales smoothly with the size of the job — start with a 30-second Solo task, graduate to live same-session `always-on` Cowork inside **Herdr / Rex / tmux**, or run parallel worktrees and headless ACP loops.
+Orbit scales smoothly with the size of the job — start with a 30-second Solo task, graduate to live same-session `auto-wake` Cowork inside **Herdr / Rex / tmux**, or run parallel worktrees and headless ACP loops.
 
 ---
 
@@ -20,7 +20,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 ---
 
-## 2. Live same-session `always-on` Cowork — Herdr, Rex, or tmux (Recommended)
+## 2. Live same-session `auto-wake` Cowork — Herdr, Rex, or tmux (Recommended)
 
 **Best when:** You want a frontier-model **Planner** (e.g. Antigravity / Claude Opus) and a faster, lower-cost **Executor** (e.g. Pi / Codex / Sonnet) to bounce slices back and forth automatically **inside your visible interactive terminal panes**, while you watch everything live and jump in anytime.
 
@@ -32,7 +32,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 ### Setup in 3 steps
 
-1. **Pane A (Planner):** Run `/create-task <goal>` → confirm **`cowork`**, **`always_on`**, **`planner`**, and your terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**).
+1. **Pane A (Planner):** Run `/create-task <goal>` → confirm **`cowork`**, **`auto-wake`**, **`planner`**, and your terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**).
 2. **Pane B (Executor):** Run `/bind-task` → pick the task, **`executor`**, and the matching terminal transport (`herdr_pane` / `rex_block` / `tmux_pane`).
 3. **Pane C (Cockpit):** Open `orbit tui` and press **`Enter`** on the startup `orbitd Health Check` prompt to start `orbitd` in the background *(no separate `orbit daemon start` needed)*:
    ```bash
@@ -47,7 +47,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 ![Guided multi-agent workspace in Rex with orbit tui, Pi Executor, Antigravity Planner, and orbitd auto-wake](../assets/display-case01-guided.png)
 
-*Real-world example in Rex: `orbit tui` tracking 4 parallel tasks with `always-on` + `rex_block` seats alongside Pi (top-right) and Antigravity (bottom-right).*
+*Real-world example in Rex: `orbit tui` tracking 4 parallel tasks with `auto-wake` + `rex_block` seats alongside Pi (top-right) and Antigravity (bottom-right).*
 
 ---
 
@@ -73,7 +73,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 ---
 
-## 4. Headless Dual-ACP `always-on` — zero multiplexer needed
+## 4. Headless Dual-ACP `auto-wake` — zero multiplexer needed
 
 **Best when:** You want background Planner ↔ Executor handoffs over JSON-RPC **ACP v1** without opening terminal panes for each role, monitored and approved from `orbit tui` Tab `2` (`Live`).
 
@@ -95,8 +95,8 @@ orbit bind --task my_task --role executor --session executor/pi-acp \
   --harness pi --transport acp --new-session --cwd ../myrepo-task-a --replace
 
 # 4. Configure permission policy & 10-hop circuit breaker
-orbit mode --task my_task --by planner/agy-acp \
-  --execution always_on --acp-permissions workspace_auto --max-hops 10
+orbit mode --task my_task \
+  --execution auto-wake --acp-permissions workspace_auto --max-hops 10
 
 # 5. Open orbit tui (press Enter on the startup prompt to start orbitd) & monitor in Tab 2 (Live)
 orbit tui

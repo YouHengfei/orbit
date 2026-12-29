@@ -68,7 +68,7 @@ Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Cla
     orbit init-task --task hello --goal "one-line change" --by planner --mode solo
     ```
 
-    *What you should see:* Confirmation that task `hello` was created with `state: ready` and `execution_mode: always_on`.
+    *What you should see:* Confirmation that task `hello` was created with `state: ready` and `execution_mode: always_on` (`auto-wake`).
 
 ### 4. Open the companion cockpit (`orbit tui`) — automatically checks `orbitd`
 
@@ -137,7 +137,7 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 | Step-by-step first task, Orbit terms & wake transports | [First Task](getting-started/first-task.md) |
 | Install channels, interactive wizard & `orbit init` | [Install](getting-started/install.md) |
 | Upgrade globally (`orbit update` / `update.sh`) & safe uninstall (`orbit uninstall` / `uninstall.sh`) | [Update & Uninstall](getting-started/update-uninstall.md) |
-| Multi-agent `always-on` Cowork (Herdr / Rex / tmux & ACP) | [Cowork (Multi-Agent)](getting-started/cowork.md) |
+| Multi-agent `auto-wake` Cowork (Herdr / Rex / tmux & ACP) | [Cowork (Multi-Agent)](getting-started/cowork.md) |
 | Real-world workflows & recipes | [Use Cases & Recipes](guides/use-cases.md) |
 | 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |
 | Headless ACP v1 wake-ups (`orbitd`) | [ACP Always-On](guides/acp-always-on.md) |

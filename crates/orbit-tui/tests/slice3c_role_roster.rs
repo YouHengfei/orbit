@@ -426,7 +426,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
     let allowed = execute_toggle_mode(root, &allow_req);
     assert!(allowed.ok, "direct always-on toggle failed: {allowed:?}");
     assert_eq!(allowed.exit_code, 0);
-    assert!(allowed.message.contains("always_on"));
+    assert!(allowed.message.contains("auto-wake"));
     let persisted = task_state(root, "mode_task");
     assert_eq!(persisted.execution_mode, ExecutionMode::AlwaysOn);
     let follow = state.reduce(AppEvent::MutationDone(allowed));
@@ -436,7 +436,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
         state.toast.as_ref().expect("mode toast").level,
         ToastLevel::Info
     );
-    assert!(state.toast.as_ref().unwrap().text.contains("always_on"));
+    assert!(state.toast.as_ref().unwrap().text.contains("auto-wake"));
     state.reload_active_doc();
     assert_eq!(
         state

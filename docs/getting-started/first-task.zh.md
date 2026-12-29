@@ -1,6 +1,6 @@
 # 第一个任务
 
-本页带你从零安装到用编程 Agent 跑完**第一个真实任务**——全程用 **`/create-task`** 与 **`/bind-task`** 引导式技能上手，并从第一天起准备好推荐的 **`always-on`** 自动唤醒工作流。
+本页带你从零安装到用编程 Agent 跑完**第一个真实任务**——全程用 **`/create-task`** 与 **`/bind-task`** 引导式技能上手，并从第一天起准备好推荐的 **`auto-wake`** 自动唤醒工作流。
 
 ---
 
@@ -17,8 +17,7 @@
 | **`stage` 与 `slice`** | 大任务的可选结构化拆分：`stages/NN_*.md` 存放阶段计划；`slice` 追踪可并行的子任务及其依赖。 |
 | **`harness`（宿主）** | 你使用的编程 Agent CLI（如 Antigravity、Pi、Codex CLI、Claude Code 或任意 ACP v1 宿主）。 |
 | **`transport`（传输协议）** | 交接时唤醒目标席位的方式：**实时终端同会话唤醒**（`herdr_pane`、`rex_block`、`tmux_pane`）、**无头 ACP**（`acp`）或**纯手动**（`external_card`）。 |
-| **`always-on` 与 `orbitd`** | 推荐的自动唤醒模式（**新建任务默认开启**）：轻量级本地守护进程 `orbitd` 会在 `orbit handoff` 时自动唤醒下一位已绑定角色。 |
-| **`auto-wake` / `manual`** | 任务执行模式（默认 `auto-wake`，兼容别名 `always-on`）：开启 `auto-wake` 时 `orbitd` 会在 `orbit handoff` 后自动唤醒下一角色；随时可通过 `orbit mode --task <id> --execution manual\|auto-wake` 或点击 `orbit tui` 左下角切换。 |
+| **`auto-wake` / `manual` 与 `orbitd`** | 任务执行模式（**默认 `auto-wake`**，兼容别名 `always-on`）：轻量级本地守护进程 `orbitd` 会在 `orbit handoff` 后自动唤醒下一角色；随时可通过 `orbit mode --task <id> --execution manual\|auto-wake` 或点击 `orbit tui` 左下角切换。 |
 | **`worktree` 与 `claim`** | 并行协作工具：Git linked worktree 隔离并行分支且自动共享同一 `.orbit/`；`claim` 用于给 GPU、端口等共享资源加互斥锁。 |
 
 ---
@@ -35,7 +34,7 @@
 
 ## 选择唤醒传输协议（`herdr_pane` / `rex_block` / `tmux_pane` 对比 `acp`）
 
-新建任务默认启用 **`always-on`**，信任仓库并启动 `orbitd` 后即可在交接时自动唤醒下一角色。按你的使用方式选择传输协议：
+新建任务默认启用 **`auto-wake`**，启动 `orbitd`（打开 `orbit tui` 按 `Enter` 即可）后便会在交接时自动唤醒下一角色。按你的使用方式选择传输协议：
 
 | 传输协议 | 交互体验 | 适用场景 |
 |---|---|---|
@@ -189,6 +188,6 @@ orbit tui
 
 ## 下一步
 
-- 准备用 **Herdr / Rex / tmux** 跑通 **Planner + Executor** 实时同会话 `always-on` 自动协同？继续阅读 [多 Agent 协同（Cowork）](cowork.md)。
+- 准备用 **Herdr / Rex / tmux** 跑通 **Planner + Executor** 实时同会话 `auto-wake` 自动协同？继续阅读 [多 Agent 协同（Cowork）](cowork.md)。
 - 查看并行 worktree、GPU/端口锁与无头 ACP 的完整配方：[典型用例](../guides/use-cases.md)。
 - 了解完整安装选项请参阅 [安装指南](install.md)；升级与安全卸载请参阅 [更新与卸载](update-uninstall.md)。

@@ -51,8 +51,8 @@ Switch tabs anytime with **`1`**, **`2`**, **`3`**, **`4`** (or click the top ta
 - **Main Board Pane:**
   - Rendered Markdown with width-budgeted tables, syntax-highlighted code blocks, and exact wrapped-line scrollbars.
   - Highlighted `Current state` header (`State`, live `● running (<role>)` badge, `Next`, `Stage` progress pill, `Mode`, and `wakes N/M (limit)`).
-  - **Role Seat Roster:** live seat status synced every ~200ms from `orbitd` effects **and** direct local harness transcript probes (Antigravity `transcript.jsonl`, Pi session `.jsonl`, Claude Code `.jsonl`) so interactive turns show `working` / `idle` accurately even outside `orbitd` wakes. Click any seat to jump straight to that role in Tab `2` (`Live`).
-  - **Pending Decision Cards** (`a` to answer) and **Active Slices** table.
+  - **Role Seat Roster:** live seat status synced every ~200ms from `orbitd` effects **and** direct local harness transcript probes (Antigravity `transcript.jsonl`, Pi session `.jsonl`, Claude Code `.jsonl`) so interactive turns show `working` / `idle` accurately even outside `orbitd` wakes, with highlighted transport badges (`acp`, `rex_block`, `herdr_pane`, `tmux_pane`). When an ACP seat pauses on a permission request, its row shows an amber `[PERM · 2 Live]` badge (keeping ACP permission prompts cleanly inside Tab `2` `Live`). Click any seat to jump straight to that role in Tab `2` (`Live`).
+  - **Pending Decision Cards** (task-level human gates; `a` to answer) and **Active Slices** table.
   - Press **`l`** to split a live auto-tailing `runs/*.log` viewer at the bottom.
 - **Permanent Bottom Status Bar (`orbitd` health & `auto-wake` mode):**
   - The bottom-left corner permanently displays project-level daemon health **and** the focused task's wake mode side by side across **all 4 tabs** (`Board`, `Live`, `Files`, `Diff`): **`● orbitd · auto-wake 0/10`** (or **`manual`**, **`⚠ orbitd off`**, **`⚠ orbitd stale`**).

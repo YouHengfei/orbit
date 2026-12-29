@@ -2,7 +2,7 @@
 
 **Cowork** 让**两个（或更多）编程 Agent 会话围绕同一个任务协同工作**——哪怕它们使用完全不同的模型或 Harness（例如 Antigravity 做 Planner + Pi 或 Codex CLI 做 Executor）。
 
-我们推荐以 **`always-on` 模式**（新建任务默认开启）搭配**实时终端传输协议（`herdr_pane`、`rex_block` 或 `tmux_pane`）**运行 Cowork：Planner 与 Executor 在 `orbit handoff` 时会自动唤醒对方，并直接把唤醒指令投递到你眼前打开的交互式终端窗格中。
+我们推荐以 **`auto-wake` 模式**（新建任务默认开启；兼容别名 `always-on`）搭配**实时终端传输协议（`herdr_pane`、`rex_block` 或 `tmux_pane`）**运行 Cowork：Planner 与 Executor 在 `orbit handoff` 时会自动唤醒对方，并直接把唤醒指令投递到你眼前打开的交互式终端窗格中。
 
 ---
 
@@ -31,7 +31,7 @@
 
 ---
 
-## 推荐方案：实时同会话 `always-on` 协同
+## 推荐方案：实时同会话 `auto-wake` 协同
 
 在 **Herdr、Rex 或 tmux** 中打开 **3 个窗格**：
 
@@ -111,7 +111,7 @@ orbit tui
      --next "Executor: 实现延迟配置加载并运行 pytest tests/test_startup.py" \
      --msg "方案与验收标准已写入 stages/01_lazy_load.md"
    ```
-   **自动发生的事：** `orbitd` 检测到 `always_on` 与已绑定 `executor` 席位，直接把唤醒提示注入**窗格 B**！
+   **自动发生的事：** `orbitd` 检测到 `auto-wake`（`always_on`）与已绑定 `executor` 席位，直接把唤醒提示注入**窗格 B**！
 2. **Executor 实现并回传证据（窗格 B）：** Executor 在窗格 B 实时苏醒，完成修改、跑通测试后交回：
    ```bash
    orbit handoff --task startup_latency --by executor --state review \
@@ -122,7 +122,7 @@ orbit tui
 3. **Planner 独立复核并收尾（窗格 A）：** Planner 亲自审查真实 diff（绝不轻信总结），通过 `orbit decide` 记录确认结论，然后派发下一片或标记 `done`。
 
 !!! tip "内置循环熔断保护"
-    每个 `always-on` 任务都默认启用 `max_hops` 熔断器（默认连续 `10` 次 Agent 互唤自动停机等待人工介入）；每次人工确认后自动重置 `hop_count` 为 `0`。
+    每个 `auto-wake` 任务都默认启用 `max_hops` 熔断器（默认连续 `10` 次 Agent 互唤自动停机等待人工介入）；每次人工确认后自动重置 `hop_count` 为 `0`。
 
 ---
 
@@ -130,7 +130,7 @@ orbit tui
 
 随时可关闭任意任务的自动唤醒（无需守护进程）：
 
-- 在 `/create-task` 中选 **`manual`**，或执行 `orbit init-task --execution manual`，也可以在 `orbit tui` 中按 **`M`** 键随时在 `always-on` 与 `manual` 之间切换。
+- 在 `/create-task` 中选 **`manual`**，或执行 `orbit init-task --execution manual`，也可以在 `orbit tui` 中按 **`M`** 键（或点击左下角 `auto-wake` 状态块）随时在 `auto-wake` 与 `manual` 之间切换。
 
 ---
 

@@ -1,6 +1,6 @@
 # First Task
 
-This guide walks you from a clean install to running your **first real task** with Orbit — using **`/create-task`** and **`/bind-task`** inside your coding agent, with **`always-on`** ready from day one.
+This guide walks you from a clean install to running your **first real task** with Orbit — using **`/create-task`** and **`/bind-task`** inside your coding agent, with **`auto-wake`** ready from day one.
 
 ---
 
@@ -17,8 +17,7 @@ Read these once; every term in Orbit maps to one concrete concept:
 | **`stage` & `slice`** | Optional structured breakdown for larger tasks: `stages/NN_*.md` holds the phase plan; `slice` tracks parallel sub-work and dependencies. |
 | **`harness`** | The coding-agent CLI you run (Antigravity, Pi, Codex CLI, Claude Code, or any ACP v1 host). |
 | **`transport`** | How Orbit wakes a bound seat on handoff: **live terminal** (`herdr_pane`, `rex_block`, `tmux_pane`), **headless ACP** (`acp`), or **manual** (`external_card`). |
-| **`always-on` & `orbitd`** | Recommended wake mode (**default for new tasks**): the lightweight local daemon (`orbitd`) automatically wakes the next bound role on `orbit handoff`. |
-| **`auto-wake` / `manual`** | Task execution mode (`auto-wake` is default; `always-on` accepted as alias): in `auto-wake`, `orbitd` wakes the next bound role on `orbit handoff`; switch any task anytime via `orbit mode --task <id> --execution manual\|auto-wake` or by clicking the bottom-left bar in `orbit tui`. |
+| **`auto-wake` / `manual` & `orbitd`** | Task execution mode (**`auto-wake` is default**; `always-on` accepted as alias): the lightweight local daemon (`orbitd`) wakes the next bound role on `orbit handoff`; switch any task anytime via `orbit mode --task <id> --execution manual\|auto-wake` or by clicking the bottom-left bar in `orbit tui`. |
 | **`worktree` & `claim`** | Optional tools for parallel work: linked Git worktrees isolate parallel branches while sharing one `.orbit/`; `claim` locks shared resources like a GPU or port. |
 
 ---
@@ -35,7 +34,7 @@ Instead of pasting giant chat histories across sessions, Orbit keeps every piece
 
 ## Choosing a wake transport (`herdr_pane`, `rex_block`, `tmux_pane` vs `acp`)
 
-New tasks default to **`always-on`** so role handoffs wake automatically once you trust the repo and start `orbitd`. Pick the transport that matches how you work:
+New tasks default to **`auto-wake`** so role handoffs wake automatically once `orbitd` is running (open `orbit tui` and press `Enter` on startup). Pick the transport that matches how you work:
 
 | Transport | Experience | Best for |
 |---|---|---|
@@ -189,6 +188,6 @@ On startup, `orbit tui` runs an instant `<1ms` **`orbitd`** health scan. If `orb
 
 ## What's next?
 
-- Ready to pair a **Planner** + **Executor** with live same-session `always-on` wake-ups over **Herdr / Rex / tmux**? Continue to [Cowork (Multi-Agent)](cowork.md).
+- Ready to pair a **Planner** + **Executor** with live same-session `auto-wake` handoffs over **Herdr / Rex / tmux**? Continue to [Cowork (Multi-Agent)](cowork.md).
 - Want real-world recipes for parallel worktrees, GPU/port claims, and headless ACP? Read [Use Cases & Recipes](../guides/use-cases.md).
 - Need full installer options? See [Install](install.md); for `orbit update` or `orbit uninstall`, see [Update & Uninstall](update-uninstall.md).
