@@ -5451,8 +5451,33 @@ fn handle_daemon_command(
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
-                    // CREATE_NO_WINDOW (0x0800_0000) | CREATE_NEW_PROCESS_GROUP (0x0000_0200)
-                    // detaches `orbitd` from the parent console so closing PowerShell or Ctrl-C won't kill it.
+                    // 1. Clear HANDLE_FLAG_INHERIT on our own stdin/stdout/stderr pipe handles
+                    //    before `CreateProcessW(..., bInheritHandles=TRUE)` so callers piping our
+                    //    output (PowerShell `| Out-String`, `orbit tui` `Command::output()`) get
+                    //    immediate EOF instead of hanging on handles leaked into `orbitd`.
+                    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+                    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+                    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+                    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+                    #[link(name = "kernel32")]
+                    unsafe extern "system" {
+                        fn GetStdHandle(n_std_handle: u32) -> *mut std::ffi::c_void;
+                        fn SetHandleInformation(
+                            h_object: *mut std::ffi::c_void,
+                            dw_mask: u32,
+                            dw_flags: u32,
+                        ) -> i32;
+                    }
+                    for std_id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                        // SAFETY: Clearing HANDLE_FLAG_INHERIT on our own standard handles does
+                        // not close them and stops the detached daemon child from keeping pipes open.
+                        let h = unsafe { GetStdHandle(std_id) };
+                        if !h.is_null() && h as isize != -1 {
+                            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+                        }
+                    }
+                    // 2. CREATE_NO_WINDOW (0x0800_0000) | CREATE_NEW_PROCESS_GROUP (0x0000_0200)
+                    //    detaches `orbitd` from the parent console so closing PowerShell or Ctrl-C won't kill it.
                     cmd.creation_flags(0x0800_0000 | 0x0000_0200);
                 }
                 let mut child = cmd.spawn()?;
