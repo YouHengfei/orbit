@@ -6,15 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.3.7-rc.2] - 2026-12-29
 
-Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, Windows root and ACP shim hardening, Issue #36 human-first CLI/TUI UX, and macOS release build consolidation (Issue #36, Issue #37, PR #39):
+Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, RFC 0007 pluggable role registry & multi-seat teams, Windows root and ACP shim hardening, Issue #36 human-first CLI/TUI UX, and macOS release build consolidation (Issue #36, Issue #37, PR #39, PR #42, PR #43):
 
 ### Added
+- **Pluggable Role Registry, Multi-Seat Teams & Notify Pings (RFC 0007, PR #42, PR #43):**
+  - Added a 4-layer `ROLE.md` role registry (built-in, global, repo, and task scopes), built-in `tracker` role, and multi-seat `<role>:<slot>` (`SeatKey`) support across `orbit-core`, `orbit-actions`, `orbitd`, `orbit-cli`, `orbit-tui`, and Python `coord_lib`.
+  - Added `orbit role list|show|init`, `orbit notify` (low-noise peer pings coalesced with wakes), `orbit seat retire` (safe claim/next-guarded retirement), `orbit bind --slot <name> [--notify]`, `orbit slice --write-scope`, `## Team` projection with roster-seen delta notices, and EN + ZH `Multi-Role Teams & Role Registry` guides (`docs/guides/multi-role.{md,zh.md}`).
 - **Human-First TTY CLI Output, Interactive Pickers & Workflow Guide (Issue #36):**
   - Defaulted read & write CLI commands (`status`, `seats`, `doctor`, `ready`, `search`, `mode`, `wake`, `daemon`, `slice`, `card`, `acp`, `worktree`, `migrate`, `init-task`, `bind`, `unbind`, `handoff`, `decide`, `set-state`, `claim`, `release`) to concise human-readable text on an interactive TTY while keeping JSON when piped; explicit `--format json` always wins (including JSON stderr errors for PTY-hosted agents), while TTY stderr errors render cleanly as `error: <msg>`.
   - Added interactive `orbit init-task` (goal → editable auto-slugged `snake_case` task ID → mode → wake mode → optional immediate "Bind a seat now?") and interactive `orbit bind` using `discover_seats()` across Rex, Herdr, and tmux (current pane/block listed first) plus ACP adapters and `external_card`, clearly labeled `auto-wake` vs `manual wake only`, reusing `orbit_tui::wizard::run_single_select_tty`.
   - Added a 1-key empty-board `CreateTask` modal (`n` / `Ctrl-P -> New task`) in `orbit tui` and grouped everyday commands first in `orbit --help`.
   - Added OS locale auto-detection (`detect_system_language()` via `LC_ALL`/`LC_MESSAGES`/`LANG` and Windows `GetUserDefaultLocaleName`) and a 1-confirmation **Recommended Setup** first screen in `orbit install --global` (keeping full **Customize step-by-step** and existing **Refresh/Reconfigure** paths).
-  - Added EN + ZH workflow-oriented CLI guide (`docs/guides/cli-workflow.{md,zh.md}`) wired into MkDocs and hidden `--pre` / `-Pre` pre-release channel support across `orbit update`, `install.sh`, `update.sh`, and `install.ps1`.
+  - Added EN + ZH workflow-oriented CLI guide (`docs/guides/cli-workflow.{md,zh.md}`) wired into MkDocs, streamlined EN + ZH README / Quickstart / Install / MkDocs & post-install CLI quick-start cards around direct `cd <repo> && orbit tui` launch (with copy-pasteable Windows PowerShell install blocks), and added hidden `--pre` / `-Pre` pre-release channel support across `orbit update`, `install.sh`, `update.sh`, and `install.ps1`.
 - **TUI Workspace Init Modal (`orbit-tui`, `orbit-cli`):**
   - Replaced the `orbit tui` stderr `[Y/n]` init prompt with a native `WorkspaceInit` modal. Interactive non-readonly launches in an uninitialized Git repo or plain folder open the TUI and offer **Initialize Orbit here** (`orbit init`) or **Quit without initializing**. `--readonly` and non-interactive launches remain fail-closed outside an Orbit workspace. After a successful init, the existing `orbitd` health check can run.
 
@@ -25,8 +28,9 @@ Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache
   - Accept equivalent Windows roots that differ only by verbatim prefix, drive/share casing, or 8.3 short names (`RUNNER~1`, `ADMINI~1`), while still rejecting symlink, junction, and other reparse-point ancestors.
 - **Windows ACP Shim Resolution, cwd Normalization & Probe Timeouts (`orbit-core`, `orbitd`, `orbit-cli`):**
   - Prefer `.exe` / `.cmd` / `.bat` / `.com` over extensionless POSIX shims when resolving ACP adapters and `npx`, strip `\\?\` verbatim prefixes from ACP `cwd` values passed to child processes and JSON-RPC payloads, spawn Windows ACP adapters with `CREATE_NO_WINDOW`, fall back to `USERPROFILE` when locating global harness config, compare local hostnames case-insensitively, suppress npm update/fund/audit noise, raise the default ACP probe timeout from `12s` to `25s`, and allow ACP probe timeouts up to `120s`.
-- **`orbit init` Current-Directory Canonicalization (`orbit-cli`):**
+- **`orbit init` Current-Directory Canonicalization & Skill Handle Ergonomics (`orbit-cli`, `skills`):**
   - When `--root` is omitted, `orbit init` canonicalizes the current directory before initializing the workspace.
+  - Updated `/bind-task` and `/create-task` skills to always auto-generate `--session` and use unbound `$REX_BLOCK` / `$HERDR_PANE_ID` / `$TMUX_PANE` handles directly.
 
 ### Changed
 - **Crate Layout, Protocol Decoupling & Modular Refactor (RFC 0006, Issue #37, PR #39):**
