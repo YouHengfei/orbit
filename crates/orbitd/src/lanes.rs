@@ -302,6 +302,13 @@ fn next_targets_lane(
             .any(|s| s.task_id == task_id && s.seat_key() == key && req == s.session_id)
 }
 
+fn select_primary_ticket_idx(tickets: &[InboxMessage]) -> usize {
+    tickets
+        .iter()
+        .rposition(|t| t.kind == "wake")
+        .unwrap_or_else(|| tickets.len().saturating_sub(1))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_superseded(
     cfg: &LaneConfig,
@@ -455,25 +462,31 @@ impl DaemonRuntime {
                     continue;
                 }
                 let effective_force = task_tickets.iter().any(|t| t.force);
-                let Some(latest_ticket) = task_tickets.last() else {
+                if task_tickets.is_empty() {
                     continue;
-                };
+                }
+                let primary_idx = select_primary_ticket_idx(&task_tickets);
+                let primary_ticket = &task_tickets[primary_idx];
                 if !effective_force
                     && self
                         .deferred_backoff
-                        .get(&latest_ticket.id)
+                        .get(&primary_ticket.id)
                         .is_some_and(|(until, _)| now < *until)
                 {
                     continue;
                 }
                 let prior_defers = self
                     .deferred_backoff
-                    .get(&latest_ticket.id)
+                    .get(&primary_ticket.id)
                     .map(|(_, c)| *c)
                     .unwrap_or(0);
-                // Prune any older tickets that are about to be superseded by `latest_ticket`.
-                for older in &task_tickets[..task_tickets.len().saturating_sub(1)] {
-                    self.deferred_backoff.remove(&older.id);
+                // Prune backoff entries only for older same-kind tickets that will be
+                // superseded eagerly before delivery (preserve primary wake backoff when
+                // a late notify arrives behind a deferred wake).
+                for (idx, item) in task_tickets.iter().enumerate() {
+                    if idx < primary_idx && item.kind == primary_ticket.kind {
+                        self.deferred_backoff.remove(&item.id);
+                    }
                 }
                 let role_name = role.to_string();
                 let lane_cfg = cfg.clone();
@@ -627,17 +640,21 @@ async fn process_role_lane(
     // Coalesce multiple pending tickets for the same `(task_id, role, target_seat)`:
     // If both `wake` and `notify` exist in the same batch, keep the latest `wake` as primary
     // (never let a late `notify` downgrade a pending handoff `wake`!) and append the latest
-    // `notify` summary/count onto the primary summary. Supersede all non-primary tickets.
-    let primary_idx = tickets
-        .iter()
-        .rposition(|t| t.kind == "wake")
-        .unwrap_or(tickets.len() - 1);
+    // `notify` summary/count onto the primary summary.
+    //
+    // Older same-kind tickets (`idx < primary_idx && item.kind == ticket.kind`) are strictly
+    // replaced by the newer primary and can be superseded immediately. By contrast, `notify`
+    // tickets merged into a `wake` primary are ONLY marked `Superseded` after the primary
+    // reaches `Delivered` or `Failed`: if the `wake` is `Deferred` (busy/draft) or turns out
+    // to be stale (`Superseded`), the held `notify` tickets stay pending so they are never lost.
+    let primary_idx = select_primary_ticket_idx(&tickets);
     let primary_id = tickets[primary_idx].id.clone();
     let mut ticket = tickets[primary_idx].clone();
     if effective_force {
         ticket.force = true;
     }
 
+    let mut held_for_post_delivery: Vec<&InboxMessage> = Vec::new();
     if tickets.len() > 1 {
         let mut notify_count: usize = 0;
         let mut latest_notify_summary: Option<String> = None;
@@ -651,17 +668,21 @@ async fn process_role_lane(
                     latest_notify_summary = Some(item.summary.trim().to_string());
                 }
             }
-            let outcome = record_superseded(
-                &cfg,
-                &root,
-                item,
-                &role,
-                item.target_seat.as_deref(),
-                "coalesced",
-                format!("superseded by ticket '{primary_id}'"),
-                &mut local_effects,
-            );
-            outcomes.push(outcome);
+            if idx < primary_idx && item.kind == ticket.kind {
+                let outcome = record_superseded(
+                    &cfg,
+                    &root,
+                    item,
+                    &role,
+                    item.target_seat.as_deref(),
+                    "coalesced",
+                    format!("superseded by ticket '{primary_id}'"),
+                    &mut local_effects,
+                );
+                outcomes.push(outcome);
+            } else {
+                held_for_post_delivery.push(item);
+            }
         }
         if ticket.kind == "wake" && notify_count > 0 {
             if let Some(ns) = latest_notify_summary {
@@ -687,6 +708,24 @@ async fn process_role_lane(
         prior_consecutive_defers,
     )
     .await;
+    if matches!(
+        outcome.status,
+        EffectStatus::Delivered | EffectStatus::Failed
+    ) {
+        for item in held_for_post_delivery {
+            let sup = record_superseded(
+                &cfg,
+                &root,
+                item,
+                &role,
+                item.target_seat.as_deref(),
+                "coalesced",
+                format!("superseded by ticket '{primary_id}'"),
+                &mut local_effects,
+            );
+            outcomes.push(sup);
+        }
+    }
     outcomes.push(outcome);
     outcomes
 }
@@ -862,10 +901,21 @@ async fn process_single_ticket(
         compute_roster_delta(root, &ticket.task_id, &seat_key_str, &seat.session_id).ok();
     let (team_suffix, pending_roster_snap) = match roster_delta {
         Some(delta) => {
-            if delta.changed {
-                let _ = refresh_hot_state_md_locked(root, &ticket.task_id, 0.25);
-            }
-            (delta.prompt_suffix(), delta.pending_snapshot)
+            let refreshed = if delta.changed {
+                matches!(
+                    refresh_hot_state_md_locked(root, &ticket.task_id, 0.25),
+                    Ok(true)
+                )
+            } else {
+                true
+            };
+            let suffix = delta.prompt_suffix();
+            let snap = if refreshed {
+                delta.pending_snapshot
+            } else {
+                None
+            };
+            (suffix, snap)
         }
         None => (None, None),
     };

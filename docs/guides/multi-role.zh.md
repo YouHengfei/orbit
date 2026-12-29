@@ -110,7 +110,7 @@ Orbit 将**移交归属**与**并行提醒**彻底分离——两者均采用显
 
 | 原语 | 是否改变 `State` / `Next`？ | 适用场景 |
 |---|---|---|
-| **`orbit handoff --to <seat>`** | **是**（未传 `--next` 时自动将 `Next` 设为目标席位） | 将当前回合移交给 `executor:backend`、`reviewer:security` 或交回 `planner` |
+| **`orbit handoff --to <seat>`** | **是**（未传 `--next` 时自动将 `Next` 设为目标席位；同时传 `--to X --next Y` 时，`Next` 记录 `Y` 而唤醒显式路由给 `X`） | 将当前回合移交给 `executor:backend`、`reviewer:security` 或交回 `planner` |
 | **`orbit notify --to <seat>`** | **否**（`Next`/`State`/`Stage` 不变；记入 `## Notices`） | 保留当前归属的同时，并行提醒同伴做审计、跟踪或协作 |
 
 ```bash

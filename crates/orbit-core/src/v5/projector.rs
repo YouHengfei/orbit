@@ -108,7 +108,7 @@ fn render_hot_state_md_inner(
     }
 
     let show_team_table =
-        !state.seats.is_empty() && !(state.mode == TaskMode::Solo && state.seats.len() <= 1);
+        !state.seats.is_empty() && (state.mode != TaskMode::Solo || state.seats.len() > 1);
     if show_team_table {
         let registry = root
             .and_then(|r| crate::v5::roles::RoleRegistry::load(r, Some(&state.task_id)).ok())

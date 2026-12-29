@@ -110,7 +110,7 @@ Orbit separates **ownership transfer** from **parallel pings** — both use expl
 
 | Primitive | Mutates `State` / `Next`? | When to use |
 |---|---|---|
-| **`orbit handoff --to <seat>`** | **Yes** (`--to` sets `Next` when `--next` is omitted) | Transfer the active turn to `executor:backend`, `reviewer:security`, or back to `planner` |
+| **`orbit handoff --to <seat>`** | **Yes** (`--to` sets `Next` when `--next` is omitted; when both `--to X` and `--next Y` are passed, `Next` stores `Y` while wake routes explicitly to `X`) | Transfer the active turn to `executor:backend`, `reviewer:security`, or back to `planner` |
 | **`orbit notify --to <seat>`** | **No** (`Next`, `State`, `Stage` stay untouched; logged in `## Notices`) | Ping a peer for parallel review, tracking, or advisory work while you keep ownership |
 
 ```bash

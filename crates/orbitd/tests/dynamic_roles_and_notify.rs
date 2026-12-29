@@ -12,16 +12,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use orbit_actions::{
-    NotifyAction, NotifyOutcome, RegisterRoleAction, WakeRoleAction, WakeRoleOutcome, notify_seat,
-    register_role, wake_role,
+    HandoffAction, NotifyAction, NotifyOutcome, RegisterRoleAction, WakeRoleAction,
+    WakeRoleOutcome, WakeTriggerPolicy, handoff, notify_seat, register_role, wake_role,
 };
+use orbit_core::lock::AdvisoryLock;
 use orbit_core::storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage};
+use orbit_core::v5::now_board_timestamp;
 use orbit_core::v5::roles::RoleScope;
-use orbit_core::v5::schema::ExecutionMode;
+use orbit_core::v5::schema::{ExecutionMode, InboxMessage, V5_STATE_FILE, WorkState};
 use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, bind_role};
 use orbitd::{
-    BoxFuture, DeliveryReceipt, DeliveryStatus, EffectJournal, EffectStatus, LaneConfig,
-    ReadinessReport, ReadinessState, WakeContext, WakeTransport, discover_inbox_roles, run_tick,
+    BoxFuture, DaemonRuntime, DeliveryReceipt, DeliveryStatus, EffectJournal, EffectStatus,
+    LaneConfig, ReadinessReport, ReadinessState, WakeContext, WakeTransport, discover_inbox_roles,
+    run_tick,
 };
 use serde_json::json;
 
@@ -862,5 +865,434 @@ async fn draft_wait_deferred_does_not_commit_roster_seen_until_delivered() {
     assert!(
         !after.changed,
         "snapshot must commit after Delivered: {after:?}"
+    );
+}
+
+#[tokio::test]
+async fn deferred_wake_retains_coalesced_notify_across_retry_and_preserves_backoff() {
+    let area = TempArea::new("defer-wake-notify");
+    let root = area.root();
+    setup_always_on_task(root, "defer_wn");
+    bind_seat(root, "defer_wn", "planner", "planner/p1", "%31");
+    bind_seat(root, "defer_wn", "executor", "executor/e1", "%32");
+
+    let wake_id = match wake_role(
+        root,
+        WakeRoleAction {
+            task_id: "defer_wn".to_string(),
+            actor: "planner/p1".to_string(),
+            target_role: "executor".to_string(),
+            summary: "Implement auth slice".to_string(),
+            ticket_prefix: None,
+            trust_file: None,
+            force: false,
+        },
+        5.0,
+    )
+    .expect("wake executor")
+    {
+        WakeRoleOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+    let notify_1 = match notify_seat(
+        root,
+        NotifyAction {
+            task_id: "defer_wn".to_string(),
+            actor: "planner/p1".to_string(),
+            target: "executor".to_string(),
+            msg: "Also check token expiry".to_string(),
+            force: false,
+            op_id: None,
+        },
+        5.0,
+    )
+    .expect("notify 1")
+    {
+        NotifyOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+
+    let defer_flag = Arc::new(AtomicBool::new(true));
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let cfg = LaneConfig::new(root).with_transport(
+        TransportKind::TmuxPane,
+        Arc::new(DraftWaitTransport {
+            delivered: capture.clone(),
+            defer_on_deliver: defer_flag.clone(),
+        }),
+    );
+
+    // 1. Non-blocking tick while busy -> primary wake Deferred, notify_1 NOT superseded yet!
+    let mut rt = DaemonRuntime::new();
+    let _ = rt.run_tick_nonblocking(&cfg).await.expect("spawn tick 1");
+    let mut outcomes_1 = Vec::new();
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        let rep = rt.run_tick_nonblocking(&cfg).await.expect("harvest tick 1");
+        if !rep.lane_outcomes.is_empty() {
+            outcomes_1 = rep.lane_outcomes;
+            break;
+        }
+    }
+    assert!(
+        outcomes_1
+            .iter()
+            .any(|o| o.ticket_id == wake_id && o.status == EffectStatus::Deferred),
+        "expected wake Deferred: {outcomes_1:?}"
+    );
+    assert_eq!(
+        rt.deferred_ticket_count(),
+        1,
+        "backoff must be tracked for deferred primary wake"
+    );
+    let eff_mid = EffectJournal::latest_by_ticket(&EffectJournal::read_all(root).unwrap());
+    assert!(
+        !eff_mid.contains_key(&notify_1),
+        "merged notify MUST NOT be marked Superseded while primary wake is Deferred: {eff_mid:?}"
+    );
+
+    // 2. A second notify arrives while primary wake is in backoff -> MUST NOT bypass wake backoff!
+    let notify_2 = match notify_seat(
+        root,
+        NotifyAction {
+            task_id: "defer_wn".to_string(),
+            actor: "planner/p1".to_string(),
+            target: "executor".to_string(),
+            msg: "And rotate refresh keys".to_string(),
+            force: false,
+            op_id: None,
+        },
+        5.0,
+    )
+    .expect("notify 2")
+    {
+        NotifyOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+    let rep_backoff = rt
+        .run_tick_nonblocking(&cfg)
+        .await
+        .expect("backoff guard tick");
+    assert_eq!(
+        rt.active_worker_count(),
+        0,
+        "late notify must NOT bypass primary wake backoff: {rep_backoff:?}"
+    );
+    assert_eq!(
+        rt.deferred_ticket_count(),
+        1,
+        "primary wake backoff must NOT be evicted by late notify"
+    );
+
+    // 3. Once draft clears, retry delivers primary wake WITH merged notices intact, THEN supersedes both notifies.
+    defer_flag.store(false, Ordering::SeqCst);
+    let r_final = run_tick(&cfg).await.expect("final delivery tick");
+    assert!(
+        r_final
+            .lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == wake_id && o.status == EffectStatus::Delivered),
+        "expected wake Delivered: {:?}",
+        r_final.lane_outcomes
+    );
+    let deliveries = capture.lock().unwrap().clone();
+    assert_eq!(deliveries.len(), 1, "expected single coalesced delivery");
+    assert!(
+        deliveries[0]
+            .2
+            .starts_with("[Orbit wake task=defer_wn role=executor"),
+        "primary wake must not downgrade to notify: {}",
+        deliveries[0].2
+    );
+    assert!(
+        deliveries[0]
+            .2
+            .contains("Implement auth slice | +2 notices: And rotate refresh keys"),
+        "merged notify summary was lost across defer retry: {}",
+        deliveries[0].2
+    );
+    let eff_final = EffectJournal::latest_by_ticket(&EffectJournal::read_all(root).unwrap());
+    assert_eq!(eff_final[&notify_1].status, EffectStatus::Superseded);
+    assert_eq!(eff_final[&notify_2].status, EffectStatus::Superseded);
+}
+
+#[tokio::test]
+async fn stale_wake_does_not_drop_valid_later_notify() {
+    let area = TempArea::new("stale-wake-notify");
+    let root = area.root();
+    setup_always_on_task(root, "stale_wn");
+    bind_seat(root, "stale_wn", "planner", "planner/p1", "%41");
+    bind_seat(root, "stale_wn", "executor", "executor/e1", "%42");
+
+    // 1. Planner hands off to executor (capture origin_event_id + old board_revision).
+    let ho = handoff(
+        root,
+        HandoffAction {
+            task_id: "stale_wn".to_string(),
+            actor: "planner/p1".to_string(),
+            msg: "Initial delegated slice".to_string(),
+            expected_revision: None,
+            state: Some(WorkState::Ready),
+            stage: None,
+            next: Some("executor/e1 — implement".to_string()),
+            blocked_by: None,
+            decisions: Vec::new(),
+            op_id: None,
+            inbox_target_role: None,
+            wake_policy: WakeTriggerPolicy::NoWake,
+            next_role: None,
+            trust_file: None,
+        },
+        5.0,
+    )
+    .expect("handoff to executor");
+
+    // 2. Executor already finishes and hands back to planner.
+    handoff(
+        root,
+        HandoffAction {
+            task_id: "stale_wn".to_string(),
+            actor: "executor/e1".to_string(),
+            msg: "Slice finished".to_string(),
+            expected_revision: None,
+            state: Some(WorkState::Review),
+            stage: None,
+            next: Some("planner/p1 — review".to_string()),
+            blocked_by: None,
+            decisions: Vec::new(),
+            op_id: None,
+            inbox_target_role: None,
+            wake_policy: WakeTriggerPolicy::NoWake,
+            next_role: None,
+            trust_file: None,
+        },
+        5.0,
+    )
+    .expect("executor handoff back");
+
+    // 3. Put a delayed/raced stale wake ticket for executor/e1 into the inbox alongside a fresh valid notify.
+    let wake_id = "wake_stale_raced_1".to_string();
+    let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite).expect("open rw");
+    rw.append_inbox(
+        "executor",
+        InboxMessage {
+            id: wake_id.clone(),
+            ts: now_board_timestamp(),
+            task_id: "stale_wn".to_string(),
+            slice_id: None,
+            from_actor: "planner/p1".to_string(),
+            target_role: "executor".to_string(),
+            target_seat: Some("executor/e1".to_string()),
+            kind: "wake".to_string(),
+            summary: "Stale delegated slice".to_string(),
+            board_revision: ho.state.board_revision.clone(),
+            origin_event_id: Some(ho.event.id.clone()),
+            op_id: None,
+            force: false,
+        },
+    )
+    .expect("append stale wake");
+    drop(rw);
+
+    // Planner sends a fresh valid notify to executor while the stale wake is still pending.
+    let notify_id = match notify_seat(
+        root,
+        NotifyAction {
+            task_id: "stale_wn".to_string(),
+            actor: "planner/p1".to_string(),
+            target: "executor".to_string(),
+            msg: "Keep test logs for benchmark".to_string(),
+            force: false,
+            op_id: None,
+        },
+        5.0,
+    )
+    .expect("fresh notify")
+    {
+        NotifyOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let cfg = LaneConfig::new(root).with_transport(
+        TransportKind::TmuxPane,
+        Arc::new(RecordingTransport {
+            delivered: capture.clone(),
+            busy: Arc::new(AtomicBool::new(false)),
+        }),
+    );
+
+    // Tick 1: stale wake is retired as Superseded, and valid notify MUST survive!
+    let r1 = run_tick(&cfg).await.expect("tick 1");
+    assert!(
+        r1.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == wake_id && o.status == EffectStatus::Superseded),
+        "expected stale wake Superseded: {:?}",
+        r1.lane_outcomes
+    );
+    let eff_1 = EffectJournal::latest_by_ticket(&EffectJournal::read_all(root).unwrap());
+    assert!(
+        !eff_1.contains_key(&notify_id),
+        "valid notify must NOT be killed by stale wake: {eff_1:?}"
+    );
+
+    // Tick 2: valid notify is delivered cleanly!
+    let r2 = run_tick(&cfg).await.expect("tick 2");
+    assert!(
+        r2.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == notify_id && o.status == EffectStatus::Delivered),
+        "expected valid notify Delivered on next tick: {:?}",
+        r2.lane_outcomes
+    );
+    let deliveries = capture.lock().unwrap().clone();
+    assert_eq!(deliveries.len(), 1);
+    assert!(
+        deliveries[0]
+            .2
+            .starts_with("[Orbit notify task=stale_wn role=executor"),
+        "expected notify prompt: {}",
+        deliveries[0].2
+    );
+    assert!(
+        deliveries[0].2.contains("Keep test logs for benchmark"),
+        "expected notify message: {}",
+        deliveries[0].2
+    );
+}
+
+#[tokio::test]
+async fn busy_lock_refresh_skip_does_not_commit_roster_seen() {
+    let area = TempArea::new("busy-lock-roster");
+    let root = area.root();
+    setup_always_on_task(root, "lock_task");
+    bind_seat(root, "lock_task", "planner", "planner/p1", "%51");
+    bind_seat(root, "lock_task", "reviewer:security", "reviewer/s1", "%52");
+
+    // Seed initial planner snapshot.
+    let initial = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "lock_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    orbit_core::v5::roster_seen::commit_roster_seen(
+        root,
+        "lock_task",
+        "planner",
+        initial.pending_snapshot.as_ref().unwrap(),
+    )
+    .unwrap();
+
+    // Edit reviewer ROLE.md description without running bind/handoff.
+    register_role(
+        root,
+        RegisterRoleAction {
+            id: "reviewer".to_string(),
+            description: "Updated auth and token security review".to_string(),
+            brief: "Audit auth diffs.".to_string(),
+            scope: RoleScope::Repo,
+            task_id: None,
+            global_roles_dir: None,
+        },
+    )
+    .expect("override reviewer role");
+
+    let n1 = match notify_seat(
+        root,
+        NotifyAction {
+            task_id: "lock_task".to_string(),
+            actor: "reviewer/s1".to_string(),
+            target: "planner".to_string(),
+            msg: "First ping while lock held".to_string(),
+            force: false,
+            op_id: None,
+        },
+        5.0,
+    )
+    .expect("notify 1")
+    {
+        NotifyOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let cfg = LaneConfig::new(root).with_transport(
+        TransportKind::TmuxPane,
+        Arc::new(RecordingTransport {
+            delivered: capture.clone(),
+            busy: Arc::new(AtomicBool::new(false)),
+        }),
+    );
+
+    // Hold task state.json lock so refresh_hot_state_md_locked returns Ok(false).
+    let state_rel = format!(".orbit/tasks/lock_task/{V5_STATE_FILE}");
+    let lock_guard = AdvisoryLock::acquire(root, &state_rel, 2.0).expect("hold task lock");
+    let r1 = run_tick(&cfg).await.expect("tick while lock held");
+    drop(lock_guard);
+
+    assert!(
+        r1.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == n1 && o.status == EffectStatus::Delivered),
+        "wake delivery must not block on busy refresh lock: {:?}",
+        r1.lane_outcomes
+    );
+    // Snapshot MUST remain uncommitted because state.md could not be refreshed yet!
+    let mid = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "lock_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    assert!(
+        mid.changed && mid.modified == vec!["reviewer:security"],
+        "snapshot must NOT commit when refresh_hot_state_md_locked skipped: {mid:?}"
+    );
+
+    // Next wake after lock released refreshes state.md AND commits snapshot.
+    let n2 = match notify_seat(
+        root,
+        NotifyAction {
+            task_id: "lock_task".to_string(),
+            actor: "reviewer/s1".to_string(),
+            target: "planner".to_string(),
+            msg: "Second ping after lock free".to_string(),
+            force: false,
+            op_id: None,
+        },
+        5.0,
+    )
+    .expect("notify 2")
+    {
+        NotifyOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+    let r2 = run_tick(&cfg).await.expect("tick after lock free");
+    assert!(
+        r2.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == n2 && o.status == EffectStatus::Delivered),
+        "expected second notify Delivered: {:?}",
+        r2.lane_outcomes
+    );
+    let board = fs::read_to_string(root.join(".orbit/tasks/lock_task/state.md")).unwrap();
+    assert!(
+        board.contains("Updated auth and token security review"),
+        "state.md ## Team must refresh once lock is free:\n{board}"
+    );
+    let after = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "lock_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    assert!(
+        !after.changed,
+        "snapshot must commit after refresh + Delivered: {after:?}"
     );
 }

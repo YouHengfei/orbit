@@ -27,7 +27,7 @@
 |---|---|---|
 | `orbit status` | 只读查看全局或单任务（`--task <id>`）状态与 `[STALE?]` 提示 | `orbit status --format text` |
 | `orbit init-task` | 创建任务工作单元（`.orbit/tasks/<id>/`，支持 `cowork` / `solo`，默认 `--execution auto-wake`，传 `--execution manual` 切回手动；兼容别名 `always-on`） | `orbit init-task --task hello --goal "修复超时" --by planner --mode solo` |
-| `orbit handoff` | CAS 原子提交交接，更新 `State` 与 `Next`（`--to <seat\|role>`、`--no-wake` / `--wake`） | `orbit handoff --task hello --by planner --state ready --to executor:backend --next "executor:backend — 跑测试" --msg "已就绪"` |
+| `orbit handoff` | CAS 原子提交交接，更新 `State` 与 `Next`（`--to <seat\|role>` 在未传 `--next` 时自动写入 `Next`，两者同时传入时以 `--next` 为展示文本并将唤醒显式路由给 `--to`；`--no-wake` / `--wake`） | `orbit handoff --task hello --by planner --state ready --to executor:backend --next "executor:backend — 跑测试" --msg "已就绪"` |
 | `orbit notify` | 仅唤醒目标席位或角色而不移交 `Next`（忙碌时自动合并；记入 `## Notices`） | `orbit notify --task hello --by planner --to reviewer:security --msg "请审计鉴权改动"` |
 | `orbit decide` | 原子记录决策（`--kind correction` 标记纠偏供反思复盘） | `orbit decide --task hello --by planner --msg "采用 JSONL 单一事实源"` |
 | `orbit set-state` | 切换任务状态（`ready`、`running`、`blocked`、`review`、`done`、`cancelled`） | `orbit set-state --task hello --state done --by planner` |

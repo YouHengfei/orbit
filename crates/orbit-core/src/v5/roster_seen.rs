@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +156,7 @@ pub fn roster_seen_path(
 }
 
 fn seat_entry_hash(seat_key: &str, role: &str, description: &str) -> String {
-    let clean_desc = sanitize_line(description, 160);
+    let clean_desc = sanitize_line(description, 120);
     let seed = format!("{seat_key}\0{role}\0{clean_desc}");
     sha256_hex(seed.as_bytes())[..16].to_string()
 }
@@ -345,12 +348,14 @@ pub fn commit_roster_seen(
     fs::create_dir_all(parent)?;
     let serialized = serde_json::to_string_pretty(snapshot)
         .map_err(|e| OrbitError::invalid(format!("serialize roster-seen snapshot: {e}")))?;
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
-        ".{}.tmp.{}",
+        ".{}.tmp.{}.{}",
         path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("roster"),
-        std::process::id()
+        std::process::id(),
+        seq
     ));
     let mut f = OpenOptions::new()
         .write(true)
@@ -410,7 +415,8 @@ pub fn refresh_hot_state_md_locked(
     let parent = hot_path
         .parent()
         .ok_or_else(|| OrbitError::invalid("missing parent directory for state.md"))?;
-    let tmp = parent.join(format!(".state.md.refresh.{}", std::process::id()));
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".state.md.refresh.{}.{}", std::process::id(), seq));
     let mut f = OpenOptions::new()
         .write(true)
         .create(true)

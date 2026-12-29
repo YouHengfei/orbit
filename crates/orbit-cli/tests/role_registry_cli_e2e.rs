@@ -1207,3 +1207,228 @@ fn team_awareness_readonly_status_cli_write_delta_bind_notify_and_retire_cleanup
         "retiring seat must delete roster-seen/reviewer.security.json"
     );
 }
+
+#[test]
+fn bind_json_defers_roster_seen_and_manual_notify_skips_cleanly() {
+    let area = TempArea::new("bind_json_manual");
+    let pid = std::process::id().to_string();
+
+    // 1. Always-on task: bind reviewer:security first, then bind planner with --format json.
+    let init = orbit(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "json_bind_task",
+            "--goal",
+            "Verify JSON bind does not hide pre-existing peers",
+            "--by",
+            "planner/p1",
+            "--mode",
+            "cowork",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(init.status.success());
+
+    let bind_rev = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "json_bind_task",
+            "--role",
+            "reviewer",
+            "--slot",
+            "security",
+            "--session",
+            "reviewer/s1",
+            "--harness",
+            "codex",
+            "--transport",
+            "tmux_pane",
+            "--handle",
+            "%71",
+            "--pid",
+            &pid,
+            "--notify",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(bind_rev.status.success());
+    let bind_rev_json: Value = serde_json::from_slice(&bind_rev.stdout).expect("bind rev json");
+    assert_eq!(
+        bind_rev_json["notify"]["status"], "skipped_no_live_planner",
+        "bind --notify with no live planner must report skipped_no_live_planner: {bind_rev_json}"
+    );
+
+    // Bind planner in JSON mode -> MUST NOT pre-commit roster-seen/planner.json!
+    let bind_p = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "json_bind_task",
+            "--role",
+            "planner",
+            "--session",
+            "planner/p1",
+            "--harness",
+            "codex",
+            "--transport",
+            "tmux_pane",
+            "--handle",
+            "%72",
+            "--pid",
+            &pid,
+            "--format",
+            "json",
+        ],
+    );
+    assert!(bind_p.status.success());
+    let planner_snap = area
+        .root
+        .join(".orbit/tasks/json_bind_task/roster-seen/planner.json");
+    assert!(
+        !planner_snap.exists(),
+        "bind --format json MUST NOT pre-commit roster-seen/planner.json"
+    );
+
+    // Read-only status surfaces cold-start +reviewer:security without creating snapshot.
+    let status = orbit(
+        &area,
+        &[
+            "status",
+            "--task",
+            "json_bind_task",
+            "--role",
+            "planner",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(status.status.success());
+    let status_json: Value = serde_json::from_slice(&status.stdout).expect("status json");
+    assert_eq!(status_json["team_delta"]["changed"], true);
+    assert_eq!(
+        status_json["team_delta"]["added"],
+        serde_json::json!(["reviewer:security"])
+    );
+    assert!(!planner_snap.exists());
+
+    // First write-path handoff emits team_delta and commits planner's snapshot.
+    let ho = orbit(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "json_bind_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "running",
+            "--next",
+            "planner/p1 — plan",
+            "--msg",
+            "Start planning",
+            "--no-wake",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(ho.status.success());
+    let ho_json: Value = serde_json::from_slice(&ho.stdout).expect("handoff json");
+    assert_eq!(ho_json["team_delta"]["changed"], true);
+    assert!(planner_snap.is_file());
+
+    // 2. Manual-mode task: bind --notify skips cleanly (no stray Notify event, no Decision Card).
+    let init_man = orbit(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "manual_bind_task",
+            "--goal",
+            "Verify manual mode skips bind --notify cleanly",
+            "--by",
+            "planner/p1",
+            "--mode",
+            "cowork",
+            "--execution",
+            "manual",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(init_man.status.success());
+    assert!(
+        orbit(
+            &area,
+            &[
+                "bind",
+                "--task",
+                "manual_bind_task",
+                "--role",
+                "planner",
+                "--session",
+                "planner/p1",
+                "--harness",
+                "codex",
+                "--transport",
+                "tmux_pane",
+                "--handle",
+                "%73",
+                "--pid",
+                &pid,
+                "--format",
+                "json",
+            ],
+        )
+        .status
+        .success()
+    );
+
+    let events_before =
+        fs::read_to_string(area.root.join(".orbit/tasks/manual_bind_task/events.jsonl")).unwrap();
+    let bind_t = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "manual_bind_task",
+            "--role",
+            "tracker",
+            "--session",
+            "tracker/t1",
+            "--harness",
+            "codex",
+            "--transport",
+            "tmux_pane",
+            "--handle",
+            "%74",
+            "--pid",
+            &pid,
+            "--notify",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(bind_t.status.success());
+    let bind_t_json: Value = serde_json::from_slice(&bind_t.stdout).expect("manual bind json");
+    assert_eq!(
+        bind_t_json["notify"]["status"], "skipped_manual_mode",
+        "manual mode bind --notify must skip cleanly: {bind_t_json}"
+    );
+    let events_after =
+        fs::read_to_string(area.root.join(".orbit/tasks/manual_bind_task/events.jsonl")).unwrap();
+    assert!(
+        !events_after.contains("\"kind\":\"notify\""),
+        "manual mode bind --notify must not write a stray Notify event:\n{events_after}"
+    );
+    assert!(
+        events_after.lines().count() == events_before.lines().count() + 1,
+        "only SeatUpdated should be added (no Notify or DecisionCard):\nbefore={events_before}\nafter={events_after}"
+    );
+}

@@ -11,7 +11,7 @@ use orbit_core::v5::roles::{RoleRegistry, SeatKey};
 use orbit_core::v5::roster_seen::{
     RosterDelta, commit_roster_seen, compute_roster_delta, refresh_hot_state_md_locked,
 };
-use orbit_core::v5::schema::LivenessState;
+use orbit_core::v5::schema::{ExecutionMode, LivenessState};
 use orbit_core::v5::sessions::{
     BindRoleRequest, SessionRecord, TransportKind, UnbindRoleRequest, list_sessions,
 };
@@ -205,9 +205,16 @@ pub(crate) fn prepare_cli_write_roster_delta(
     lock_timeout: f64,
 ) -> Option<(String, RosterDelta)> {
     let (seat_key, session_id) = resolve_observer_seat(root, task_id, actor)?;
-    let delta = compute_roster_delta(root, task_id, &seat_key, &session_id).ok()?;
-    if delta.changed {
-        let _ = refresh_hot_state_md_locked(root, task_id, lock_timeout.min(1.0));
+    let mut delta = compute_roster_delta(root, task_id, &seat_key, &session_id).ok()?;
+    if delta.changed
+        && !matches!(
+            refresh_hot_state_md_locked(root, task_id, lock_timeout.min(1.0)),
+            Ok(true)
+        )
+    {
+        // Do not commit the snapshot if state.md refresh was skipped (busy lock) or failed;
+        // otherwise a ROLE.md-only edit would stay stale in state.md with no future reminder.
+        delta.pending_snapshot = None;
     }
     Some((seat_key, delta))
 }
@@ -548,6 +555,10 @@ pub(crate) fn run_bind_command(
     }
     let effective_fmt = resolve_output_format(format);
     let task_seats = list_sessions(&root, Some(&record.task_id)).unwrap_or_default();
+    let task_exec_mode = JsonlDirStorage::open(&root, OpenMode::ReadOnly)
+        .and_then(|ro| ro.get_task(&record.task_id))
+        .map(|t| t.execution_mode)
+        .ok();
     let live_planner = if record.role != "planner" && record.role != "solo" {
         task_seats
             .iter()
@@ -557,46 +568,64 @@ pub(crate) fn run_bind_command(
         None
     };
 
-    match effective_fmt {
-        OutputFormat::Json => print_json(&record)?,
-        OutputFormat::Text => {
-            println!("{}", format_bind_text(&record));
-            if let Ok(registry) = RoleRegistry::load(&root, Some(&record.task_id)) {
-                if let Some(spec) = registry.get(&record.role) {
-                    println!("Role '{}': {}", spec.id, spec.description);
-                    if !spec.brief.trim().is_empty() {
-                        println!("Brief: {}", spec.brief.trim());
-                    }
-                }
-                let seat_map: std::collections::BTreeMap<_, _> = task_seats
-                    .iter()
-                    .map(|s| (s.seat_key(), s.to_role_seat()))
-                    .collect();
-                for peer_line in registry.bound_peers_guidance(&seat_map, Some(&record.seat_key()))
-                {
-                    println!("{peer_line}");
+    let mut printed_peers_list = false;
+    if effective_fmt == OutputFormat::Text {
+        println!("{}", format_bind_text(&record));
+        if let Ok(registry) = RoleRegistry::load(&root, Some(&record.task_id)) {
+            if let Some(spec) = registry.get(&record.role) {
+                println!("Role '{}': {}", spec.id, spec.description);
+                if !spec.brief.trim().is_empty() {
+                    println!("Brief: {}", spec.brief.trim());
                 }
             }
+            let seat_map: std::collections::BTreeMap<_, _> = task_seats
+                .iter()
+                .map(|s| (s.seat_key(), s.to_role_seat()))
+                .collect();
+            for peer_line in registry.bound_peers_guidance(&seat_map, Some(&record.seat_key())) {
+                println!("{peer_line}");
+            }
+            printed_peers_list = true;
         }
     }
 
-    // Seed this newly bound seat's initial roster-seen snapshot cleanly.
-    if let Ok(delta) = compute_roster_delta(
-        &root,
-        &record.task_id,
-        &record.seat_key(),
-        &record.session_id,
-    ) && let Some(ref snap) = delta.pending_snapshot
+    // Only seed this newly bound seat's initial roster-seen snapshot when peer context was
+    // actually printed (Text mode). In JSON/piped mode only the bound SessionRecord is printed,
+    // so leaving roster-seen uncommitted ensures the seat receives cold-start team awareness on
+    // its first status/handoff/notify/wake.
+    if printed_peers_list
+        && let Ok(delta) = compute_roster_delta(
+            &root,
+            &record.task_id,
+            &record.seat_key(),
+            &record.session_id,
+        )
+        && let Some(ref snap) = delta.pending_snapshot
     {
         let _ = commit_roster_seen(&root, &record.task_id, &record.seat_key(), snap);
     }
 
     // Optionally notify a live planner: explicit `--notify`, OR interactive omitted-flags wizard
     // confirmation (never prompts when explicit CLI flags are passed, avoiding PTY hangs).
-    if let Some(planner) = live_planner {
+    let mut notify_json_status: Option<serde_json::Value> = None;
+    let is_manual_mode = task_exec_mode == Some(ExecutionMode::Manual);
+    if notify && is_manual_mode {
+        if effective_fmt == OutputFormat::Text {
+            println!(
+                "Skipped --notify: task '{}' is in manual mode (switch to auto-wake to enable planner pings)",
+                record.task_id
+            );
+        } else {
+            notify_json_status = Some(json!({
+                "status": "skipped_manual_mode",
+                "detail": format!("task '{}' is in manual mode", record.task_id),
+            }));
+        }
+    } else if let Some(planner) = live_planner {
         let should_notify = if notify {
             true
-        } else if was_interactive_wizard
+        } else if !is_manual_mode
+            && was_interactive_wizard
             && effective_fmt == OutputFormat::Text
             && io::stdin().is_terminal()
             && io::stdout().is_terminal()
@@ -640,6 +669,12 @@ pub(crate) fn run_bind_command(
                 }) => {
                     if effective_fmt == OutputFormat::Text {
                         println!("Notified planner ({target_seat}, ticket {ticket_id})");
+                    } else {
+                        notify_json_status = Some(json!({
+                            "status": "enqueued",
+                            "target_seat": target_seat,
+                            "ticket_id": ticket_id,
+                        }));
                     }
                 }
                 Ok(NotifyOutcome::HumanGateCard {
@@ -649,16 +684,30 @@ pub(crate) fn run_bind_command(
                 }) => {
                     if effective_fmt == OutputFormat::Text {
                         println!("Planner notify paused ({reason_code}, card {card_id}): {detail}");
+                    } else {
+                        notify_json_status = Some(json!({
+                            "status": "paused",
+                            "reason_code": reason_code,
+                            "card_id": card_id,
+                            "detail": detail,
+                        }));
                     }
                 }
                 Err(e) => {
-                    eprintln!(
-                        "WARN: failed to notify planner '{}': {e}",
-                        planner.session_id
-                    );
+                    if effective_fmt == OutputFormat::Text {
+                        eprintln!(
+                            "WARN: failed to notify planner '{}': {e}",
+                            planner.session_id
+                        );
+                    } else {
+                        notify_json_status = Some(json!({
+                            "status": "error",
+                            "error": e.to_string(),
+                        }));
+                    }
                 }
             }
-        } else if effective_fmt == OutputFormat::Text {
+        } else if effective_fmt == OutputFormat::Text && !is_manual_mode {
             println!(
                 "Tip: planner '{}' is live; announce your seat with `orbit notify --task {} --to {} --by {} --msg \"Joined as {}\"` (or pass `--notify` on bind)",
                 planner.session_id,
@@ -668,6 +717,29 @@ pub(crate) fn run_bind_command(
                 record.seat_key()
             );
         }
+    } else if notify {
+        if effective_fmt == OutputFormat::Text {
+            println!(
+                "Skipped --notify: no live planner seat is bound on task '{}'",
+                record.task_id
+            );
+        } else {
+            notify_json_status = Some(json!({
+                "status": "skipped_no_live_planner",
+                "detail": format!("no live planner seat is bound on task '{}'", record.task_id),
+            }));
+        }
+    }
+
+    if effective_fmt == OutputFormat::Json {
+        let mut out = serde_json::to_value(&record)
+            .map_err(|e| OrbitError::invalid(format!("serialize bind record: {e}")))?;
+        if let Some(notify_val) = notify_json_status
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("notify".to_string(), notify_val);
+        }
+        print_json(&out)?;
     }
     Ok(0)
 }
