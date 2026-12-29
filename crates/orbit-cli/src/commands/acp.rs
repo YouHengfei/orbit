@@ -44,7 +44,7 @@ fn handle_acp_command(
                     acp_list_entry(&spec, root, is_cfg)
                 })
                 .collect();
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&entries)?,
                 OutputFormat::Text => {
                     println!(
@@ -94,7 +94,7 @@ fn handle_acp_command(
             }
             if !clear && harnesses.is_empty() {
                 let (configured, scope) = resolve_configured_acp_harnesses(Some(root));
-                match format {
+                match resolve_output_format(format) {
                     OutputFormat::Json => print_json(&json!({
                         "scope": scope,
                         "acp_harnesses": configured,
@@ -132,7 +132,7 @@ fn handle_acp_command(
             let path =
                 save_acp_harnesses(normalized.clone(), if local { Some(root) } else { None })?;
             let scope = if local { "repo_acp" } else { "global_acp" };
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&json!({
                     "scope": scope,
                     "path": path.display().to_string(),
@@ -156,12 +156,24 @@ fn handle_acp_command(
             harness,
             all,
             format,
-        } => handle_acp_doctor(root, harness, all, timeout_secs, format),
+        } => handle_acp_doctor(
+            root,
+            harness,
+            all,
+            timeout_secs,
+            resolve_output_format(format),
+        ),
         AcpCommands::Sessions {
             harness,
             cwd,
             format,
-        } => handle_acp_sessions(root, &harness, cwd, timeout_secs, format),
+        } => handle_acp_sessions(
+            root,
+            &harness,
+            cwd,
+            timeout_secs,
+            resolve_output_format(format),
+        ),
         AcpCommands::Models {
             harness,
             cwd,
@@ -173,7 +185,7 @@ fn handle_acp_command(
             cwd,
             session.as_deref(),
             timeout_secs,
-            format,
+            resolve_output_format(format),
         ),
         AcpCommands::Config {
             harness,
@@ -193,7 +205,7 @@ fn handle_acp_command(
             live_history,
             local,
             clear,
-            format,
+            resolve_output_format(format),
         ),
         AcpCommands::Logs {
             task,

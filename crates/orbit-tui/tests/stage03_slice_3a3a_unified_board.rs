@@ -1521,3 +1521,75 @@ fn startup_workspace_init_modal_only_opens_for_uninitialized_directories() {
     );
     assert!(state_inited.modal.is_none());
 }
+
+#[test]
+fn empty_board_single_key_create_task_modal_slugs_and_dispatches_action() {
+    let tmp = TempRoot::new("empty_board_create_task");
+    let root = tmp.path();
+    fs::write(root.join("ORBIT.md"), "# ORBIT — project entry point\n").unwrap();
+
+    let status = load_status_auto(root).unwrap();
+    let mut state = AppState::new(
+        root.to_path_buf(),
+        status.clone(),
+        None,
+        false,
+        false,
+        (140, 34),
+    );
+    let empty_screen = buf_text(&render_buf(&state, 140, 34));
+    assert!(
+        empty_screen.contains("No tasks in this workspace yet.")
+            && empty_screen.contains("create your first task"),
+        "empty board must show 1-key create hint: {empty_screen}"
+    );
+
+    // Press `n` -> opens CreateTask modal.
+    state.reduce(key(KeyCode::Char('n')));
+    assert!(matches!(
+        state.modal,
+        Some(orbit_tui::app::ModalState::CreateTask { .. })
+    ));
+
+    // Type a goal -> auto-slugs task_id.
+    for ch in "Fix Login Flow".chars() {
+        state.reduce(key(KeyCode::Char(ch)));
+    }
+    let modal_screen = buf_text(&render_buf(&state, 140, 34));
+    assert!(
+        modal_screen.contains("New Task") && modal_screen.contains("fix_login_flow"),
+        "CreateTask modal must render auto-slugged task ID: {modal_screen}"
+    );
+
+    // Tab -> Task ID, Tab -> Mode (toggle to solo), Tab -> Wake (toggle to manual), Enter -> dispatches CreateTask.
+    state.reduce(key(KeyCode::Tab));
+    state.reduce(key(KeyCode::Tab));
+    state.reduce(key(KeyCode::Right)); // solo
+    state.reduce(key(KeyCode::Tab));
+    state.reduce(key(KeyCode::Right)); // toggle wake
+    let actions = state.reduce(key(KeyCode::Enter));
+    assert_eq!(actions.len(), 1);
+    match &actions[0] {
+        AppAction::CreateTask(req) => {
+            assert_eq!(req.task_id, "fix_login_flow");
+            assert_eq!(req.goal, "Fix Login Flow");
+            assert_eq!(req.mode, "solo");
+        }
+        other => panic!("expected AppAction::CreateTask, got {other:?}"),
+    }
+
+    // MutationDone selects the newly created task and triggers FetchStatus.
+    let done_actions = state.reduce(AppEvent::MutationDone(orbit_tui::app::MutationOutcome {
+        ok: true,
+        exit_code: 0,
+        label: "create_task:fix_login_flow".to_string(),
+        message: "Created task 'fix_login_flow'".to_string(),
+    }));
+    assert_eq!(done_actions, vec![AppAction::FetchStatus]);
+    assert_eq!(state.selected_task.as_deref(), Some("fix_login_flow"));
+
+    // --readonly blocks opening CreateTask modal.
+    let mut state_ro = AppState::new(root.to_path_buf(), status, None, true, false, (140, 34));
+    state_ro.reduce(key(KeyCode::Char('n')));
+    assert!(state_ro.modal.is_none());
+}

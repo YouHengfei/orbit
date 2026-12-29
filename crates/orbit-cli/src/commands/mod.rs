@@ -3,6 +3,7 @@
 pub(crate) mod acp;
 pub(crate) mod card;
 pub(crate) mod daemon;
+pub(crate) mod interactive;
 pub(crate) mod mode;
 pub(crate) mod search;
 pub(crate) mod seat;

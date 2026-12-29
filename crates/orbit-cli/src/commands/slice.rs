@@ -70,9 +70,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 SliceCommands::List { task, format } => {
                     let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;
                     let st = ro.get_task(&task)?;
-                    match format {
+                    match resolve_output_format(format) {
                         OutputFormat::Json => print_json(&st.slices)?,
                         OutputFormat::Text => {
+                            if st.slices.is_empty() {
+                                println!("(no slices)");
+                            }
                             for s in &st.slices {
                                 println!(
                                     "{} (attempt={}) [{}] owner={} — {}",
@@ -89,9 +92,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 SliceCommands::Ready { task, format } => {
                     let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;
                     let items = ro.ready_slices(&task)?;
-                    match format {
+                    match resolve_output_format(format) {
                         OutputFormat::Json => print_json(&items)?,
                         OutputFormat::Text => {
+                            if items.is_empty() {
+                                println!("(no ready slices)");
+                            }
                             for item in &items {
                                 println!("{} [{}] — {}", item.id, item.state.as_str(), item.title);
                             }

@@ -82,7 +82,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     }
                 }
             }
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&json!({
                     "task": updated.task_id,
                     "execution_mode": updated.execution_mode.as_str(),
@@ -186,7 +186,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     session_id,
                     hop_count,
                     max_hops,
-                } => match format {
+                } => match resolve_output_format(format) {
                     OutputFormat::Json => print_json(&json!({
                         "status": "enqueued",
                         "ticket_id": ticket_id,
@@ -213,7 +213,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     reason_code,
                     card_id,
                     detail,
-                } => match format {
+                } => match resolve_output_format(format) {
                     OutputFormat::Json => print_json(&json!({
                         "status": "human_gate_card",
                         "task": task,

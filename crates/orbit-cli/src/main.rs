@@ -70,11 +70,13 @@ fn run(mut cli: Cli) -> Result<i32, OrbitError> {
 }
 
 fn main() -> ExitCode {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let explicit_json = output::cli_requested_json(&raw_args);
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
-            eprintln!("{}", err.to_json_payload());
+            eprintln!("{}", output::format_cli_error(&err, explicit_json));
             let code = u8::try_from(err.code).unwrap_or(2);
             ExitCode::from(code)
         }

@@ -1,11 +1,56 @@
 //! Shared output and small CLI value parsers.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use orbit_core::v5::schema::{CardStatus, DepEdge, DepKind, SliceOutcome};
 use orbit_core::{OrbitError, resolve_root};
+
+use crate::cli::OutputFormat;
+
+/// Resolve effective output format: explicit `--format` always wins (critical for agents
+/// running inside a PTY); otherwise defaults to human-readable `Text` on an interactive TTY
+/// and machine-readable `Json` when stdout is piped.
+pub(crate) fn resolve_output_format(explicit: Option<OutputFormat>) -> OutputFormat {
+    explicit.unwrap_or_else(|| {
+        if io::stdout().is_terminal() {
+            OutputFormat::Text
+        } else {
+            OutputFormat::Json
+        }
+    })
+}
+
+/// Returns `true` if raw CLI arguments explicitly requested `--format json` / `--format=json`.
+pub(crate) fn cli_requested_json(args: &[String]) -> bool {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg.eq_ignore_ascii_case("--format=json") {
+            return true;
+        }
+        if arg == "--format"
+            && let Some(val) = iter.next()
+            && val.eq_ignore_ascii_case("json")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Format an `OrbitError` for stderr: concise human text on interactive TTY stderr unless
+/// `--format json` was explicitly requested; structured JSON when piped or `--format json`.
+pub(crate) fn format_cli_error(err: &OrbitError, explicit_json: bool) -> String {
+    if explicit_json || !io::stderr().is_terminal() {
+        err.to_json_payload().to_string()
+    } else {
+        format!("error: {}", err.message)
+    }
+}
 
 pub(crate) fn read_text_flag(
     msg: Option<String>,

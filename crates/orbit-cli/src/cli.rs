@@ -8,7 +8,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "orbit",
     version,
-    about = "Orbit — lightweight local-first multi-agent shared-board CLI"
+    about = "Orbit — lightweight local-first multi-agent shared-board CLI",
+    after_help = "Workflow quick-index:\n  Getting started:   install, init, tui\n  Everyday workflow: init-task, bind, status, handoff, decide, set-state, mode\n  Automation:        daemon, seats, wake, watch, transport, acp\n  Inspection:        doctor, ready, search, worktree, slice, card\n  Maintenance:       update, uninstall, migrate, guide\n\nTip: Commands print readable text on a terminal and JSON when piped.\n     Pass `--format json` anytime for guaranteed machine-readable output."
 )]
 pub(crate) struct Cli {
     /// Canonical coordination root (defaults to ORBIT_TARGET_ROOT, ancestor ORBIT.md/.orbit, or Git common dir)
@@ -32,9 +33,11 @@ pub(crate) enum OutputFormat {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Commands {
     /// Read-only global or single-task status (auto-detects v5 JsonlDir or v4 Markdown)
+    #[command(display_order = 6)]
     Status {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
         /// Include closed (done/cancelled/archived) tasks
         #[arg(long)]
         all: bool,
@@ -49,20 +52,22 @@ pub(crate) enum Commands {
         attention: bool,
     },
     /// Print compile-time embedded, version-matched Orbit guides
+    #[command(display_order = 30)]
     Guide {
         /// Topic name (omit to list available topics)
         topic: Option<String>,
     },
-    /// Create a new v5 task in JsonlDir storage (projects Hot state.md & ORBIT.md)
+    /// Create a new v5 task (prompts interactively when --task / --goal are omitted on a TTY)
+    #[command(display_order = 4)]
     InitTask {
         #[arg(long)]
-        task: String,
+        task: Option<String>,
         #[arg(long)]
-        goal: String,
+        goal: Option<String>,
         #[arg(long)]
-        by: String,
-        #[arg(long, default_value = "cowork")]
-        mode: String,
+        by: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
         /// Initial wake execution mode (`auto-wake` default, or `manual`; `always-on` accepted as alias)
         #[arg(long)]
         execution: Option<String>,
@@ -87,8 +92,12 @@ pub(crate) enum Commands {
         /// Base ref for `--worktree`
         #[arg(long)]
         from: Option<String>,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Record an atomic handoff (native v5 JsonlDir or v4 CoordBridge)
+    #[command(display_order = 7)]
     Handoff {
         #[arg(long)]
         task: String,
@@ -126,8 +135,12 @@ pub(crate) enum Commands {
         /// Explicit target role for wake (`planner|executor|reviewer|solo`; inferred from `--next` if omitted)
         #[arg(long)]
         next_role: Option<String>,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Record an atomic decision (native v5 JsonlDir or v4 CoordBridge)
+    #[command(display_order = 8)]
     Decide {
         #[arg(long)]
         task: String,
@@ -143,8 +156,12 @@ pub(crate) enum Commands {
         expected: Option<String>,
         #[arg(long)]
         op_id: Option<String>,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Transition workflow state on a v5 task
+    #[command(display_order = 9)]
     SetState {
         #[arg(long)]
         task: String,
@@ -162,8 +179,12 @@ pub(crate) enum Commands {
         expected: Option<String>,
         #[arg(long)]
         op_id: Option<String>,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Acquire a resource claim on a v5 repo
+    #[command(display_order = 24)]
     Claim {
         #[arg(long)]
         task: String,
@@ -181,8 +202,12 @@ pub(crate) enum Commands {
         host: Option<String>,
         #[arg(long)]
         ttl: Option<u64>,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Release an active resource claim (native v5 JsonlDir or v4 CoordBridge)
+    #[command(display_order = 25)]
     Release {
         #[arg(long)]
         task: String,
@@ -192,8 +217,12 @@ pub(crate) enum Commands {
         claim: String,
         #[arg(long)]
         force: bool,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Lossless paused-writer & backup-gated v4 -> v5 migration
+    #[command(display_order = 29)]
     Migrate {
         /// Preview migration without modifying files
         #[arg(long, conflicts_with = "apply")]
@@ -207,28 +236,34 @@ pub(crate) enum Commands {
         /// Optional explicit backup directory path
         #[arg(long)]
         backup_dir: Option<PathBuf>,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// List zero-blocker ready tasks or slices (respects `blocks` DAG edges)
+    #[command(display_order = 19)]
     Ready {
         /// Optional task ID to list ready slices within that task
         #[arg(long)]
         task: Option<String>,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Manage parallel slices (`(slice_id, attempt_id)` authority & DAG)
+    #[command(display_order = 22)]
     Slice {
         #[command(subcommand)]
         action: SliceCommands,
     },
     /// Manage 4-primitive HITL Decision Cards (`select`, `confirm`, `input`, `editor`)
+    #[command(display_order = 23)]
     Card {
         #[command(subcommand)]
         action: CardCommands,
     },
     /// Run a bounded command capturing `runs/<run_id>/{output.log,run.json}`
+    #[command(display_order = 26)]
     Exec {
         #[arg(long)]
         task: String,
@@ -242,50 +277,59 @@ pub(crate) enum Commands {
         cmd: Vec<String>,
     },
     /// Manage linked Git worktrees sharing the canonical Orbit root
+    #[command(display_order = 21)]
     Worktree {
         #[command(subcommand)]
         action: WorktreeCommands,
     },
     /// Strictly read-only workspace health check (schema, torn JSONL, links, stale claims)
+    #[command(display_order = 18)]
     Doctor {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Inspect ACP (Agent Client Protocol v1) harnesses, probe adapters, and list sessions
+    #[command(display_order = 17)]
     Acp {
         #[command(subcommand)]
         action: AcpCommands,
     },
     /// Inspect, diagnose, and configure wake transport backends (native_termd, herdr, rex, tmux, acp)
+    #[command(display_order = 16)]
     Transport {
         #[command(subcommand)]
         action: TransportCommands,
     },
     /// Deprecated transitional commands (SQLite cache removed; `orbit search` scans `.orbit/` directly)
+    #[command(display_order = 31)]
     Index {
         #[command(subcommand)]
         action: IndexCommands,
     },
     /// Search tasks, slices, and events by scanning `.orbit/` directly
+    #[command(display_order = 20)]
     Search {
         query: String,
         #[arg(long, default_value_t = 25)]
         limit: usize,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
-    /// Explicitly bind a human-controlled session to a v5 task role (refuses hijack unless --replace)
+    /// Bind a session to a v5 task role (launches interactive seat picker when flags are omitted on a TTY)
+    #[command(display_order = 5)]
     Bind {
         #[arg(long)]
-        task: String,
+        task: Option<String>,
         #[arg(long)]
-        role: String,
+        role: Option<String>,
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         harness: Option<String>,
-        #[arg(long, default_value = "external_card")]
-        transport: String,
+        #[arg(long)]
+        transport: Option<String>,
         #[arg(long)]
         handle: Option<String>,
         /// Bound ACP v1 `sessionId` for `session/load` or `session/resume` wake (never auto-spawns)
@@ -312,8 +356,12 @@ pub(crate) enum Commands {
         pid: Option<u32>,
         #[arg(long)]
         replace: bool,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Unbind a role seat from a v5 task
+    #[command(display_order = 13)]
     Unbind {
         #[arg(long)]
         task: String,
@@ -323,15 +371,21 @@ pub(crate) enum Commands {
         session: Option<String>,
         #[arg(long)]
         force: bool,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// List bound role seats with freshly evaluated 3-valued liveness
+    #[command(display_order = 12)]
     Seats {
         #[arg(long)]
         task: Option<String>,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Inspect or attach to a bound role seat's live session (typed WatchTarget)
+    #[command(display_order = 15)]
     Watch {
         #[arg(long)]
         task: String,
@@ -344,6 +398,7 @@ pub(crate) enum Commands {
         format: OutputFormat,
     },
     /// Configure task execution mode (`auto-wake` vs `manual`) and loop breakers
+    #[command(display_order = 10)]
     Mode {
         #[arg(long)]
         task: String,
@@ -363,8 +418,9 @@ pub(crate) enum Commands {
         confirm_wake: Option<bool>,
         #[arg(long)]
         reset_hops: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Deprecated compatibility command (`trust.json` has been sunset; `always-on` works directly)
     #[command(hide = true)]
@@ -373,6 +429,7 @@ pub(crate) enum Commands {
         action: TrustCommands,
     },
     /// Explicitly enqueue a wake for a bound role (supports `--force` to bypass soft draft/busy deferrals while preserving policy & seat liveness checks)
+    #[command(display_order = 14)]
     Wake {
         #[arg(long)]
         task: String,
@@ -385,15 +442,18 @@ pub(crate) enum Commands {
         /// Skip soft readiness deferrals (`draft`, `busy`, `modal`, `scroll`, `streaming`); still enforces policy, seat liveness, bare-shell, password prompt, and tmux copy-mode safety
         #[arg(long)]
         force: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Optional auto-wake daemon (`orbitd`: isolated per-role EffectWorker lanes)
+    #[command(display_order = 11)]
     Daemon {
         #[command(subcommand)]
         action: DaemonCommands,
     },
     /// Run a wrapped persistent session (binds seat in `.orbit/sessions.json`, runs child, auto-unbinds on exit)
+    #[command(display_order = 27)]
     Run {
         #[arg(long)]
         task: String,
@@ -414,6 +474,7 @@ pub(crate) enum Commands {
         cmd: Vec<String>,
     },
     /// Launch the Ratatui terminal cockpit
+    #[command(display_order = 3)]
     Tui {
         #[arg(long)]
         task: Option<String>,
@@ -431,6 +492,7 @@ pub(crate) enum Commands {
         theme: Option<String>,
     },
     /// Install Orbit globally (`~/.local/bin/orbit`, `~/.config/orbit/`, harnesses & opt-in skills)
+    #[command(display_order = 1)]
     Install {
         /// Install globally into user home (respects ORBIT_HOME / ORBIT_CONFIG_DIR)
         #[arg(long)]
@@ -479,6 +541,7 @@ pub(crate) enum Commands {
         format: Option<OutputFormat>,
     },
     /// 1-second per-repo Orbit data-root init (worktree & non-Git aware, optional --vendor fallback)
+    #[command(display_order = 2)]
     Init {
         /// Comma-separated harnesses (defaults to global settings or auto-detected)
         #[arg(long = "harnesses")]
@@ -500,6 +563,7 @@ pub(crate) enum Commands {
         format: Option<OutputFormat>,
     },
     /// Verify SHA256SUMS and update global Orbit binary + skills (online GitHub Releases or --source-dir)
+    #[command(display_order = 28)]
     Update {
         /// Verify checksums and display CHANGELOG delta without modifying files
         #[arg(long, conflicts_with = "apply")]
@@ -545,6 +609,7 @@ pub(crate) enum Commands {
         format: Option<OutputFormat>,
     },
     /// Safely uninstall Orbit binary, Orbit-owned skills & router markers (preserves config & repo tasks by default)
+    #[command(display_order = 29)]
     Uninstall {
         /// Also remove ~/.config/orbit/ (settings.json, repos.json, trust.json)
         #[arg(long)]
@@ -607,15 +672,15 @@ pub(crate) enum SliceCommands {
     List {
         #[arg(long)]
         task: String,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// List zero-blocker ready slices on a v5 task
     Ready {
         #[arg(long)]
         task: String,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
 }
 
@@ -664,8 +729,8 @@ pub(crate) enum CardCommands {
         task: String,
         #[arg(long)]
         all: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Answer, dismiss, or expire a Decision Card
     Answer {
@@ -692,8 +757,8 @@ pub(crate) enum CardCommands {
 pub(crate) enum WorktreeCommands {
     /// List linked Git worktrees
     List {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Add a linked Git worktree
     Add {
@@ -726,13 +791,13 @@ pub(crate) enum IndexCommands {
         query: String,
         #[arg(long, default_value_t = 25)]
         limit: usize,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Deprecated: report that the SQLite cache was removed and search is direct-scan
     Status {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
 }
 
@@ -759,8 +824,8 @@ pub(crate) enum TrustCommands {
 pub(crate) enum DaemonCommands {
     /// Run a single deterministic orbitd wake & recovery cycle
     Tick {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Start the `orbitd` wake daemon (runs in the background by default on an interactive TTY; pass `--foreground` or `--max-ticks` to stay attached)
     Start {
@@ -774,18 +839,18 @@ pub(crate) enum DaemonCommands {
         /// Run the `orbitd` polling loop attached to the current terminal
         #[arg(long, alias = "fg", conflicts_with = "background")]
         foreground: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Inspect orbitd PID liveness, effect journal counts, and pending role inboxes (read-only)
     Status {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Stop a locally running orbitd daemon process cleanly
     Stop {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
 }
 
@@ -812,8 +877,8 @@ pub(crate) enum TransportCommands {
         /// Clear explicit `transport.default` override (reverts to `auto`)
         #[arg(long)]
         clear: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// View or update `transport` settings (`fallback_order`, per-backend binary/socket/enabled overrides)
     Config {
@@ -838,8 +903,8 @@ pub(crate) enum TransportCommands {
         /// Clear all saved `transport` settings at the chosen scope
         #[arg(long)]
         clear: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
 }
 
@@ -847,8 +912,8 @@ pub(crate) enum TransportCommands {
 pub(crate) enum AcpCommands {
     /// List all configured ACP harnesses from the merged catalog (embedded + overrides)
     List {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Configure which ACP harnesses Orbit probes by default (saved to global or repo settings.json)
     Use {
@@ -860,8 +925,8 @@ pub(crate) enum AcpCommands {
         /// Clear explicit `acp_harnesses` preference (reverts to auto-detection)
         #[arg(long)]
         clear: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Live-probe configured (or --all / --harness) ACP adapters via JSON-RPC `initialize` (zero LLM spend)
     Doctor {
@@ -870,8 +935,8 @@ pub(crate) enum AcpCommands {
         /// Ignore configured `acp_harnesses` and probe every locally installed ACP binary on PATH
         #[arg(long)]
         all: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// List discoverable ACP sessions via `initialize` + `session/list`
     #[command(visible_alias = "session")]
@@ -880,8 +945,8 @@ pub(crate) enum AcpCommands {
         harness: String,
         #[arg(long)]
         cwd: Option<PathBuf>,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Live-discover available ACP models and thinking levels for a harness (zero LLM spend)
     #[command(visible_alias = "model")]
@@ -893,8 +958,8 @@ pub(crate) enum AcpCommands {
         /// Optional existing ACP session ID to probe via `session/resume` instead of `session/new`
         #[arg(long)]
         session: Option<String>,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// View or configure default ACP model/thinking profiles and Live display settings (global or repo settings.json)
     Config {
@@ -916,8 +981,8 @@ pub(crate) enum AcpCommands {
         /// Clear saved profile for `--harness`
         #[arg(long)]
         clear: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Print coalesced ACP live transcript blocks from acp_events.jsonl (or acp.log fallback)
     #[command(visible_alias = "log")]

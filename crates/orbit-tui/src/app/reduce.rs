@@ -189,7 +189,14 @@ impl AppState {
                         CasBadge::Ok
                     };
                     let was_init = outcome.label == "init";
+                    let created_task_id = outcome
+                        .label
+                        .strip_prefix("create_task:")
+                        .map(str::to_string);
                     self.set_toast(ToastLevel::Info, outcome.message);
+                    if let Some(tid) = created_task_id {
+                        self.selected_task = Some(tid);
+                    }
                     let mut actions = vec![AppAction::FetchStatus];
                     if was_init {
                         actions.extend(self.check_startup_daemon_health());
@@ -250,7 +257,8 @@ impl AppState {
             match modal {
                 ModalState::Handoff { error, .. }
                 | ModalState::Decide { error, .. }
-                | ModalState::SetState { error, .. } => {
+                | ModalState::SetState { error, .. }
+                | ModalState::CreateTask { error, .. } => {
                     *error = Some(msg.to_string());
                 }
                 ModalState::AnswerCard(card_modal) => {

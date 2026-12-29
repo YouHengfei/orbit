@@ -535,6 +535,54 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         return;
     }
     let theme = &state.theme;
+    if state.selected_task.is_none() && state.status.tasks.is_empty() {
+        let bullet = if state.ascii { "-" } else { "•" };
+        let mut lines = vec![
+            Line::default(),
+            Line::styled(
+                "  No tasks in this workspace yet.",
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.panel_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Line::default(),
+        ];
+        if !state.readonly {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "  Press ",
+                    Style::default().fg(theme.muted).bg(theme.panel_bg),
+                ),
+                Span::styled(
+                    " n ",
+                    Style::default()
+                        .fg(theme.accent_fg)
+                        .bg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    " to create your first task (or Ctrl-P -> New task).",
+                    Style::default().fg(theme.fg).bg(theme.panel_bg),
+                ),
+            ]));
+            lines.push(Line::default());
+        }
+        lines.push(Line::styled(
+            "  After creating a task:",
+            Style::default().fg(theme.muted).bg(theme.panel_bg),
+        ));
+        lines.push(Line::styled(
+            format!("    {bullet} Bind a session from CLI:  orbit bind"),
+            Style::default().fg(theme.fg).bg(theme.panel_bg),
+        ));
+        lines.push(Line::styled(
+            format!("    {bullet} Or inside an agent chat:  /create-task  or  /bind-task"),
+            Style::default().fg(theme.fg).bg(theme.panel_bg),
+        ));
+        frame.render_widget(Paragraph::new(lines).style(theme.panel_style()), area);
+        return;
+    }
     let search_active = state.search.open && state.search.pane == Some(SearchPane::Board);
     let (content_area, search_area) = if search_active && area.height > 1 {
         (

@@ -16,9 +16,12 @@ pub(crate) fn handle_index_command(
             format,
         } => {
             let hits = crate::search::direct_search(root, &query, limit)?;
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&hits)?,
                 OutputFormat::Text => {
+                    if hits.is_empty() {
+                        println!("(no search matches)");
+                    }
                     for h in &hits {
                         println!("[{}] {}:{} — {}", h.kind, h.task_id, h.item_id, h.snippet);
                     }
@@ -31,7 +34,7 @@ pub(crate) fn handle_index_command(
         }
         IndexCommands::Status { format } => {
             let report = crate::search::compat_report(root)?;
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => {
                     println!(

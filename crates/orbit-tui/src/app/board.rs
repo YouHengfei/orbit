@@ -623,6 +623,11 @@ impl AppState {
     pub fn palette_items(&self, query: &str) -> Vec<PaletteItem> {
         let mut all = vec![
             PaletteItem {
+                id: "act:new_task".into(),
+                label: "New task".into(),
+                hint: "n".into(),
+            },
+            PaletteItem {
                 id: "act:mode".into(),
                 label: "Toggle auto-wake / manual mode".into(),
                 hint: "M".into(),

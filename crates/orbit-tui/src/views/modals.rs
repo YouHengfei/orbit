@@ -591,6 +591,120 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             ));
             frame.render_widget(p, popup);
         }
+        ModalState::CreateTask {
+            goal,
+            task_id,
+            mode_idx,
+            exec_idx,
+            active_field,
+            error,
+            ..
+        } => {
+            let popup = centered_rect(74, 15, area);
+            frame.render_widget(Clear, popup);
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
+            let sep = if state.ascii { " | " } else { " · " };
+            let f_style = |idx: usize| {
+                if *active_field == idx {
+                    Style::default()
+                        .fg(theme.accent)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.muted).bg(modal_bg)
+                }
+            };
+            let v_style = |idx: usize| {
+                if *active_field == idx {
+                    Style::default()
+                        .fg(theme.selected_fg)
+                        .bg(theme.selected_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.fg).bg(modal_bg)
+                }
+            };
+            let mode_label = if *mode_idx == 1 {
+                "solo (single owner)"
+            } else {
+                "cowork (Planner + Executor)"
+            };
+            let exec_label = if *exec_idx == 1 {
+                "manual (explicit wake only)"
+            } else {
+                "auto-wake (Recommended)"
+            };
+            let goal_display = if goal.is_empty() && *active_field != 0 {
+                "(describe what you want to accomplish)".to_string()
+            } else if *active_field == 0 {
+                format!("{goal}_")
+            } else {
+                goal.clone()
+            };
+            let id_display = if task_id.is_empty() && *active_field != 1 {
+                "(auto-generated from goal)".to_string()
+            } else if *active_field == 1 {
+                format!("{task_id}_")
+            } else {
+                task_id.clone()
+            };
+            let mut lines = vec![
+                Line::styled(
+                    "  Create a new Orbit task (v5 JsonlDir board)",
+                    Style::default()
+                        .fg(theme.accent)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Line::default(),
+                Line::from(vec![
+                    Span::styled("  Goal:      ", f_style(0)),
+                    Span::styled(format!(" {goal_display} "), v_style(0)),
+                ]),
+                Line::default(),
+                Line::from(vec![
+                    Span::styled("  Task ID:   ", f_style(1)),
+                    Span::styled(format!(" {id_display} "), v_style(1)),
+                ]),
+                Line::default(),
+                Line::from(vec![
+                    Span::styled("  Mode:      ", f_style(2)),
+                    Span::styled(format!(" < {mode_label} > "), v_style(2)),
+                ]),
+                Line::from(vec![
+                    Span::styled("  Wake:      ", f_style(3)),
+                    Span::styled(format!(" < {exec_label} > "), v_style(3)),
+                ]),
+                Line::default(),
+            ];
+            if let Some(err) = error {
+                lines.push(Line::styled(
+                    format!("  {} {err}", sym.blocked),
+                    Style::default()
+                        .fg(theme.error)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                lines.push(Line::styled(
+                    "  Next: bind a live session with `orbit bind` or `/bind-task`.",
+                    Style::default().fg(theme.muted).bg(modal_bg),
+                ));
+            }
+            lines.push(Line::styled(
+                format!(
+                    "  Tab/Up/Down field{sep}Left/Right toggle{sep}Enter create{sep}Esc cancel"
+                ),
+                Style::default().fg(theme.accent).bg(modal_bg),
+            ));
+            let p = Paragraph::new(lines).block(modal_block(
+                " New Task ".to_string(),
+                Style::default().fg(theme.accent),
+                theme,
+                &sym,
+            ));
+            frame.render_widget(p, popup);
+        }
         ModalState::DaemonHealthCheck {
             stale_pid,
             always_on_tasks,

@@ -1,5 +1,8 @@
+use orbit_actions::WakeOutcome;
 use orbit_core::model::{GlobalStatus, TaskStatus};
 use orbit_core::v4::sanitize_line;
+use orbit_core::v5::schema::{ClaimRecordV5, ExecutionMode, TaskStateV5};
+use orbit_core::v5::sessions::SessionRecord;
 
 pub fn format_global_status_text(data: &GlobalStatus) -> String {
     let mut lines = vec![format!("Root: {}", data.root), "Tasks:".to_string()];
@@ -176,4 +179,140 @@ pub fn format_task_status_text(data: &TaskStatus) -> String {
         }
     }
     lines.join("\n")
+}
+
+pub fn format_init_task_text(task: &TaskStateV5) -> String {
+    let exec_label = match task.execution_mode {
+        ExecutionMode::AlwaysOn => "auto-wake",
+        ExecutionMode::Manual => "manual",
+    };
+    let mut lines = vec![
+        format!(
+            "Created task '{}' ({}, {}, stage={})",
+            task.task_id,
+            task.mode.as_str(),
+            exec_label,
+            task.stage
+        ),
+        format!("  Goal:      {}", sanitize_line(&task.goal, 240)),
+        format!("  Workspace: {}", sanitize_line(&task.workspace, 240)),
+    ];
+    if !task.next.is_empty() {
+        lines.push(format!("  Next:      {}", sanitize_line(&task.next, 240)));
+    }
+    lines.push(format!(
+        "  Board:     .orbit/tasks/{}/state.md",
+        task.task_id
+    ));
+    lines.join("\n")
+}
+
+pub fn format_bind_text(rec: &SessionRecord) -> String {
+    let mut parts = vec![format!(
+        "Bound {}/{} -> {} [{}] via {}",
+        rec.task_id,
+        rec.role,
+        rec.session_id,
+        rec.liveness.as_str(),
+        rec.transport.as_str()
+    )];
+    if let Some(ref h) = rec.harness {
+        parts.push(format!("harness={h}"));
+    }
+    if let Some(ref handle) = rec.handle {
+        parts.push(format!("handle={handle}"));
+    }
+    if let Some(ref sid) = rec.acp_session_id {
+        parts.push(format!("acp_session={sid}"));
+    }
+    if let Some(ref cwd) = rec.cwd {
+        parts.push(format!("cwd={cwd}"));
+    }
+    parts.join(" ")
+}
+
+pub fn format_unbind_text(rec: &SessionRecord) -> String {
+    format!(
+        "Unbound {}/{} (session {}, transport={})",
+        rec.task_id,
+        rec.role,
+        rec.session_id,
+        rec.transport.as_str()
+    )
+}
+
+pub fn format_handoff_text(task: &TaskStateV5, event_id: &str, wake: &WakeOutcome) -> String {
+    let mut lines = vec![format!(
+        "Handoff recorded on '{}' [{}] (event={}, stage={})",
+        task.task_id,
+        task.state.as_str(),
+        event_id,
+        task.stage
+    )];
+    if !task.next.is_empty() {
+        lines.push(format!("  Next: {}", sanitize_line(&task.next, 240)));
+    }
+    match wake {
+        WakeOutcome::NotEvaluated => {}
+        WakeOutcome::SkippedNoWake => lines.push("  Wake: skipped (--no-wake)".to_string()),
+        WakeOutcome::SkippedManual => lines.push("  Wake: manual mode (no auto-wake)".to_string()),
+        WakeOutcome::Enqueued {
+            target_role,
+            session_id,
+            hop_count,
+            ..
+        } => lines.push(format!(
+            "  Wake: enqueued for {target_role} ({session_id}, hop {hop_count})"
+        )),
+        WakeOutcome::HumanGateCard {
+            reason_code,
+            card_id,
+            ..
+        } => lines.push(format!(
+            "  Wake: paused for human decision ({reason_code}, card {card_id})"
+        )),
+    }
+    lines.join("\n")
+}
+
+pub fn format_decide_text(task: &TaskStateV5, event_id: &str, kind: Option<&str>) -> String {
+    let label = kind.unwrap_or("decision");
+    format!(
+        "Recorded {label} on '{}' (event={})",
+        task.task_id, event_id
+    )
+}
+
+pub fn format_set_state_text(task: &TaskStateV5, event_id: &str) -> String {
+    let mut line = format!(
+        "Updated '{}' -> [{}] (event={})",
+        task.task_id,
+        task.state.as_str(),
+        event_id
+    );
+    if !task.next.is_empty() {
+        line.push_str(&format!(" | next: {}", sanitize_line(&task.next, 160)));
+    }
+    line
+}
+
+pub fn format_claim_text(claim: &ClaimRecordV5) -> String {
+    let short_id: String = claim.claim_id.chars().take(8).collect();
+    format!(
+        "Acquired claim {short_id} on '{}' ({}): {} [{}]",
+        claim.task,
+        claim.session,
+        claim.resources.join(", "),
+        claim.job
+    )
+}
+
+pub fn format_release_text(claim: &ClaimRecordV5) -> String {
+    let short_id: String = claim.claim_id.chars().take(8).collect();
+    format!(
+        "Released claim {short_id} on '{}' ({}): {}",
+        claim.task,
+        claim.session,
+        claim.resources.join(", ")
+    )
 }

@@ -220,6 +220,18 @@ pub enum ModalState {
         /// `0` = Initialize Orbit here, `1` = Quit without initializing.
         selected_idx: usize,
     },
+    CreateTask {
+        goal: String,
+        task_id: String,
+        task_id_edited: bool,
+        /// `0` = cowork, `1` = solo.
+        mode_idx: usize,
+        /// `0` = auto-wake, `1` = manual.
+        exec_idx: usize,
+        /// `0` = Goal, `1` = Task ID, `2` = Mode, `3` = Wake mode.
+        active_field: usize,
+        error: Option<String>,
+    },
     DaemonHealthCheck {
         stale_pid: Option<u32>,
         always_on_tasks: usize,

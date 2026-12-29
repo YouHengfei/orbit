@@ -748,6 +748,126 @@ impl AppState {
                 });
                 Vec::new()
             }
+            ModalState::CreateTask {
+                mut goal,
+                mut task_id,
+                mut task_id_edited,
+                mut mode_idx,
+                mut exec_idx,
+                mut active_field,
+                mut error,
+            } => {
+                match key.code {
+                    KeyCode::Esc => return Vec::new(),
+                    KeyCode::Tab | KeyCode::Down => {
+                        active_field = (active_field + 1) % 4;
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        active_field = (active_field + 3) % 4;
+                    }
+                    KeyCode::Left | KeyCode::Right if active_field == 2 => {
+                        mode_idx = (mode_idx + 1) % 2;
+                    }
+                    KeyCode::Left | KeyCode::Right if active_field == 3 => {
+                        exec_idx = (exec_idx + 1) % 2;
+                    }
+                    KeyCode::Char(' ') if active_field == 2 => {
+                        mode_idx = (mode_idx + 1) % 2;
+                    }
+                    KeyCode::Char(' ') if active_field == 3 => {
+                        exec_idx = (exec_idx + 1) % 2;
+                    }
+                    KeyCode::Backspace => {
+                        error = None;
+                        if active_field == 0 {
+                            goal.pop();
+                            if !task_id_edited {
+                                task_id = self.slugify_tui_task_id(&goal);
+                            }
+                        } else if active_field == 1 {
+                            task_id.pop();
+                            task_id_edited = !task_id.is_empty();
+                            if !task_id_edited {
+                                task_id = self.slugify_tui_task_id(&goal);
+                            }
+                        }
+                    }
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        error = None;
+                        if active_field == 0 {
+                            if goal.chars().count() < 200 {
+                                goal.push(c);
+                                if !task_id_edited {
+                                    task_id = self.slugify_tui_task_id(&goal);
+                                }
+                            }
+                        } else if active_field == 1
+                            && (c.is_ascii_alphanumeric() || c == '_')
+                            && task_id.len() < 48
+                        {
+                            task_id.push(c.to_ascii_lowercase());
+                            task_id_edited = true;
+                        }
+                    }
+                    KeyCode::Enter
+                        if active_field == 0
+                            && !goal.trim().is_empty()
+                            && task_id.trim().is_empty() =>
+                    {
+                        task_id = self.slugify_tui_task_id(&goal);
+                        if task_id.is_empty() {
+                            task_id = "new_task".to_string();
+                        }
+                        active_field = 1;
+                    }
+                    KeyCode::Enter => {
+                        let g = goal.trim().to_string();
+                        let tid = if task_id.trim().is_empty() {
+                            let auto = self.slugify_tui_task_id(&g);
+                            if auto.is_empty() {
+                                "new_task".to_string()
+                            } else {
+                                auto
+                            }
+                        } else {
+                            task_id.trim().to_string()
+                        };
+                        if g.is_empty() {
+                            error = Some("Enter a short task goal first".to_string());
+                        } else if !orbit_core::v4::reader::is_valid_task_id(&tid) {
+                            error = Some(
+                                "Task ID must be snake_case (lowercase letters, digits, _)"
+                                    .to_string(),
+                            );
+                        } else {
+                            let mode = if mode_idx == 1 { "solo" } else { "cowork" }.to_string();
+                            let execution_mode =
+                                if exec_idx == 1 { "manual" } else { "auto-wake" }.to_string();
+                            self.set_toast(ToastLevel::Info, format!("Creating task '{tid}'..."));
+                            return vec![AppAction::CreateTask(crate::app::CreateTaskAction {
+                                task_id: tid,
+                                goal: g,
+                                mode,
+                                execution_mode,
+                            })];
+                        }
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::CreateTask {
+                    goal,
+                    task_id,
+                    task_id_edited,
+                    mode_idx,
+                    exec_idx,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
             ModalState::DaemonHealthCheck {
                 stale_pid,
                 always_on_tasks,

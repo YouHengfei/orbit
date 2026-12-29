@@ -185,6 +185,14 @@ pub enum AppEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateTaskAction {
+    pub task_id: String,
+    pub goal: String,
+    pub mode: String,
+    pub execution_mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
     FetchStatus,
     RunHandoff(HandoffRequest),
@@ -195,6 +203,7 @@ pub enum AppAction {
     RunWakeRole(WakeRoleAction),
     RunUnbindSeat(UnbindSeatAction),
     InitWorkspace,
+    CreateTask(CreateTaskAction),
     StartDaemon,
     StopDaemon,
     CopyOsc52(String),

@@ -1,6 +1,68 @@
 use super::*;
 
 impl AppState {
+    pub fn open_create_task_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks creating tasks",
+            );
+            return;
+        }
+        let default_exec = orbit_core::install::resolve_default_execution_mode(Some(&self.root));
+        let exec_idx = if default_exec == ExecutionMode::AlwaysOn {
+            0
+        } else {
+            1
+        };
+        self.modal = Some(ModalState::CreateTask {
+            goal: String::new(),
+            task_id: String::new(),
+            task_id_edited: false,
+            mode_idx: 0,
+            exec_idx,
+            active_field: 0,
+            error: None,
+        });
+        self.dirty = true;
+    }
+
+    pub(super) fn slugify_tui_task_id(&self, goal: &str) -> String {
+        let mut slug = String::new();
+        let mut prev_underscore = false;
+        for ch in goal.chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+                prev_underscore = false;
+            } else if !prev_underscore && !slug.is_empty() {
+                slug.push('_');
+                prev_underscore = true;
+            }
+        }
+        let mut base = slug.trim_matches('_').to_string();
+        if base.len() > 36 {
+            base.truncate(36);
+            base = base.trim_end_matches('_').to_string();
+        }
+        if base.is_empty() {
+            return String::new();
+        }
+        if !base.as_bytes()[0].is_ascii_lowercase() || base.len() < 2 {
+            base = format!("task_{base}");
+        }
+        let existing: HashSet<&str> = self.status.tasks.iter().map(|t| t.task.as_str()).collect();
+        if !existing.contains(base.as_str()) {
+            return base;
+        }
+        for idx in 2..=999 {
+            let candidate = format!("{base}_{idx}");
+            if !existing.contains(candidate.as_str()) {
+                return candidate;
+            }
+        }
+        format!("{base}_next")
+    }
+
     /// Startup `<1ms` read-only workspace initialization check.
     ///
     /// Opens `ModalState::WorkspaceInit` ONLY when neither `ORBIT.md` nor `.orbit/` exists
@@ -271,6 +333,10 @@ impl AppState {
             return Vec::new();
         }
         match id {
+            "act:new_task" => {
+                self.open_create_task_modal();
+                Vec::new()
+            }
             "act:mode" => self.trigger_toggle_mode(),
             "act:wake" => {
                 self.open_confirm_wake_modal();

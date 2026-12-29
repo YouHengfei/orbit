@@ -106,7 +106,7 @@ pub(crate) fn handle_transport_command(
             };
             let saved_path = save_transport_default(next_default.clone(), scope_root.as_deref())?;
             let effective = resolve_effective_transport_settings(repo_root.as_deref());
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&json!({
                     "scope": if local { "repo" } else { "global" },
                     "settings_path": saved_path.display().to_string(),
@@ -248,7 +248,7 @@ pub(crate) fn handle_transport_command(
                 saved_path = Some(save_transport_settings(current, scope_root.as_deref())?);
             }
             let effective = resolve_effective_transport_settings(repo_root.as_deref());
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&json!({
                     "scope": if local { "repo" } else { "global" },
                     "settings_path": saved_path.as_ref().map(|p| p.display().to_string()),

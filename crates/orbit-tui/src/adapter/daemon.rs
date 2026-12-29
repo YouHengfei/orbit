@@ -5,6 +5,33 @@ pub fn execute_init_workspace(root: &Path) -> MutationOutcome {
     run_orbit_daemon_subcommand(root, &["init"], "init")
 }
 
+/// Create a new v5 task in `root` via the current `orbit` executable.
+pub fn execute_create_task(root: &Path, req: &crate::app::CreateTaskAction) -> MutationOutcome {
+    let by = if req.mode == "solo" {
+        "solo"
+    } else {
+        "planner"
+    };
+    let label = format!("create_task:{}", req.task_id);
+    run_orbit_daemon_subcommand(
+        root,
+        &[
+            "init-task",
+            "--task",
+            &req.task_id,
+            "--goal",
+            &req.goal,
+            "--by",
+            by,
+            "--mode",
+            &req.mode,
+            "--execution",
+            &req.execution_mode,
+        ],
+        &label,
+    )
+}
+
 /// Start `orbitd` in the background via the current `orbit` executable.
 pub fn execute_start_daemon(root: &Path) -> MutationOutcome {
     run_orbit_daemon_subcommand(root, &["daemon", "start", "--background"], "orbitd")

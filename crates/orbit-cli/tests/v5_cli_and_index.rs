@@ -2390,3 +2390,189 @@ fn scenario_17_doctor_detects_shared_checkout_missing_workspace_seat_mismatch_sc
         "doctor must flag missing explicit workspace as an issue: {issues:?}"
     );
 }
+
+#[test]
+fn issue_36_write_command_text_format_non_tty_json_defaults_and_grouped_help() {
+    let area = TempArea::new("issue36_ux");
+    let root = area.root();
+
+    // 1. Everyday-first `orbit --help` lists Getting Started & Everyday commands first.
+    let help = orbit(&area, None, None, &["--help"]);
+    assert_exit(&help, 0);
+    let help_txt = String::from_utf8_lossy(&help.stdout);
+    let idx_install = help_txt.find("  install").expect("install in help");
+    let idx_init = help_txt.find("  init ").expect("init in help");
+    let idx_tui = help_txt.find("  tui ").expect("tui in help");
+    let idx_init_task = help_txt.find("  init-task").expect("init-task in help");
+    let idx_bind = help_txt.find("  bind ").expect("bind in help");
+    let idx_migrate = help_txt.find("  migrate ").expect("migrate in help");
+    assert!(
+        idx_install < idx_init
+            && idx_init < idx_tui
+            && idx_tui < idx_init_task
+            && idx_init_task < idx_bind
+            && idx_bind < idx_migrate,
+        "everyday commands must appear before advanced maintenance commands:\n{help_txt}"
+    );
+    assert!(help_txt.contains("Workflow quick-index:"));
+
+    // 2. Non-TTY missing flags on `init-task` and `bind` fail closed with JSON on stderr.
+    let bad_init = orbit_root(&area, &["init-task"]);
+    assert_exit(&bad_init, 2);
+    let bad_init_err: serde_json::Value =
+        serde_json::from_slice(&bad_init.stderr).expect("piped stderr must stay JSON");
+    assert_eq!(bad_init_err["exit_code"], 2);
+    assert!(
+        bad_init_err["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("--task"))
+    );
+
+    let bad_bind = orbit_root(&area, &["bind"]);
+    assert_exit(&bad_bind, 2);
+    let bad_bind_err: serde_json::Value =
+        serde_json::from_slice(&bad_bind.stderr).expect("piped stderr must stay JSON");
+    assert_eq!(bad_bind_err["exit_code"], 2);
+    assert!(
+        bad_bind_err["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("--task"))
+    );
+
+    // 3. Write commands support explicit `--format text` and default to JSON when piped.
+    let created_txt = orbit_root(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "ux_text_task",
+            "--goal",
+            "Verify text output",
+            "--by",
+            "planner/p1",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&created_txt, 0);
+    let created_out = String::from_utf8_lossy(&created_txt.stdout);
+    assert!(
+        created_out.contains("Created task 'ux_text_task'")
+            && created_out.contains("Verify text output"),
+        "expected readable init-task text output: {created_out}"
+    );
+
+    let bound_txt = orbit_root(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "ux_text_task",
+            "--role",
+            "planner",
+            "--session",
+            "planner/p1",
+            "--transport",
+            "external_card",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&bound_txt, 0);
+    let bound_out = String::from_utf8_lossy(&bound_txt.stdout);
+    assert!(
+        bound_out.contains("Bound ux_text_task/planner -> planner/p1"),
+        "expected readable bind text output: {bound_out}"
+    );
+
+    let handoff_txt = orbit_root(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "ux_text_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "ready",
+            "--next",
+            "Executor: test",
+            "--no-wake",
+            "--msg",
+            "Ready for test",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&handoff_txt, 0);
+    let handoff_out = String::from_utf8_lossy(&handoff_txt.stdout);
+    assert!(
+        handoff_out.contains("Handoff recorded on 'ux_text_task' [ready]"),
+        "expected readable handoff text output: {handoff_out}"
+    );
+
+    let decide_txt = orbit_root(
+        &area,
+        &[
+            "decide",
+            "--task",
+            "ux_text_task",
+            "--by",
+            "planner/p1",
+            "--msg",
+            "Use text format",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&decide_txt, 0);
+    assert!(
+        String::from_utf8_lossy(&decide_txt.stdout).contains("Recorded decision on 'ux_text_task'")
+    );
+
+    let set_state_txt = orbit_root(
+        &area,
+        &[
+            "set-state",
+            "--task",
+            "ux_text_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "review",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&set_state_txt, 0);
+    assert!(
+        String::from_utf8_lossy(&set_state_txt.stdout)
+            .contains("Updated 'ux_text_task' -> [review]")
+    );
+
+    let unbind_txt = orbit_root(
+        &area,
+        &[
+            "unbind",
+            "--task",
+            "ux_text_task",
+            "--role",
+            "planner",
+            "--session",
+            "planner/p1",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&unbind_txt, 0);
+    assert!(String::from_utf8_lossy(&unbind_txt.stdout).contains("Unbound ux_text_task/planner"));
+
+    // 4. Piped read commands without `--format` still return valid JSON (100% script-safe).
+    let piped_status = success_json(&orbit_root(&area, &["status"]));
+    assert_eq!(
+        piped_status["root"].as_str(),
+        Some(root.to_string_lossy().as_ref())
+    );
+    let piped_seats = success_json(&orbit_root(&area, &["seats"]));
+    assert!(piped_seats.is_array());
+}

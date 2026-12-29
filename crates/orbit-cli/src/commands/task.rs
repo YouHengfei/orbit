@@ -11,7 +11,7 @@ use orbit_core::v4::{
     read_task_status,
 };
 use orbit_core::v5::migrate::{MigrationOptions, migrate_v4_to_v5};
-use orbit_core::v5::schema::{ExecutionMode, TaskMode, WorkState};
+use orbit_core::v5::schema::{TaskMode, WorkState};
 use orbit_core::v5::sessions::write_scopes_overlap;
 use orbit_core::{OrbitError, resolve_root};
 use serde_json::json;
@@ -19,8 +19,12 @@ use serde_json::json;
 use orbit_core::storage::Storage;
 
 use crate::cli::*;
-use crate::commands::seat::canonical_path_string;
-use crate::format::{format_global_status_text, format_task_status_text};
+use crate::commands::interactive::{ask_offer_bind_after_init, resolve_init_task_inputs};
+use crate::commands::seat::{canonical_path_string, run_bind_command};
+use crate::format::{
+    format_claim_text, format_decide_text, format_global_status_text, format_handoff_text,
+    format_init_task_text, format_release_text, format_set_state_text, format_task_status_text,
+};
 use crate::output::*;
 use crate::power::{add_worktree, list_worktrees, remove_worktree, run_doctor, run_exec};
 use crate::v5_detect::{is_v5_repo, is_v5_task};
@@ -36,6 +40,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             attention,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
+            let effective_format = resolve_output_format(format);
             if let Some(task_id) = task {
                 let data = if is_v5_task(&root, &task_id) {
                     let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;
@@ -43,7 +48,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 } else {
                     read_task_status(&root, &task_id, role.as_deref())?
                 };
-                match format {
+                match effective_format {
                     OutputFormat::Text => println!("{}", format_task_status_text(&data)),
                     OutputFormat::Json => print_json(&data)?,
                 }
@@ -57,7 +62,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 } else {
                     read_global_status(&root, all, attention)?
                 };
-                match format {
+                match effective_format {
                     OutputFormat::Text => println!("{}", format_global_status_text(&data)),
                     OutputFormat::Json => print_json(&data)?,
                 }
@@ -78,16 +83,18 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             worktree,
             branch,
             from,
+            format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
+            let inputs = resolve_init_task_inputs(&root, task, goal, by, mode, execution)?;
+            let task = inputs.task;
+            let goal = inputs.goal;
+            let by = inputs.by;
             let mut rw =
                 JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
             let mut req = CreateTaskRequest::simple(&task, goal, &by);
-            req.mode = TaskMode::parse_str(&mode)?;
-            req.execution_mode = match execution.as_deref() {
-                Some(raw) => ExecutionMode::parse_str(raw)?,
-                None => orbit_core::install::resolve_default_execution_mode(Some(&root)),
-            };
+            req.mode = inputs.mode;
+            req.execution_mode = inputs.execution_mode;
             req.stage = stage;
             req.workspace = workspace;
             if let Some(ws) = write_scope {
@@ -162,7 +169,42 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 }
             }
             let created = rw.create_task(req)?;
-            print_json(&created)?;
+            let effective_format = resolve_output_format(format);
+            match effective_format {
+                OutputFormat::Json => print_json(&created)?,
+                OutputFormat::Text => println!("{}", format_init_task_text(&created)),
+            }
+            if inputs.offer_bind
+                && effective_format == OutputFormat::Text
+                && ask_offer_bind_after_init(&root)?
+            {
+                let default_role = if created.mode == TaskMode::Solo {
+                    Some("solo".to_string())
+                } else {
+                    None
+                };
+                run_bind_command(
+                    &root,
+                    Some(created.task_id),
+                    default_role,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    Some(OutputFormat::Text),
+                    cli.acp_timeout(),
+                    lock_timeout,
+                )?;
+            }
             Ok(0)
         }
         Commands::Handoff {
@@ -182,6 +224,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             wake,
             no_wake,
             next_role,
+            format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let text = read_text_flag(msg, msg_file, "--msg")?;
@@ -218,47 +261,57 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     lock_timeout,
                 )?;
                 let cur = outcome.state;
-                let mut payload = json!({
-                    "task": cur.task_id,
-                    "kind": "handoff",
-                    "event_id": outcome.event.id,
-                    "revision": cur.board_revision,
-                    "state": cur.state.as_str(),
-                    "stage": cur.stage,
-                    "next": cur.next,
-                });
+                match resolve_output_format(format) {
+                    OutputFormat::Text => {
+                        println!(
+                            "{}",
+                            format_handoff_text(&cur, &outcome.event.id, &outcome.wake)
+                        );
+                    }
+                    OutputFormat::Json => {
+                        let mut payload = json!({
+                            "task": cur.task_id,
+                            "kind": "handoff",
+                            "event_id": outcome.event.id,
+                            "revision": cur.board_revision,
+                            "state": cur.state.as_str(),
+                            "stage": cur.stage,
+                            "next": cur.next,
+                        });
 
-                match outcome.wake {
-                    WakeOutcome::NotEvaluated => {}
-                    WakeOutcome::SkippedNoWake => {
-                        payload["wake_status"] = json!("skipped_no_wake");
-                    }
-                    WakeOutcome::SkippedManual => {
-                        payload["wake_status"] = json!("skipped_manual");
-                    }
-                    WakeOutcome::Enqueued {
-                        target_role,
-                        session_id,
-                        hop_count,
-                        ..
-                    } => {
-                        payload["hop_count"] = json!(hop_count);
-                        payload["wake_status"] = json!("enqueued");
-                        payload["wake_target_role"] = json!(target_role);
-                        payload["wake_session"] = json!(session_id);
-                    }
-                    WakeOutcome::HumanGateCard {
-                        reason_code,
-                        card_id,
-                        ..
-                    } => {
-                        payload["wake_status"] = json!("human_gate_card");
-                        payload["wake_reason"] = json!(reason_code);
-                        payload["card_id"] = json!(card_id);
+                        match outcome.wake {
+                            WakeOutcome::NotEvaluated => {}
+                            WakeOutcome::SkippedNoWake => {
+                                payload["wake_status"] = json!("skipped_no_wake");
+                            }
+                            WakeOutcome::SkippedManual => {
+                                payload["wake_status"] = json!("skipped_manual");
+                            }
+                            WakeOutcome::Enqueued {
+                                target_role,
+                                session_id,
+                                hop_count,
+                                ..
+                            } => {
+                                payload["hop_count"] = json!(hop_count);
+                                payload["wake_status"] = json!("enqueued");
+                                payload["wake_target_role"] = json!(target_role);
+                                payload["wake_session"] = json!(session_id);
+                            }
+                            WakeOutcome::HumanGateCard {
+                                reason_code,
+                                card_id,
+                                ..
+                            } => {
+                                payload["wake_status"] = json!("human_gate_card");
+                                payload["wake_reason"] = json!(reason_code);
+                                payload["card_id"] = json!(card_id);
+                            }
+                        }
+
+                        print_json(&payload)?;
                     }
                 }
-
-                print_json(&payload)?;
             } else {
                 let bridge = CoordBridge::new(root, lock_timeout);
                 let res = bridge.handoff(&HandoffRequest {
@@ -286,10 +339,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             kind,
             expected,
             op_id,
+            format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let text = read_text_flag(msg, msg_file, "--msg")?;
             if is_v5_task(&root, &task) {
+                let kind_label = kind.clone();
                 let outcome = orbit_actions::decide(
                     &root,
                     DecideAction {
@@ -302,12 +357,22 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     },
                     lock_timeout,
                 )?;
-                print_json(&json!({
-                    "task": outcome.state.task_id,
-                    "kind": "decision",
-                    "event_id": outcome.event.id,
-                    "revision": outcome.state.board_revision,
-                }))?;
+                match resolve_output_format(format) {
+                    OutputFormat::Json => print_json(&json!({
+                        "task": outcome.state.task_id,
+                        "kind": "decision",
+                        "event_id": outcome.event.id,
+                        "revision": outcome.state.board_revision,
+                    }))?,
+                    OutputFormat::Text => println!(
+                        "{}",
+                        format_decide_text(
+                            &outcome.state,
+                            &outcome.event.id,
+                            kind_label.as_deref()
+                        )
+                    ),
+                }
             } else {
                 let bridge = CoordBridge::new(root, lock_timeout);
                 let res = bridge.decide(&DecideRequest {
@@ -331,6 +396,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             msg,
             expected,
             op_id,
+            format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let parsed_state = WorkState::parse_str(&state)?;
@@ -346,13 +412,16 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 msg,
                 op_id,
             })?;
-            print_json(&json!({
-                "task": updated.task_id,
-                "kind": "set_state",
-                "event_id": event.id,
-                "revision": updated.board_revision,
-                "state": updated.state.as_str(),
-            }))?;
+            match resolve_output_format(format) {
+                OutputFormat::Json => print_json(&json!({
+                    "task": updated.task_id,
+                    "kind": "set_state",
+                    "event_id": event.id,
+                    "revision": updated.board_revision,
+                    "state": updated.state.as_str(),
+                }))?,
+                OutputFormat::Text => println!("{}", format_set_state_text(&updated, &event.id)),
+            }
             Ok(0)
         }
         Commands::Claim {
@@ -364,6 +433,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             pid,
             host,
             ttl,
+            format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let record = orbit_actions::claim(
@@ -380,7 +450,10 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 },
                 lock_timeout,
             )?;
-            print_json(&record)?;
+            match resolve_output_format(format) {
+                OutputFormat::Json => print_json(&record)?,
+                OutputFormat::Text => println!("{}", format_claim_text(&record)),
+            }
             Ok(0)
         }
         Commands::Release {
@@ -388,6 +461,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             session,
             claim,
             force,
+            format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             if is_v5_repo(&root) {
@@ -400,7 +474,10 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     },
                     lock_timeout,
                 )?;
-                print_json(&released)?;
+                match resolve_output_format(format) {
+                    OutputFormat::Json => print_json(&released)?,
+                    OutputFormat::Text => println!("{}", format_release_text(&released)),
+                }
             } else {
                 let bridge = CoordBridge::new(root, lock_timeout);
                 let res = bridge.release(&ReleaseRequest {
@@ -429,7 +506,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     backup_dir,
                 },
             )?;
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => {
                     println!(
@@ -454,7 +531,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 Some(ref tid) => ro.ready_slices(tid)?,
                 None => ro.ready_tasks()?,
             };
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&items)?,
                 OutputFormat::Text => {
                     if items.is_empty() {
@@ -485,7 +562,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             match action {
                 WorktreeCommands::List { format } => {
                     let entries = list_worktrees(&root)?;
-                    match format {
+                    match resolve_output_format(format) {
                         OutputFormat::Json => print_json(&entries)?,
                         OutputFormat::Text => {
                             for e in &entries {
@@ -532,7 +609,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
         Commands::Doctor { format } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let report = run_doctor(&root)?;
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => {
                     println!(

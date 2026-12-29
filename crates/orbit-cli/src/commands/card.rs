@@ -101,9 +101,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         .into_iter()
                         .filter(|c| all || c.status == CardStatus::Pending)
                         .collect();
-                    match format {
+                    match resolve_output_format(format) {
                         OutputFormat::Json => print_json(&cards)?,
                         OutputFormat::Text => {
+                            if cards.is_empty() {
+                                println!("(no decision cards)");
+                            }
                             for c in &cards {
                                 println!(
                                     "[{}] ({}) {:?} — {}: {}",

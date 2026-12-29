@@ -56,7 +56,7 @@ fn handle_daemon_command(
                 .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))?;
             let cfg = orbitd::LaneConfig::new(root).with_timeout_secs(timeout);
             let report = rt.block_on(orbitd::run_tick(&cfg))?;
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => {
                     println!(
@@ -91,6 +91,7 @@ fn handle_daemon_command(
                     "--background cannot be combined with --max-ticks",
                 ));
             }
+            let format = resolve_output_format(format);
             let run_background = background
                 || (!foreground && max_ticks.is_none() && std::io::stdout().is_terminal());
             if run_background {
@@ -236,7 +237,7 @@ fn handle_daemon_command(
         }
         DaemonCommands::Status { format } => {
             let st = orbitd::daemon_status(root)?;
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&st)?,
                 OutputFormat::Text => {
                     println!(
@@ -275,7 +276,7 @@ fn handle_daemon_command(
         }
         DaemonCommands::Stop { format } => {
             let res = orbitd::stop_daemon(root)?;
-            match format {
+            match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&res)?,
                 OutputFormat::Text => {
                     let stopped = res
