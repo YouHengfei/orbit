@@ -35,7 +35,7 @@ SLOT_NAME = r"[a-z0-9][a-z0-9_-]{0,23}"
 SEAT_KEY_RE = re.compile(
     rf"(?!(?:human|user|all|system)(?::|\Z))(?:{ROLE_SLUG})(?::{SLOT_NAME})?\Z"
 )
-_SESSION_ROLE_PREFIX = rf"(?!(?:all|system)(?::|/)){ROLE_SLUG}(?::{SLOT_NAME})?"
+_SESSION_ROLE_PREFIX = rf"(?!(?:human|user|all|system)(?::|/)){ROLE_SLUG}(?::{SLOT_NAME})?"
 _SESSION_REST = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}"
 SESSION = re.compile(
     rf"(?:(?:human|user|{_SESSION_ROLE_PREFIX})/)?{_SESSION_REST}\Z"

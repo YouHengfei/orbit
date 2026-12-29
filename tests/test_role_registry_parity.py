@@ -53,7 +53,16 @@ class RoleRegistryParityTests(unittest.TestCase):
         ):
             with self.subTest(session=ok):
                 self.assertTrue(coord.SESSION.fullmatch(ok), ok)
-        for bad in ("system/x", "all/x", "../escape", "BadRole/x", "executor:a:b/x", "executor:/x"):
+        for bad in (
+            "system/x",
+            "all/x",
+            "human:slot/x",
+            "user:slot/x",
+            "../escape",
+            "BadRole/x",
+            "executor:a:b/x",
+            "executor:/x",
+        ):
             with self.subTest(bad_session=bad):
                 self.assertFalse(coord.SESSION.fullmatch(bad), bad)
 
