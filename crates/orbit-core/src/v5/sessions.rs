@@ -554,6 +554,7 @@ pub fn unbind_role_with_action(
         state.recompute_revision()?;
         append_and_persist_task(&canonical, &state, &mut events, &ev)?;
     }
+    let _ = crate::v5::roster_seen::remove_roster_seen(&canonical, &req.task_id, &removed_seat_key);
 
     Ok(removed)
 }

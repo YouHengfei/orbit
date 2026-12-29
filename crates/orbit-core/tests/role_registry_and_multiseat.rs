@@ -115,11 +115,14 @@ fn multi_seat_bind_coexists_and_default_slot_keeps_anti_hijack() {
     let sessions = list_sessions(repo.path(), Some("demo")).unwrap();
     assert_eq!(sessions.len(), 4);
 
-    // Hot state.md projects multi-seat executors + compact extra roles without ROLE.md bodies.
+    // Hot state.md projects multi-seat executors + compact ## Team table without ROLE.md bodies.
     let hot = fs::read_to_string(repo.path().join(".orbit/tasks/demo/state.md")).unwrap();
     assert!(hot.contains("executor:backend/pi-1"));
     assert!(hot.contains("executor:ui/pi-2"));
-    assert!(hot.contains("- Extra roles: tracker (tracker/t1)"));
+    assert!(hot.contains("## Team"), "{hot}");
+    assert!(hot.contains("| Seat | Use when |"), "{hot}");
+    assert!(hot.contains("| tracker | Monitoring issues"), "{hot}");
+    assert!(!hot.contains("- Extra roles:"), "{hot}");
     assert!(!hot.contains("Do not edit source code."));
 
     // Unbinding one executor slot leaves sibling slot intact.

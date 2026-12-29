@@ -1,11 +1,16 @@
 //! Role-seat commands: bind, unbind, seats.
 
 use std::fs;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use orbit_actions::{NotifyAction, NotifyOutcome, infer_seat_from_next, notify_seat};
 use orbit_core::storage::{JsonlDirStorage, OpenMode};
 use orbit_core::v5::acp_catalog::find_acp_harness;
 use orbit_core::v5::roles::{RoleRegistry, SeatKey};
+use orbit_core::v5::roster_seen::{
+    RosterDelta, commit_roster_seen, compute_roster_delta, refresh_hot_state_md_locked,
+};
 use orbit_core::v5::schema::LivenessState;
 use orbit_core::v5::sessions::{
     BindRoleRequest, SessionRecord, TransportKind, UnbindRoleRequest, list_sessions,
@@ -157,6 +162,80 @@ pub(crate) fn resolve_bind_acp_session(
     }
 }
 
+/// Resolve a CLI caller (`--by <actor>` or `--role <role>`) to a bound `(seat_key, session_id)`
+/// on `task_id`, if any.
+pub(crate) fn resolve_observer_seat(
+    root: &Path,
+    task_id: &str,
+    actor_or_role: &str,
+) -> Option<(String, String)> {
+    let sessions = list_sessions(root, Some(task_id)).ok()?;
+    let trimmed = actor_or_role.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(exact) = sessions
+        .iter()
+        .find(|s| s.session_id.eq_ignore_ascii_case(trimmed))
+    {
+        return Some((exact.seat_key(), exact.session_id.clone()));
+    }
+    let seat_tok = infer_seat_from_next(trimmed)?;
+    let key = seat_tok.as_key();
+    if let Some(by_key) = sessions.iter().find(|s| s.seat_key() == key) {
+        return Some((by_key.seat_key(), by_key.session_id.clone()));
+    }
+    if !key.contains(':') {
+        let mut matches = sessions.iter().filter(|s| s.role == key);
+        let first = matches.next()?;
+        if matches.next().is_none() {
+            return Some((first.seat_key(), first.session_id.clone()));
+        }
+    }
+    None
+}
+
+/// Write-path helper for CLI commands (`handoff`, `notify`, `slice`): computes the caller's
+/// roster delta and refreshes `state.md` under lock when the team or `ROLE.md` changed.
+/// Call [`commit_cli_roster_delta`] ONLY after emitting output to the user/agent.
+pub(crate) fn prepare_cli_write_roster_delta(
+    root: &Path,
+    task_id: &str,
+    actor: &str,
+    lock_timeout: f64,
+) -> Option<(String, RosterDelta)> {
+    let (seat_key, session_id) = resolve_observer_seat(root, task_id, actor)?;
+    let delta = compute_roster_delta(root, task_id, &seat_key, &session_id).ok()?;
+    if delta.changed {
+        let _ = refresh_hot_state_md_locked(root, task_id, lock_timeout.min(1.0));
+    }
+    Some((seat_key, delta))
+}
+
+/// Persist the observer's `roster-seen` snapshot after CLI output has been emitted.
+pub(crate) fn commit_cli_roster_delta(
+    root: &Path,
+    task_id: &str,
+    seat_key: &str,
+    delta: &RosterDelta,
+) {
+    if let Some(ref snap) = delta.pending_snapshot {
+        let _ = commit_roster_seen(root, task_id, seat_key, snap);
+    }
+}
+
+/// Pure read-only helper for `orbit status --task <id> --role <r>`: computes the roster delta
+/// WITHOUT modifying `state.md`, `roster-seen/`, or acquiring any write locks.
+pub(crate) fn readonly_status_roster_delta(
+    root: &Path,
+    task_id: &str,
+    role_or_seat: &str,
+) -> Option<RosterDelta> {
+    let (seat_key, session_id) = resolve_observer_seat(root, task_id, role_or_seat)?;
+    let delta = compute_roster_delta(root, task_id, &seat_key, &session_id).ok()?;
+    delta.changed.then_some(delta)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_bind_command(
     root: &std::path::Path,
@@ -176,10 +255,12 @@ pub(crate) fn run_bind_command(
     host: Option<String>,
     pid: Option<u32>,
     replace: bool,
+    notify: bool,
     format: Option<OutputFormat>,
     acp_timeout: f64,
     lock_timeout: f64,
 ) -> Result<i32, OrbitError> {
+    let was_interactive_wizard = task.is_none() || role.is_none() || session.is_none();
     let resolved = resolve_bind_inputs(
         root,
         task,
@@ -465,31 +546,127 @@ pub(crate) fn run_bind_command(
             record.handle.as_deref().unwrap_or("")
         );
     }
-    match resolve_output_format(format) {
+    let effective_fmt = resolve_output_format(format);
+    let task_seats = list_sessions(&root, Some(&record.task_id)).unwrap_or_default();
+    let live_planner = if record.role != "planner" && record.role != "solo" {
+        task_seats
+            .iter()
+            .find(|s| s.role == "planner" && s.liveness == LivenessState::Live)
+            .cloned()
+    } else {
+        None
+    };
+
+    match effective_fmt {
         OutputFormat::Json => print_json(&record)?,
         OutputFormat::Text => {
             println!("{}", format_bind_text(&record));
-            if let Ok(registry) = RoleRegistry::load(&root, Some(&record.task_id))
-                && let Some(spec) = registry.get(&record.role)
-            {
-                println!("Role '{}': {}", spec.id, spec.description);
-            }
-            if record.role != "planner"
-                && record.role != "solo"
-                && let Ok(task_seats) = list_sessions(&root, Some(&record.task_id))
-                && let Some(planner) = task_seats
+            if let Ok(registry) = RoleRegistry::load(&root, Some(&record.task_id)) {
+                if let Some(spec) = registry.get(&record.role) {
+                    println!("Role '{}': {}", spec.id, spec.description);
+                    if !spec.brief.trim().is_empty() {
+                        println!("Brief: {}", spec.brief.trim());
+                    }
+                }
+                let seat_map: std::collections::BTreeMap<_, _> = task_seats
                     .iter()
-                    .find(|s| s.role == "planner" && s.liveness == LivenessState::Live)
-            {
-                println!(
-                    "Tip: planner '{}' is live; announce your seat with `orbit notify --task {} --to {} --by {} --msg \"Joined as {}\"`",
-                    planner.session_id,
-                    record.task_id,
-                    planner.seat_key(),
-                    record.session_id,
-                    record.seat_key()
-                );
+                    .map(|s| (s.seat_key(), s.to_role_seat()))
+                    .collect();
+                for peer_line in registry.bound_peers_guidance(&seat_map, Some(&record.seat_key()))
+                {
+                    println!("{peer_line}");
+                }
             }
+        }
+    }
+
+    // Seed this newly bound seat's initial roster-seen snapshot cleanly.
+    if let Ok(delta) = compute_roster_delta(
+        &root,
+        &record.task_id,
+        &record.seat_key(),
+        &record.session_id,
+    ) && let Some(ref snap) = delta.pending_snapshot
+    {
+        let _ = commit_roster_seen(&root, &record.task_id, &record.seat_key(), snap);
+    }
+
+    // Optionally notify a live planner: explicit `--notify`, OR interactive omitted-flags wizard
+    // confirmation (never prompts when explicit CLI flags are passed, avoiding PTY hangs).
+    if let Some(planner) = live_planner {
+        let should_notify = if notify {
+            true
+        } else if was_interactive_wizard
+            && effective_fmt == OutputFormat::Text
+            && io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+        {
+            print!(
+                "Notify live planner '{}' now to re-plan? [y/N]: ",
+                planner.session_id
+            );
+            let _ = io::stdout().flush();
+            let mut answer = String::new();
+            if io::stdin().read_line(&mut answer).is_ok() {
+                matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if should_notify {
+            match notify_seat(
+                &root,
+                NotifyAction {
+                    task_id: record.task_id.clone(),
+                    actor: record.session_id.clone(),
+                    target: planner.seat_key(),
+                    msg: format!(
+                        "Joined task as {} ({})",
+                        record.seat_key(),
+                        record.session_id
+                    ),
+                    force: false,
+                    op_id: None,
+                },
+                lock_timeout,
+            ) {
+                Ok(NotifyOutcome::Enqueued {
+                    ticket_id,
+                    target_seat,
+                    ..
+                }) => {
+                    if effective_fmt == OutputFormat::Text {
+                        println!("Notified planner ({target_seat}, ticket {ticket_id})");
+                    }
+                }
+                Ok(NotifyOutcome::HumanGateCard {
+                    reason_code,
+                    card_id,
+                    detail,
+                }) => {
+                    if effective_fmt == OutputFormat::Text {
+                        println!("Planner notify paused ({reason_code}, card {card_id}): {detail}");
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "WARN: failed to notify planner '{}': {e}",
+                        planner.session_id
+                    );
+                }
+            }
+        } else if effective_fmt == OutputFormat::Text {
+            println!(
+                "Tip: planner '{}' is live; announce your seat with `orbit notify --task {} --to {} --by {} --msg \"Joined as {}\"` (or pass `--notify` on bind)",
+                planner.session_id,
+                record.task_id,
+                planner.seat_key(),
+                record.session_id,
+                record.seat_key()
+            );
         }
     }
     Ok(0)
@@ -644,6 +821,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             host,
             pid,
             replace,
+            notify,
             format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
@@ -665,6 +843,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 host,
                 pid,
                 replace,
+                notify,
                 format,
                 acp_timeout,
                 lock_timeout,

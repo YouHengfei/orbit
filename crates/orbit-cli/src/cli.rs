@@ -359,6 +359,9 @@ pub(crate) enum Commands {
         pid: Option<u32>,
         #[arg(long)]
         replace: bool,
+        /// Immediately send an `orbit notify` ping to a live `planner` seat after binding
+        #[arg(long)]
+        notify: bool,
         /// Output format (defaults to readable text on a TTY, json when piped)
         #[arg(long, value_enum)]
         format: Option<OutputFormat>,

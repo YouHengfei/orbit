@@ -10,6 +10,7 @@ pub mod migrate;
 pub mod policy;
 pub mod projector;
 pub mod roles;
+pub mod roster_seen;
 pub mod schema;
 pub mod sessions;
 pub mod wire;

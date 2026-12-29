@@ -11,10 +11,10 @@ Read on demand for create/close, stage changes, claims, compaction, publish. Pat
 ## 2. Roles, plans and acceptance
 
 - **Modes & roles:** `cowork` (default: `orbit role list` — built-ins + 4-layer `ROLE.md`, multi-seat `<role>:<slot>` via `--slot`) or `solo` (end-to-end single session; uses claims). States: `ready`, `running`, `blocked`, `review`, `done`, `cancelled`; single `Next` owner; harness-agnostic.
-- **Planner:** Assume Executor is a weaker/faster model with narrower comprehension: Planner owns scope, design, core/complex implementation, and plans (revision, prerequisites, steps, scope, checks, evidence, stop/cleanup). Small/solo tasks skip stages.
+- **Planner:** Assume Executor is a weaker/faster model with narrower comprehension: Planner owns scope, design, core/complex implementation, and plans (revision, prerequisites, steps, scope, checks, evidence, stop/cleanup). Read `## Team`; assign matching seats (`handoff --to`/`notify --to`) or note skips. Small/solo tasks skip stages.
 - **Acceptance gate:** Before marking a coding task `ready`, Planner supplies an existing test command or new tests for critical/negative cases (prerequisites + expected) and confirms they fail for the intended reason on broken baseline where practical (else note limit). Exploration uses a bounded experiment+evidence.
-- **Executor / Review:** Executor owns delegated slices (`--write-scope`), tests, regressions, `runs/`; must not weaken checks without Planner approval. Stop/replan on invalidating findings. Planner treats Executor conclusions with reservation and independently verifies actual code diffs, assertions, raw outputs—Passing tests alone do not establish acceptance. Delegate audits to bound reviewer/custom seats.
-- **Handoff, notify & retire:** `handoff --to <seat>` transfers `Next` (sole completion barrier—never infer done from files/commits; stale `rev` wakes are no-ops). `notify --to <seat>` wakes without changing `Next`; `seat retire` retires seats.
+- **Executor / Review:** Executor owns delegated slices (`--write-scope`), tests, regressions, `runs/`; must not weaken checks without Planner approval. Stop/replan on invalidating findings. Planner treats Executor conclusions with reservation and independently verifies actual code diffs, assertions, raw outputs—Passing tests alone do not establish acceptance.
+- **Handoff, notify & retire:** `handoff --to <seat>` updates `Next` (sole completion barrier—never infer done from files/commits; stale `rev` wakes are no-ops). `notify --to <seat>` wakes without changing `Next`; `seat retire` retires seats.
 
 ## 3. Writing, deliverables and records
 
@@ -24,7 +24,7 @@ Read on demand for create/close, stage changes, claims, compaction, publish. Pat
 
 ## 4. Parallel work and claims
 
-- **Stay in the current checkout by default** for one task; isolate concurrent tasks via one worktree + branch (`--worktree`/`worktree add --task`, shared by seats; confirm path; editable `.venv` unisolated; remove at closure) and `--write-scope`.
+- **Stay in the current checkout by default** for one task; isolate concurrent tasks via worktree + branch (`--worktree`/`worktree add --task`, shared by seats; editable `.venv` unisolated; remove at closure) and `--write-scope`.
 - Scope ≠ ownership: map `shared/README.md`, claim via `orbit` (`--pid`/`--ttl`), release on stop. Promote assets to `shared/` and register. Never kill jobs or steal claims.
 
 ## 5. Git, closure and gates

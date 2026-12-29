@@ -7,6 +7,7 @@ use orbit_core::{OrbitError, resolve_root};
 use orbit_core::storage::Storage;
 
 use crate::cli::*;
+use crate::commands::seat::{commit_cli_roster_delta, prepare_cli_write_roster_delta};
 use crate::output::*;
 
 pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> {
@@ -52,10 +53,10 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         )
                     };
                     let (_state, updated_slice) = rw.upsert_slice(UpsertSliceRequest {
-                        task_id: task,
+                        task_id: task.clone(),
                         slice_id: slice,
                         title,
-                        actor: by,
+                        actor: by.clone(),
                         expected_attempt_id: expected_attempt,
                         assign_owner: owner.map(Some),
                         write_scope: write_scope.map(Some),
@@ -67,7 +68,23 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         msg,
                         op_id,
                     })?;
-                    print_json(&updated_slice)?;
+                    let roster_sync =
+                        prepare_cli_write_roster_delta(&root, &task, &by, lock_timeout);
+                    let mut val = serde_json::to_value(&updated_slice)
+                        .map_err(|e| OrbitError::invalid(format!("serialize slice: {e}")))?;
+                    if let Some((_, ref delta)) = roster_sync
+                        && delta.changed
+                        && let Some(obj) = val.as_object_mut()
+                    {
+                        obj.insert(
+                            "team_delta".to_string(),
+                            serde_json::to_value(delta).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                    print_json(&val)?;
+                    if let Some((ref seat_key, ref delta)) = roster_sync {
+                        commit_cli_roster_delta(&root, &task, seat_key, delta);
+                    }
                 }
                 SliceCommands::List { task, format } => {
                     let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;

@@ -20,7 +20,10 @@ use orbit_core::storage::Storage;
 
 use crate::cli::*;
 use crate::commands::interactive::{ask_offer_bind_after_init, resolve_init_task_inputs};
-use crate::commands::seat::{canonical_path_string, run_bind_command};
+use crate::commands::seat::{
+    canonical_path_string, commit_cli_roster_delta, prepare_cli_write_roster_delta,
+    readonly_status_roster_delta, run_bind_command,
+};
 use crate::format::{
     format_claim_text, format_decide_text, format_global_status_text, format_handoff_text,
     format_init_task_text, format_release_text, format_set_state_text, format_task_status_text,
@@ -42,15 +45,40 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             let root = resolve_root(cli.root.as_deref(), None)?;
             let effective_format = resolve_output_format(format);
             if let Some(task_id) = task {
-                let data = if is_v5_task(&root, &task_id) {
+                let is_v5 = is_v5_task(&root, &task_id);
+                let data = if is_v5 {
                     let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;
                     ro.task_status(&task_id, role.as_deref())?
                 } else {
                     read_task_status(&root, &task_id, role.as_deref())?
                 };
+                // Pure read-only roster delta (never writes state.md or roster-seen/).
+                let team_delta = if is_v5 {
+                    role.as_deref()
+                        .and_then(|r| readonly_status_roster_delta(&root, &task_id, r))
+                } else {
+                    None
+                };
                 match effective_format {
-                    OutputFormat::Text => println!("{}", format_task_status_text(&data)),
-                    OutputFormat::Json => print_json(&data)?,
+                    OutputFormat::Text => {
+                        println!("{}", format_task_status_text(&data));
+                        if let Some(notice) = team_delta.as_ref().and_then(|d| d.cli_notice()) {
+                            println!("Team note: {notice}");
+                        }
+                    }
+                    OutputFormat::Json => {
+                        let mut val = serde_json::to_value(&data)
+                            .map_err(|e| OrbitError::invalid(format!("serialize status: {e}")))?;
+                        if let Some(delta) = team_delta
+                            && let Some(obj) = val.as_object_mut()
+                        {
+                            obj.insert(
+                                "team_delta".to_string(),
+                                serde_json::to_value(&delta).unwrap_or(serde_json::Value::Null),
+                            );
+                        }
+                        print_json(&val)?;
+                    }
                 }
             } else {
                 if role.is_some() {
@@ -201,6 +229,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     None,
                     None,
                     false,
+                    false,
                     Some(OutputFormat::Text),
                     cli.acp_timeout(),
                     lock_timeout,
@@ -262,6 +291,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     lock_timeout,
                 )?;
                 let cur = outcome.state;
+                let roster_sync = prepare_cli_write_roster_delta(
+                    &root,
+                    &cur.task_id,
+                    &outcome.event.actor,
+                    lock_timeout,
+                );
                 match resolve_output_format(format) {
                     OutputFormat::Text => {
                         println!(
@@ -273,6 +308,11 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                                 &outcome.wake
                             )
                         );
+                        if let Some((_, ref delta)) = roster_sync
+                            && let Some(notice) = delta.cli_notice()
+                        {
+                            println!("  {notice}");
+                        }
                     }
                     OutputFormat::Json => {
                         let mut payload = json!({
@@ -284,6 +324,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                             "stage": cur.stage,
                             "next": cur.next,
                         });
+                        if let Some((_, ref delta)) = roster_sync
+                            && delta.changed
+                        {
+                            payload["team_delta"] =
+                                serde_json::to_value(delta).unwrap_or(serde_json::Value::Null);
+                        }
 
                         match outcome.wake {
                             WakeOutcome::NotEvaluated => {}
@@ -317,6 +363,9 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
 
                         print_json(&payload)?;
                     }
+                }
+                if let Some((ref seat_key, ref delta)) = roster_sync {
+                    commit_cli_roster_delta(&root, &cur.task_id, seat_key, delta);
                 }
             } else {
                 let bridge = CoordBridge::new(root, lock_timeout);

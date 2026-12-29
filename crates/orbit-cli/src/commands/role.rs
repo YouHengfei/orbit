@@ -9,6 +9,7 @@ use orbit_core::{OrbitError, resolve_root};
 use serde_json::json;
 
 use crate::cli::*;
+use crate::commands::seat::{commit_cli_roster_delta, prepare_cli_write_roster_delta};
 use crate::output::*;
 
 fn print_role_list_text(roles: &[orbit_core::v5::roles::RoleSpec]) {
@@ -200,7 +201,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 &root,
                 NotifyAction {
                     task_id: task.clone(),
-                    actor: by,
+                    actor: by.clone(),
                     target: target.clone(),
                     msg,
                     force,
@@ -208,6 +209,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 },
                 lock_timeout,
             )?;
+            let roster_sync = prepare_cli_write_roster_delta(&root, &task, &by, lock_timeout);
             match outcome {
                 NotifyOutcome::Enqueued {
                     ticket_id,
@@ -217,18 +219,27 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     max_hops,
                     event_id,
                 } => match resolve_output_format(format) {
-                    OutputFormat::Json => print_json(&json!({
-                        "status": "enqueued",
-                        "ticket_id": ticket_id,
-                        "task": task,
-                        "target_role": target_role,
-                        "target_seat": target_seat,
-                        "session_id": target_seat,
-                        "hop_count": hop_count,
-                        "max_hops": max_hops,
-                        "event_id": event_id,
-                        "force": force,
-                    }))?,
+                    OutputFormat::Json => {
+                        let mut payload = json!({
+                            "status": "enqueued",
+                            "ticket_id": ticket_id,
+                            "task": task,
+                            "target_role": target_role,
+                            "target_seat": target_seat,
+                            "session_id": target_seat,
+                            "hop_count": hop_count,
+                            "max_hops": max_hops,
+                            "event_id": event_id,
+                            "force": force,
+                        });
+                        if let Some((_, ref delta)) = roster_sync
+                            && delta.changed
+                        {
+                            payload["team_delta"] =
+                                serde_json::to_value(delta).unwrap_or(serde_json::Value::Null);
+                        }
+                        print_json(&payload)?;
+                    }
                     OutputFormat::Text => {
                         let target_label = if target.contains(':') {
                             target.as_str()
@@ -245,6 +256,11 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                             hop_count,
                             max_hops
                         );
+                        if let Some((_, ref delta)) = roster_sync
+                            && let Some(notice) = delta.cli_notice()
+                        {
+                            println!("  {notice}");
+                        }
                     }
                 },
                 NotifyOutcome::HumanGateCard {
@@ -252,18 +268,35 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     card_id,
                     detail,
                 } => match resolve_output_format(format) {
-                    OutputFormat::Json => print_json(&json!({
-                        "status": "human_gate_card",
-                        "task": task,
-                        "target": target,
-                        "reason_code": reason_code,
-                        "card_id": card_id,
-                        "detail": detail,
-                    }))?,
+                    OutputFormat::Json => {
+                        let mut payload = json!({
+                            "status": "human_gate_card",
+                            "task": task,
+                            "target": target,
+                            "reason_code": reason_code,
+                            "card_id": card_id,
+                            "detail": detail,
+                        });
+                        if let Some((_, ref delta)) = roster_sync
+                            && delta.changed
+                        {
+                            payload["team_delta"] =
+                                serde_json::to_value(delta).unwrap_or(serde_json::Value::Null);
+                        }
+                        print_json(&payload)?;
+                    }
                     OutputFormat::Text => {
                         println!("Notify paused ({reason_code}, card {card_id}): {detail}");
+                        if let Some((_, ref delta)) = roster_sync
+                            && let Some(notice) = delta.cli_notice()
+                        {
+                            println!("  {notice}");
+                        }
                     }
                 },
+            }
+            if let Some((ref seat_key, ref delta)) = roster_sync {
+                commit_cli_roster_delta(&root, &task, seat_key, delta);
             }
             Ok(0)
         }

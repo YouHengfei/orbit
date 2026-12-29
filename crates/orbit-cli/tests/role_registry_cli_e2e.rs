@@ -1016,3 +1016,194 @@ fn peer_awareness_status_guidance_bind_tip_and_review_handoff_hint() {
     let err_txt = String::from_utf8_lossy(&unsafe_unbind.stderr);
     assert!(err_txt.contains("seat_owns_next"), "{err_txt}");
 }
+
+#[test]
+fn team_awareness_readonly_status_cli_write_delta_bind_notify_and_retire_cleanup() {
+    let area = TempArea::new("team_awareness_e2e");
+    init_task(&area, "team_cli");
+    let pid = std::process::id().to_string();
+
+    // 1. Bind live planner -> seeds planner's initial empty snapshot.
+    let bind_p = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "team_cli",
+            "--role",
+            "planner",
+            "--session",
+            "planner/p1",
+            "--transport",
+            "external_card",
+            "--pid",
+            &pid,
+            "--format",
+            "text",
+        ],
+    );
+    assert!(bind_p.status.success());
+    let bind_p_txt = String::from_utf8_lossy(&bind_p.stdout);
+    assert!(bind_p_txt.contains("Brief:"), "{bind_p_txt}");
+    let planner_snap = area
+        .root
+        .join(".orbit/tasks/team_cli/roster-seen/planner.json");
+    assert!(
+        planner_snap.is_file(),
+        "bind must seed observer baseline snapshot"
+    );
+    let snap_before_status = fs::read_to_string(&planner_snap).unwrap();
+
+    // 2. Mid-task bind reviewer:security -> silent by default (no notify), prints Brief + peer planner.
+    let bind_r = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "team_cli",
+            "--role",
+            "reviewer",
+            "--slot",
+            "security",
+            "--session",
+            "reviewer:security/r1",
+            "--transport",
+            "external_card",
+            "--pid",
+            &pid,
+            "--format",
+            "text",
+        ],
+    );
+    assert!(bind_r.status.success());
+    let bind_r_txt = String::from_utf8_lossy(&bind_r.stdout);
+    assert!(bind_r_txt.contains("Brief:"), "{bind_r_txt}");
+    assert!(
+        bind_r_txt.contains("Bound peer planner (planner/p1, live):"),
+        "{bind_r_txt}"
+    );
+    let rev_snap = area
+        .root
+        .join(".orbit/tasks/team_cli/roster-seen/reviewer__security.json");
+    assert!(rev_snap.is_file());
+
+    // 3. Read-only `orbit status --task team_cli --role planner` shows Team note WITHOUT mutating disk!
+    let status_out = orbit(
+        &area,
+        &[
+            "status", "--task", "team_cli", "--role", "planner", "--format", "text",
+        ],
+    );
+    assert!(status_out.status.success());
+    let status_txt = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_txt.contains("Team note: Team changed: +reviewer:security."),
+        "{status_txt}"
+    );
+    assert_eq!(
+        fs::read_to_string(&planner_snap).unwrap(),
+        snap_before_status,
+        "read-only `orbit status` MUST NOT write roster-seen snapshot"
+    );
+
+    // 4. Write-path `orbit handoff` surfaces Team changed once and commits planner's snapshot.
+    let ho1 = orbit(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "team_cli",
+            "--by",
+            "planner/p1",
+            "--state",
+            "running",
+            "--msg",
+            "Start planning",
+            "--no-wake",
+            "--format",
+            "text",
+        ],
+    );
+    assert!(ho1.status.success());
+    let ho1_txt = String::from_utf8_lossy(&ho1.stdout);
+    assert!(
+        ho1_txt.contains("Team changed: +reviewer:security. Read ## Team before assigning work."),
+        "{ho1_txt}"
+    );
+    // Second handoff produces NO duplicate reminder.
+    let ho2 = orbit(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "team_cli",
+            "--by",
+            "planner/p1",
+            "--state",
+            "running",
+            "--msg",
+            "Continue work",
+            "--no-wake",
+            "--format",
+            "text",
+        ],
+    );
+    assert!(ho2.status.success());
+    assert!(
+        !String::from_utf8_lossy(&ho2.stdout).contains("Team changed:"),
+        "second handoff should be silent once snapshot committed"
+    );
+
+    // 5. `orbit bind --notify` explicitly pings live planner.
+    let bind_t = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "team_cli",
+            "--role",
+            "tracker",
+            "--session",
+            "tracker/t1",
+            "--transport",
+            "external_card",
+            "--pid",
+            &pid,
+            "--notify",
+            "--format",
+            "text",
+        ],
+    );
+    assert!(bind_t.status.success());
+    let bind_t_txt = String::from_utf8_lossy(&bind_t.stdout);
+    assert!(
+        bind_t_txt.contains("Notified planner (planner/p1"),
+        "{bind_t_txt}"
+    );
+
+    // 6. Retiring reviewer:security deletes its roster-seen snapshot file cleanly.
+    let ret = orbit(
+        &area,
+        &[
+            "seat",
+            "retire",
+            "--task",
+            "team_cli",
+            "--seat",
+            "reviewer:security",
+            "--by",
+            "planner/p1",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        ret.status.success(),
+        "retire failed: {}",
+        String::from_utf8_lossy(&ret.stderr)
+    );
+    assert!(
+        !rev_snap.exists(),
+        "retiring seat must delete roster-seen/reviewer__security.json"
+    );
+}

@@ -496,6 +496,30 @@ pub fn build_ticket_prompt(
     summary: &str,
     board_revision: &str,
 ) -> String {
+    build_ticket_prompt_with_suffix(
+        kind,
+        task_id,
+        role,
+        from_actor,
+        summary,
+        board_revision,
+        None,
+    )
+}
+
+/// Build the single-line (`<= 240` chars) inbox prompt with an optional compact `team_suffix`
+/// (e.g. ` | Team: +reviewer:security (see ## Team)`). Reserves `team_suffix`'s length BEFORE
+/// truncating `summary` so the 240-char clamp never clips the team delta suffix.
+pub fn build_ticket_prompt_with_suffix(
+    kind: &str,
+    task_id: &str,
+    role: &str,
+    from_actor: &str,
+    summary: &str,
+    board_revision: &str,
+    team_suffix: Option<&str>,
+) -> String {
+    const MAX_PROMPT_CHARS: usize = 240;
     let kind_label = match kind.trim().to_ascii_lowercase().as_str() {
         "notify" => "notify",
         _ => "wake",
@@ -506,15 +530,54 @@ pub fn build_ticket_prompt(
     } else {
         format!(" (rev {rev_short})")
     };
-    let short_summary = truncate_single_line(summary, 120);
-    let prompt = WAKE_PROMPT_TEMPLATE
+    let clean_suffix = team_suffix
+        .map(str::trim_end)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let single = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let normalized = if single.starts_with('|') {
+                format!(" {single}")
+            } else {
+                format!(" | {single}")
+            };
+            truncate_single_line(&normalized, 65)
+        });
+    let suffix_len = clean_suffix
+        .as_deref()
+        .map(|s| s.chars().count())
+        .unwrap_or(0);
+    let base_without_summary = WAKE_PROMPT_TEMPLATE
+        .replace("{kind}", kind_label)
+        .replace("{task_id}", task_id)
+        .replace("{role}", role)
+        .replace("{rev_tag}", &rev_tag)
+        .replace("{from_actor}", from_actor)
+        .replace("{short_summary}", "");
+    let base_len = base_without_summary.chars().count();
+    let summary_budget = MAX_PROMPT_CHARS
+        .saturating_sub(base_len)
+        .saturating_sub(suffix_len)
+        .min(120);
+    let short_summary = if summary_budget >= 4 {
+        truncate_single_line(summary, summary_budget)
+    } else {
+        String::new()
+    };
+    let mut prompt = WAKE_PROMPT_TEMPLATE
         .replace("{kind}", kind_label)
         .replace("{task_id}", task_id)
         .replace("{role}", role)
         .replace("{rev_tag}", &rev_tag)
         .replace("{from_actor}", from_actor)
         .replace("{short_summary}", &short_summary);
-    truncate_single_line(&prompt, 240)
+    if let Some(suf) = clean_suffix {
+        prompt.push_str(&suf);
+    }
+    if prompt.chars().count() <= MAX_PROMPT_CHARS {
+        prompt
+    } else {
+        truncate_single_line(&prompt, MAX_PROMPT_CHARS)
+    }
 }
 
 /// Split a `cmd:<program> <args...>` handle into argv tokens (respecting single/double quotes).

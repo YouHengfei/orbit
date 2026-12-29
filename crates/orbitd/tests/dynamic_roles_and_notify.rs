@@ -485,3 +485,220 @@ async fn sibling_seats_receive_isolated_wakes_without_cross_superseding() {
     assert_eq!(effects[&wake_ticket].status, EffectStatus::Delivered);
     assert_eq!(effects[&notify_ticket].status, EffectStatus::Delivered);
 }
+
+#[tokio::test]
+async fn coalesced_notify_never_downgrades_pending_wake_ticket() {
+    let area = TempArea::new("wake-beats-notify");
+    let root = area.root();
+    setup_always_on_task(root, "prio_task");
+    bind_seat(root, "prio_task", "executor:backend", "executor/b1", "%91");
+
+    // Enqueue a handoff `wake` first, then a later `notify` for the exact same seat.
+    let wake_id = match wake_role(
+        root,
+        WakeRoleAction {
+            task_id: "prio_task".to_string(),
+            actor: "planner/p1".to_string(),
+            target_role: "executor:backend".to_string(),
+            summary: "Implement auth endpoint".to_string(),
+            ticket_prefix: None,
+            trust_file: None,
+            force: false,
+        },
+        5.0,
+    )
+    .expect("enqueue wake")
+    {
+        WakeRoleOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued wake, got {other:?}"),
+    };
+    let notify_id = match notify_seat(
+        root,
+        notify_action(
+            "prio_task",
+            "executor:backend",
+            "Also check rate limit header",
+        ),
+        5.0,
+    )
+    .expect("enqueue notify")
+    {
+        NotifyOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued notify, got {other:?}"),
+    };
+
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let cfg = LaneConfig::new(root).with_transport(
+        TransportKind::TmuxPane,
+        Arc::new(RecordingTransport {
+            delivered: capture.clone(),
+            busy: Arc::new(AtomicBool::new(false)),
+        }),
+    );
+    let report = run_tick(&cfg).await.expect("run_tick");
+
+    let deliveries = capture.lock().unwrap().clone();
+    assert_eq!(
+        deliveries.len(),
+        1,
+        "batch must coalesce into 1 delivery: {deliveries:?}; outcomes={:?}",
+        report.lane_outcomes
+    );
+    let (delivered_id, delivered_seat, delivered_prompt) = &deliveries[0];
+    assert_eq!(
+        delivered_id, &wake_id,
+        "primary delivered ticket must remain the wake ticket, not notify"
+    );
+    assert_eq!(delivered_seat, "executor/b1");
+    assert!(
+        delivered_prompt.starts_with("[Orbit wake task=prio_task role=executor"),
+        "prompt must preserve [Orbit wake ...] prefix: {delivered_prompt}"
+    );
+    assert!(
+        delivered_prompt.contains("Implement auth endpoint"),
+        "prompt must keep handoff summary: {delivered_prompt}"
+    );
+    assert!(
+        delivered_prompt.contains("Also check rate limit header"),
+        "prompt must include appended notify summary: {delivered_prompt}"
+    );
+
+    let effects = EffectJournal::latest_by_ticket(&EffectJournal::read_all(root).unwrap());
+    assert_eq!(effects[&wake_id].status, EffectStatus::Delivered);
+    assert_eq!(effects[&notify_id].status, EffectStatus::Superseded);
+}
+
+#[tokio::test]
+async fn orbitd_appends_team_delta_within_240_chars_and_commits_snapshot_only_after_delivered() {
+    let area = TempArea::new("roster-delta-wake");
+    let root = area.root();
+    setup_always_on_task(root, "team_task");
+    bind_seat(root, "team_task", "planner", "planner/p1", "%11");
+    bind_seat(root, "team_task", "executor:backend", "executor/b1", "%12");
+
+    // Seed planner's initial snapshot with only executor:backend.
+    let initial = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "team_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    orbit_core::v5::roster_seen::commit_roster_seen(
+        root,
+        "team_task",
+        "planner",
+        initial.pending_snapshot.as_ref().unwrap(),
+    )
+    .unwrap();
+
+    // Mid-task: bind reviewer:security and edit reviewer ROLE.md description.
+    bind_seat(root, "team_task", "reviewer:security", "reviewer/s1", "%13");
+    orbit_core::v5::roles::register_role_file(
+        root,
+        orbit_core::v5::roles::RoleScope::Repo,
+        None,
+        None,
+        "reviewer",
+        "Auth, permissions, and token handling audits",
+        "Audit auth.",
+    )
+    .unwrap();
+
+    // Enqueue a wake to planner with a very long (>140 char) summary so we verify 240-char
+    // budgeting preserves `| Team: +reviewer:security (see ## Team)` verbatim.
+    let long_summary = "Please review login flow changes across token validator, middleware, cookie flags, session rotation, and error handling before releasing".to_string();
+    let wake_id = match wake_role(
+        root,
+        WakeRoleAction {
+            task_id: "team_task".to_string(),
+            actor: "executor/b1".to_string(),
+            target_role: "planner".to_string(),
+            summary: long_summary,
+            ticket_prefix: None,
+            trust_file: None,
+            force: false,
+        },
+        5.0,
+    )
+    .expect("wake planner")
+    {
+        WakeRoleOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+
+    // 1. First tick while planner is BUSY (Deferred) -> snapshot MUST NOT advance!
+    let busy_flag = Arc::new(AtomicBool::new(true));
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let cfg_busy = LaneConfig::new(root).with_transport(
+        TransportKind::TmuxPane,
+        Arc::new(RecordingTransport {
+            delivered: capture.clone(),
+            busy: busy_flag.clone(),
+        }),
+    );
+    let r1 = run_tick(&cfg_busy).await.expect("deferred tick");
+    assert!(
+        r1.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == wake_id && o.status == EffectStatus::Deferred),
+        "expected Deferred outcome: {:?}",
+        r1.lane_outcomes
+    );
+    let still_pending = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "team_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    assert!(
+        still_pending.changed && still_pending.added == vec!["reviewer:security"],
+        "snapshot must NOT update on Deferred delivery: {still_pending:?}"
+    );
+
+    // 2. Second tick once planner is idle -> Delivered with <=240 char prompt keeping Team suffix,
+    //    updated state.md ## Team, and committed snapshot!
+    busy_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    let r2 = run_tick(&cfg_busy).await.expect("delivered tick");
+    assert!(
+        r2.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == wake_id && o.status == EffectStatus::Delivered),
+        "expected Delivered outcome: {:?}",
+        r2.lane_outcomes
+    );
+    let deliveries = capture.lock().unwrap().clone();
+    assert_eq!(deliveries.len(), 1);
+    let prompt = &deliveries[0].2;
+    assert!(
+        prompt.chars().count() <= 240,
+        "prompt exceeded 240 chars ({}): {prompt}",
+        prompt.chars().count()
+    );
+    assert!(
+        prompt.contains("| Team: +reviewer:security (see ## Team)"),
+        "prompt must preserve full Team suffix: {prompt}"
+    );
+
+    // state.md refreshed with updated ROLE.md description under ## Team.
+    let board = std::fs::read_to_string(root.join(".orbit/tasks/team_task/state.md")).unwrap();
+    assert!(board.contains("## Team"), "{board}");
+    assert!(
+        board.contains("| reviewer:security | Auth, permissions, and token handling audits |"),
+        "{board}"
+    );
+
+    // Snapshot now committed -> no more delta!
+    let after = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "team_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    assert!(
+        !after.changed,
+        "snapshot must be committed after Delivered: {after:?}"
+    );
+}

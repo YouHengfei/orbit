@@ -72,33 +72,6 @@ fn render_hot_state_md_inner(
     }
     let reviewer_val = role_or_seats(&state.reviewer, state, "reviewer", "(optional)");
     out.push_str(&format!("- Reviewer: {reviewer_val}\n"));
-    let extra_raw: Vec<(&String, &crate::v5::schema::RoleSeat)> = state
-        .seats
-        .iter()
-        .filter(|(_, s)| {
-            !matches!(
-                s.role.as_str(),
-                "planner" | "executor" | "reviewer" | "solo"
-            )
-        })
-        .collect();
-    if !extra_raw.is_empty() {
-        let registry = root
-            .and_then(|r| crate::v5::roles::RoleRegistry::load(r, Some(&state.task_id)).ok())
-            .unwrap_or_else(crate::v5::roles::RoleRegistry::builtins_only);
-        let extra_seats: Vec<String> = extra_raw
-            .into_iter()
-            .map(|(k, s)| match registry.get(&s.role) {
-                Some(spec) if !spec.description.trim().is_empty() => format!(
-                    "{k} ({}) — {}",
-                    s.session_id,
-                    crate::common::sanitize_line(&spec.description, 120)
-                ),
-                _ => format!("{k} ({})", s.session_id),
-            })
-            .collect();
-        out.push_str(&format!("- Extra roles: {}\n", extra_seats.join("; ")));
-    }
     out.push_str(&format!(
         "- Next: {}\n",
         non_empty_or(&state.next, "(unassigned)")
@@ -132,6 +105,26 @@ fn render_hot_state_md_inner(
     }
     if !state.blocked_by.is_empty() {
         out.push_str(&format!("- Blocked by / Unblock: {}\n", state.blocked_by));
+    }
+
+    let show_team_table =
+        !state.seats.is_empty() && !(state.mode == TaskMode::Solo && state.seats.len() <= 1);
+    if show_team_table {
+        let registry = root
+            .and_then(|r| crate::v5::roles::RoleRegistry::load(r, Some(&state.task_id)).ok())
+            .unwrap_or_else(crate::v5::roles::RoleRegistry::builtins_only);
+        out.push_str("\n## Team\n");
+        out.push_str("| Seat | Use when |\n|---|---|\n");
+        for (seat_key, seat) in &state.seats {
+            let desc = registry
+                .get(&seat.role)
+                .map(|spec| crate::common::sanitize_line(&spec.description, 120))
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| format!("Custom role '{}'", seat.role));
+            let cell_seat = seat_key.replace('|', "\\|");
+            let cell_desc = desc.replace('|', "\\|");
+            out.push_str(&format!("| {cell_seat} | {cell_desc} |\n"));
+        }
     }
 
     if !state.slices.is_empty() {

@@ -265,41 +265,50 @@ pub fn builtin_roles() -> Vec<RoleSpec> {
     vec![
         RoleSpec {
             id: "planner".to_string(),
-            description: "Own scope, plans, core code, and acceptance verification".to_string(),
+            description: "Scope, design, plans, core code, task splits, or final acceptance"
+                .to_string(),
             status: RoleStatus::Active,
-            brief: "Own scope, design, core code, and explicit stage plans. Check bound peers on the task; split parallel work into slices with explicit owners, dispatch review/specialist audits to bound reviewer/custom seats instead of doing them solo, verify actual diffs and raw test outputs before accepting, and route via `orbit handoff` (transfer Next) or `orbit notify` (parallel ping).".to_string(),
+            brief: "Before splitting or assigning work, read ## Team in state.md. If a bound seat's \"Use when\" matches the work, assign it to that seat. Use `orbit handoff --to <seat>` to transfer ownership; use `orbit notify --to <seat>` for parallel or advisory work while you remain the owner. If you intentionally skip a matching seat, state why in one line. Own scope, core code, plans, and verify actual diffs and raw test outputs before accepting."
+                .to_string(),
             scope: RoleScope::Builtin,
             source_path: None,
         },
         RoleSpec {
             id: "executor".to_string(),
-            description: "Execute bounded delegated slices, checks, and raw evidence".to_string(),
+            description: "Bounded implementation slices, test runs, benchmarks, or raw evidence"
+                .to_string(),
             status: RoleStatus::Active,
-            brief: "Execute only your assigned slice or handoff within its write scope. Never weaken acceptance checks without planner approval; stop on invalidating findings and report raw command evidence back to planner.".to_string(),
+            brief: "Execute only your assigned slice or handoff within its write scope. Never weaken acceptance checks without planner approval; stop on invalidating findings and report raw command evidence back to planner."
+                .to_string(),
             scope: RoleScope::Builtin,
             source_path: None,
         },
         RoleSpec {
             id: "reviewer".to_string(),
-            description: "Independent read-only audit of diffs and evidence".to_string(),
+            description: "Independent read-only audit of diffs, tests, security, or edge cases"
+                .to_string(),
             status: RoleStatus::Active,
-            brief: "Do not edit source code. Independently inspect actual diffs, test assertions, negative cases, and raw command outputs against acceptance criteria. Return PASS | WARN | BLOCK with file:line evidence.".to_string(),
+            brief: "Do not edit source code. Independently inspect actual diffs, test assertions, negative cases, and raw command outputs against acceptance criteria. Return PASS | WARN | BLOCK with file:line evidence."
+                .to_string(),
             scope: RoleScope::Builtin,
             source_path: None,
         },
         RoleSpec {
             id: "tracker".to_string(),
-            description: "Monitor issues, PRs, CI checks, stale claims, and run logs".to_string(),
+            description: "Monitoring issues, PRs, CI runs, stale claims, or run logs".to_string(),
             status: RoleStatus::Active,
-            brief: "Do not edit source code. Monitor external issues, pull requests, CI runs, stale claims, and task logs; report concise status updates via `orbit notify` or open Decision Cards when human attention is needed.".to_string(),
+            brief: "Do not edit source code. Monitor external issues, pull requests, CI runs, stale claims, and task logs; report concise status updates via `orbit notify` or open Decision Cards when human attention is needed."
+                .to_string(),
             scope: RoleScope::Builtin,
             source_path: None,
         },
         RoleSpec {
             id: "solo".to_string(),
-            description: "Single-session end-to-end task ownership".to_string(),
+            description: "Single-session end-to-end ownership of planning, code, and checks"
+                .to_string(),
             status: RoleStatus::Active,
-            brief: "Own planning, implementation, verification, claims, and board updates end-to-end in a single session; label self-checks clearly and escalate human gates explicitly.".to_string(),
+            brief: "Own planning, implementation, verification, claims, and board updates end-to-end in a single session; label self-checks clearly and escalate human gates explicitly."
+                .to_string(),
             scope: RoleScope::Builtin,
             source_path: None,
         },

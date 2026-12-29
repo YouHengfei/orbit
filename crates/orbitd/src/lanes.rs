@@ -11,6 +11,9 @@ use orbit_core::root::validate_canonical_root;
 use orbit_core::storage::{EventQuery, JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
 use orbit_core::v5::now_board_timestamp;
 use orbit_core::v5::roles::{SeatKey, is_valid_inbox_role};
+use orbit_core::v5::roster_seen::{
+    commit_roster_seen, compute_roster_delta, refresh_hot_state_md_locked,
+};
 use orbit_core::v5::schema::{
     DecisionCardKind, EventKind, ExecutionMode, InboxMessage, LivenessState, V5_INBOX_DIR,
 };
@@ -22,7 +25,7 @@ use crate::effect_log::{EffectJournal, EffectRecord, EffectStatus, infer_defer_r
 use crate::hooks::{HookEvent, run_transition_hooks};
 use crate::remote::{RemoteWakePayload, execute_remote_wake};
 use crate::transport::{
-    DeliveryStatus, ReadinessState, WakeContext, WakeTransport, build_ticket_prompt,
+    DeliveryStatus, ReadinessState, WakeContext, WakeTransport, build_ticket_prompt_with_suffix,
     default_transport_for, split_shell_words,
 };
 
@@ -617,43 +620,74 @@ async fn process_role_lane(
     let mut local_effects = initial_effects;
     let effective_force = tickets.iter().any(|t| t.force);
 
-    // Coalesce multiple pending wake tickets for the same `(task_id, role, target_seat)`: retire
-    // all older tickets as `Superseded` and deliver only the latest ticket (preserving `force` if
-    // any ticket in the coalesced batch requested `--force`).
+    if tickets.is_empty() {
+        return outcomes;
+    }
+
+    // Coalesce multiple pending tickets for the same `(task_id, role, target_seat)`:
+    // If both `wake` and `notify` exist in the same batch, keep the latest `wake` as primary
+    // (never let a late `notify` downgrade a pending handoff `wake`!) and append the latest
+    // `notify` summary/count onto the primary summary. Supersede all non-primary tickets.
+    let primary_idx = tickets
+        .iter()
+        .rposition(|t| t.kind == "wake")
+        .unwrap_or(tickets.len() - 1);
+    let primary_id = tickets[primary_idx].id.clone();
+    let mut ticket = tickets[primary_idx].clone();
+    if effective_force {
+        ticket.force = true;
+    }
+
     if tickets.len() > 1 {
-        let latest_id = tickets.last().map(|t| t.id.clone()).unwrap_or_default();
-        for older in &tickets[..tickets.len() - 1] {
+        let mut notify_count: usize = 0;
+        let mut latest_notify_summary: Option<String> = None;
+        for (idx, item) in tickets.iter().enumerate() {
+            if idx == primary_idx {
+                continue;
+            }
+            if item.kind == "notify" {
+                notify_count += 1;
+                if !item.summary.trim().is_empty() {
+                    latest_notify_summary = Some(item.summary.trim().to_string());
+                }
+            }
             let outcome = record_superseded(
                 &cfg,
                 &root,
-                older,
+                item,
                 &role,
-                older.target_seat.as_deref(),
+                item.target_seat.as_deref(),
                 "coalesced",
-                format!("superseded by newer ticket '{latest_id}'"),
+                format!("superseded by ticket '{primary_id}'"),
                 &mut local_effects,
             );
             outcomes.push(outcome);
         }
+        if ticket.kind == "wake" && notify_count > 0 {
+            if let Some(ns) = latest_notify_summary {
+                if notify_count > 1 {
+                    ticket.summary = format!("{} | +{notify_count} notices: {ns}", ticket.summary);
+                } else {
+                    ticket.summary = format!("{} | Notice: {ns}", ticket.summary);
+                }
+            }
+        } else if ticket.kind == "notify" && notify_count > 0 {
+            let total_notices = notify_count + 1;
+            ticket.summary = format!("({total_notices} notices) {}", ticket.summary);
+        }
     }
 
-    if let Some(latest_ticket) = tickets.last() {
-        let mut ticket = latest_ticket.clone();
-        if effective_force {
-            ticket.force = true;
-        }
-        let outcome = process_single_ticket(
-            &cfg,
-            &root,
-            &role,
-            &ticket,
-            &sessions,
-            &mut local_effects,
-            prior_consecutive_defers,
-        )
-        .await;
-        outcomes.push(outcome);
-    }
+    let outcome = process_single_ticket(
+        &cfg,
+        &root,
+        &role,
+        &ticket,
+        &sessions,
+        &mut local_effects,
+        prior_consecutive_defers,
+    )
+    .await;
+    outcomes.push(outcome);
     outcomes
 }
 
@@ -823,13 +857,27 @@ async fn process_single_ticket(
         .await;
     };
 
-    let prompt_text = build_ticket_prompt(
+    let seat_key_str = seat.seat_key();
+    let roster_delta =
+        compute_roster_delta(root, &ticket.task_id, &seat_key_str, &seat.session_id).ok();
+    let (team_suffix, pending_roster_snap) = match roster_delta {
+        Some(delta) => {
+            if delta.changed {
+                let _ = refresh_hot_state_md_locked(root, &ticket.task_id, 0.25);
+            }
+            (delta.prompt_suffix(), delta.pending_snapshot)
+        }
+        None => (None, None),
+    };
+
+    let prompt_text = build_ticket_prompt_with_suffix(
         &ticket.kind,
         &ticket.task_id,
         role,
         &ticket.from_actor,
         &ticket.summary,
         &ticket.board_revision,
+        team_suffix.as_deref(),
     );
 
     // Handle remote/unverifiable seats via capability-gated wire handshake when explicitly configured;
@@ -914,6 +962,9 @@ async fn process_single_ticket(
                     };
                     let _ = EffectJournal::append(root, &delivered, cfg.timeout_secs);
                     local_effects.push(delivered);
+                    if let Some(ref snap) = pending_roster_snap {
+                        let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
+                    }
                     let _ = run_transition_hooks(
                         root,
                         HookEvent::OnWake,
@@ -1195,6 +1246,9 @@ async fn process_single_ticket(
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
+            if let Some(ref snap) = pending_roster_snap {
+                let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
+            }
             let _ = run_transition_hooks(
                 root,
                 HookEvent::OnWake,
@@ -1261,6 +1315,9 @@ async fn process_single_ticket(
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
+            if let Some(ref snap) = pending_roster_snap {
+                let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
+            }
             LaneOutcome {
                 role: role.to_string(),
                 ticket_id: ticket.id.clone(),

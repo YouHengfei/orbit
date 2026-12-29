@@ -652,3 +652,95 @@ fn sibling_seat_handoff_wakes_and_retire_ignores_non_owner_session_mention() {
     assert_eq!(retired.seat_key, "executor:backend");
     assert_eq!(retired.new_next, None);
 }
+
+#[test]
+fn handoff_to_updates_state_next_and_notify_rejects_self_before_event() {
+    let fixture = Fixture::new("defects-1-and-3");
+    fixture.seed_task("defect_task");
+    fixture.bind_seat("defect_task", "planner", "planner/p1");
+    fixture.bind_seat("defect_task", "executor:backend", "executor:backend/e1");
+    fixture.bind_seat("defect_task", "executor:ui", "executor:ui/e2");
+
+    // Defect 1: `handoff --to executor:backend` without `--next` MUST update `state.next`.
+    let out = handoff(
+        &fixture.root,
+        HandoffAction {
+            task_id: "defect_task".to_string(),
+            actor: "planner/p1".to_string(),
+            msg: "Assign backend work".to_string(),
+            expected_revision: None,
+            state: Some(WorkState::Ready),
+            stage: None,
+            next: None,
+            blocked_by: None,
+            decisions: Vec::new(),
+            op_id: None,
+            inbox_target_role: None,
+            wake_policy: WakeTriggerPolicy::AutoAlwaysOn,
+            next_role: Some("executor:backend".to_string()),
+            trust_file: None,
+        },
+        2.0,
+    )
+    .expect("handoff with next_role succeeds");
+    assert_eq!(out.state.next, "executor:backend");
+    assert!(matches!(
+        out.wake,
+        WakeOutcome::Enqueued {
+            ref session_id,
+            ..
+        } if session_id == "executor:backend/e1"
+    ));
+
+    // Defect 3: self-notify must fail BEFORE appending any EventKind::Notify event.
+    let ro = JsonlDirStorage::open(&fixture.root, OpenMode::ReadOnly).unwrap();
+    let events_before = ro
+        .get_events("defect_task", &EventQuery::default())
+        .unwrap()
+        .len();
+    let err = notify_seat(
+        &fixture.root,
+        NotifyAction {
+            task_id: "defect_task".to_string(),
+            actor: "executor:backend/e1".to_string(),
+            target: "executor:backend".to_string(),
+            msg: "Ping myself".to_string(),
+            force: false,
+            op_id: None,
+        },
+        2.0,
+    )
+    .expect_err("self-notify must fail");
+    assert_eq!(err.code, 2);
+    assert!(err.message.contains("cannot notify self"), "{err}");
+    let events_after = ro
+        .get_events("defect_task", &EventQuery::default())
+        .unwrap()
+        .len();
+    assert_eq!(
+        events_before, events_after,
+        "rejected self-notify must not append EventKind::Notify"
+    );
+
+    // Sibling slot notify (`executor:backend` -> `executor:ui`) MUST still succeed.
+    let sibling = notify_seat(
+        &fixture.root,
+        NotifyAction {
+            task_id: "defect_task".to_string(),
+            actor: "executor:backend/e1".to_string(),
+            target: "executor:ui".to_string(),
+            msg: "API schema ready".to_string(),
+            force: false,
+            op_id: None,
+        },
+        2.0,
+    )
+    .expect("sibling slot notify succeeds");
+    assert!(matches!(
+        sibling,
+        NotifyOutcome::Enqueued {
+            ref target_seat,
+            ..
+        } if target_seat == "executor:ui/e2"
+    ));
+}

@@ -262,6 +262,7 @@ pub fn handoff(
     }
     let head_before = rw.get_task(&req.task_id)?.head_event_id;
     let expected_rev_provided = req.expected_revision.is_some();
+    let effective_next = req.next.or_else(|| next_seat_norm.clone());
     let (mut cur, event) = rw.apply_handoff(HandoffV5Request {
         task_id: req.task_id.clone(),
         actor: req.actor.clone(),
@@ -269,7 +270,7 @@ pub fn handoff(
         expected_revision: req.expected_revision,
         state: req.state,
         stage: req.stage,
-        next: req.next,
+        next: effective_next,
         blocked_by: req.blocked_by,
         evidence: Vec::new(),
         op_id: req.op_id.clone(),
@@ -870,6 +871,62 @@ pub fn notify_seat(
         )));
     }
     let sessions = list_sessions(root, Some(&req.task_id))?;
+
+    // Guard against self-notify BEFORE writing `EventKind::Notify`: compare by resolved
+    // `seat_key` / `session_id` so sibling slots (`executor:backend` -> `executor:ui`) still
+    // work while same-seat self-pings fail cleanly with exit 2.
+    let caller_seat = infer_seat_from_next(&req.actor);
+    let caller_seat_key = caller_seat.as_ref().map(|s| s.as_key());
+    let mut preview_seats = initial_task.seats.clone();
+    for s in &sessions {
+        preview_seats.insert(s.seat_key(), s.to_role_seat());
+    }
+    let resolved_target_seat = if let Some(exact) = preview_seats.get(&req.target) {
+        Some(exact)
+    } else if !req.target.contains(':') {
+        let role_matches: Vec<&orbit_core::v5::schema::RoleSeat> = preview_seats
+            .values()
+            .filter(|s| s.role == req.target)
+            .collect();
+        match role_matches.as_slice() {
+            [only] => Some(*only),
+            many => {
+                let live_only: Vec<&orbit_core::v5::schema::RoleSeat> = many
+                    .iter()
+                    .copied()
+                    .filter(|s| s.liveness == LivenessState::Live)
+                    .collect();
+                if live_only.len() == 1 {
+                    Some(live_only[0])
+                } else {
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    };
+    let is_self_notify = caller_seat_key.as_deref() == Some(req.target.as_str())
+        || resolved_target_seat.is_some_and(|seat| {
+            seat.session_id.eq_ignore_ascii_case(&req.actor)
+                || caller_seat_key
+                    .as_deref()
+                    .is_some_and(|ck| ck == seat.seat_key())
+        });
+    if is_self_notify {
+        let mut details = Map::new();
+        details.insert(
+            "code".to_string(),
+            serde_json::json!("notify_self_forbidden"),
+        );
+        details.insert("actor".to_string(), serde_json::json!(req.actor));
+        details.insert("target".to_string(), serde_json::json!(req.target));
+        return Err(OrbitError::invalid(format!(
+            "cannot notify self: target '{}' resolves to caller '{}'",
+            req.target, req.actor
+        ))
+        .with_details(details));
+    }
 
     let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
     let head_before = initial_task.head_event_id.clone();
