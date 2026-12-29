@@ -285,6 +285,69 @@ pub fn build_existing_install_picker(lang: UiLang) -> SingleSelectState {
     }
 }
 
+/// One-confirmation Recommended Setup picker for fresh installs (or Reconfigure).
+pub fn build_quickstart_install_picker(lang: UiLang) -> SingleSelectState {
+    match lang {
+        UiLang::En => SingleSelectState::new(
+            "Orbit Recommended Setup (1 confirmation)",
+            vec![
+                ChoiceItem {
+                    id: "install".into(),
+                    label: "Install recommended setup".into(),
+                    badge: Some("Recommended".into()),
+                    description: Some(
+                        "core skills · orbit tui · auto wake transport · auto-wake default".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "customize".into(),
+                    label: "Customize step-by-step".into(),
+                    badge: None,
+                    description: Some(
+                        "Change language, skill profile, harnesses, TUI options, or wake transport"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "cancel".into(),
+                    label: "Cancel".into(),
+                    badge: None,
+                    description: Some("Leave everything untouched".into()),
+                },
+            ],
+            0,
+        ),
+        UiLang::Zh => SingleSelectState::new(
+            "Orbit 推荐配置（一键确认）",
+            vec![
+                ChoiceItem {
+                    id: "install".into(),
+                    label: "安装推荐配置".into(),
+                    badge: Some("推荐".into()),
+                    description: Some(
+                        "核心技能 · orbit tui · 自动唤醒传输 · 默认 auto-wake".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "customize".into(),
+                    label: "逐步自定义".into(),
+                    badge: None,
+                    description: Some(
+                        "修改语言、技能档位、目标工具、TUI 选项或默认唤醒传输".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "cancel".into(),
+                    label: "取消退出".into(),
+                    badge: None,
+                    description: Some("不做任何更改".into()),
+                },
+            ],
+            0,
+        ),
+    }
+}
+
 /// Localized 1-line description for each embedded Orbit skill.
 pub fn skill_description(name: &str, lang: UiLang) -> &'static str {
     match (name, lang) {
@@ -814,6 +877,39 @@ pub fn run_guided_install_wizard(
         }
     }
 
+    // Fresh install or Reconfigure: lead with a concise 1-confirmation Recommended Setup screen.
+    {
+        let lang = defaults.initial_lang;
+        writeln!(err)?;
+        print_quickstart_summary(&mut err, lang, defaults)?;
+        let mut quickstart = build_quickstart_install_picker(lang);
+        if !run_single_select_tty(&mut quickstart, lang, ascii)? {
+            return Err(OrbitError::invalid(cancel_msg(lang)));
+        }
+        match quickstart.selected_id().unwrap_or("install") {
+            "install" => {
+                let harnesses = if defaults.default_harnesses.is_empty() {
+                    defaults.detected_harnesses.clone()
+                } else {
+                    defaults.default_harnesses.clone()
+                };
+                return Ok(GuidedInstallOutcome {
+                    language: lang,
+                    profile: "core".to_string(),
+                    harnesses,
+                    skills: skills_for_profile("core"),
+                    enable_tui_popup: defaults.default_tui_popup,
+                    enable_global_router: true,
+                    save_acp_harnesses: true,
+                    default_transport: "auto".to_string(),
+                    dry_run: false,
+                });
+            }
+            "customize" => {}
+            _ => return Err(OrbitError::invalid(cancel_msg(lang))),
+        }
+    }
+
     loop {
         writeln!(err)?;
         if ascii {
@@ -943,6 +1039,54 @@ pub fn run_guided_install_wizard(
     }
 }
 
+fn print_quickstart_summary(
+    out: &mut impl Write,
+    lang: UiLang,
+    defaults: &GuidedInstallDefaults,
+) -> io::Result<()> {
+    let detected = if defaults.detected_harnesses.is_empty() {
+        match lang {
+            UiLang::En => "(none detected)".to_string(),
+            UiLang::Zh => "（未检测到）".to_string(),
+        }
+    } else {
+        defaults.detected_harnesses.join(", ")
+    };
+    let harnesses = if defaults.default_harnesses.is_empty() {
+        &defaults.detected_harnesses
+    } else {
+        &defaults.default_harnesses
+    };
+    let selected_harnesses = if harnesses.is_empty() {
+        detected.clone()
+    } else {
+        harnesses.join(", ")
+    };
+    match lang {
+        UiLang::En => {
+            writeln!(out, "Recommended setup summary:")?;
+            writeln!(out, "  Language:           English (en)")?;
+            writeln!(out, "  Detected harnesses: {detected}")?;
+            writeln!(out, "  Harnesses:          {selected_harnesses}")?;
+            writeln!(out, "  Skills:             core (4 core lifecycle skills)")?;
+            writeln!(out, "  UI / TUI:           orbit tui")?;
+            writeln!(out, "  Wake transport:     auto")?;
+            writeln!(out, "  Execution mode:     auto-wake")?;
+        }
+        UiLang::Zh => {
+            writeln!(out, "推荐配置摘要：")?;
+            writeln!(out, "  界面语言：         中文 (zh)")?;
+            writeln!(out, "  检测到的工具：     {detected}")?;
+            writeln!(out, "  目标工具：         {selected_harnesses}")?;
+            writeln!(out, "  技能档位：         core（4 个核心生命周期技能）")?;
+            writeln!(out, "  TUI 控制台：       orbit tui")?;
+            writeln!(out, "  默认唤醒传输：     auto")?;
+            writeln!(out, "  任务执行模式：     auto-wake")?;
+        }
+    }
+    Ok(())
+}
+
 fn cancel_msg(lang: UiLang) -> &'static str {
     match lang {
         UiLang::En => "installation cancelled by user",
@@ -1041,7 +1185,7 @@ impl Drop for RawModeGuard {
     }
 }
 
-fn run_single_select_tty(
+pub fn run_single_select_tty(
     state: &mut SingleSelectState,
     lang: UiLang,
     ascii: bool,
@@ -1422,6 +1566,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn quickstart_install_picker_has_three_options_and_recommended_default() {
+        for lang in [UiLang::En, UiLang::Zh] {
+            let p = build_quickstart_install_picker(lang);
+            assert_eq!(p.items.len(), 3, "quickstart must have 3 options");
+            assert_eq!(p.cursor, 0, "recommended install must be default index 0");
+            assert_eq!(p.selected_id(), Some("install"));
+            assert_eq!(p.items[1].id, "customize");
+            assert_eq!(p.items[2].id, "cancel");
+            for item in &p.items {
+                assert!(!item.label.trim().is_empty());
+            }
+        }
+        let en = build_quickstart_install_picker(UiLang::En);
+        assert!(en.title.contains("Recommended"));
+        assert!(en.items[0].label.contains("Install recommended setup"));
+        assert_eq!(en.items[0].badge.as_deref(), Some("Recommended"));
+        assert!(en.items[1].label.contains("Customize step-by-step"));
+        assert_eq!(en.items[2].label, "Cancel");
+
+        let zh = build_quickstart_install_picker(UiLang::Zh);
+        assert!(zh.title.contains("推荐"));
+        assert!(zh.items[0].label.contains("安装推荐配置"));
+        assert_eq!(zh.items[0].badge.as_deref(), Some("推荐"));
+        assert!(zh.items[1].label.contains("逐步自定义"));
+        assert_eq!(zh.items[2].label, "取消退出");
     }
 
     #[test]

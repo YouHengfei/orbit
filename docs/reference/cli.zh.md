@@ -2,7 +2,7 @@
 
 几乎所有 `orbit` 命令均支持 `--root <ROOT>`（默认依次读取 `ORBIT_TARGET_ROOT`、向上查找 `ORBIT.md`/`.orbit/` 或 Git common dir）、`--timeout <秒>` 与 `--format json | text`。
 
-直接运行无参数的 `orbit` 可查看当前工作区摘要或快速上手卡片；运行 `orbit <子命令> --help` 查看完整参数。所有配置文件说明见 [配置文件说明](configuration.md)。
+直接运行无参数的 `orbit` 可查看当前工作区摘要或快速上手卡片；运行 `orbit <子命令> --help` 查看完整参数。按真实流程串起日常命令与脚本用法可阅读 [CLI 工作流指南](../guides/cli-workflow.md)。所有配置文件说明见 [配置文件说明](configuration.md)。
 
 ---
 

@@ -1,6 +1,6 @@
 # First Task
 
-This guide walks you from a clean install to running your **first real task** with Orbit — using **`/create-task`** and **`/bind-task`** inside your coding agent, with **`auto-wake`** ready from day one.
+This guide walks you from a clean install to running your **first real task** with Orbit — using **`/create-task`** and **`/bind-task`** inside your coding agent, with **`auto-wake`** ready from day one. Prefer the shell-first route or working without skills? Follow the [CLI Workflow Guide](../guides/cli-workflow.md).
 
 ---
 

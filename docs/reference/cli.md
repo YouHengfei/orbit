@@ -2,7 +2,7 @@
 
 Every `orbit` command supports `--root <ROOT>` (auto-detected via `ORBIT_TARGET_ROOT`, ancestor `ORBIT.md`/`.orbit/`, or Git common dir) and `--timeout <SECS>`. Most commands support `--format json | text`.
 
-Run `orbit` with no subcommand for a quick workspace overview / getting-started card, or `orbit <command> --help` for full option details. See [Configuration Files](configuration.md) for all `~/.config/orbit/` and `.orbit/` config files.
+Run `orbit` with no subcommand for a quick workspace overview / getting-started card, or `orbit <command> --help` for full option details. For a task-oriented walkthrough of everyday commands and scripting, see the [CLI Workflow Guide](../guides/cli-workflow.md). See [Configuration Files](configuration.md) for all `~/.config/orbit/` and `.orbit/` config files.
 
 ---
 

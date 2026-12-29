@@ -82,6 +82,7 @@ plugins:
             ACP Always-On Wake-Ups: ACP Always-On 自动唤醒
             Wake-Up Mechanics & Terminals: 唤醒机制与终端行为
             Skills Kit: 技能集
+            CLI Workflow Guide: CLI 工作流指南
             Reference: 参考手册
             CLI Reference: CLI 命令参考
             Configuration Files: 配置文件说明
@@ -117,6 +118,7 @@ nav:
       - ACP Always-On Wake-Ups: guides/acp-always-on.md
       - Wake-Up Mechanics & Terminals: transport/wake-up.md
       - Skills Kit: guides/skills.md
+      - CLI Workflow Guide: guides/cli-workflow.md
   - Reference:
       - CLI Reference: reference/cli.md
       - Configuration Files: reference/configuration.md

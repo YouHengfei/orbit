@@ -433,7 +433,84 @@ pub fn normalize_language(raw: &str) -> Result<String, OrbitError> {
     }
 }
 
-/// Resolve active UI/guide language: `ORBIT_LANG` env -> repo `settings.json` -> global `settings.json` -> `"en"`.
+/// Parse a POSIX/BCP-47 system locale (e.g. `zh_CN.UTF-8`, `zh-Hans`, `en_US.UTF-8`)
+/// into a supported UI language. Returns `None` for `C`, `POSIX`, empty, or unsupported locales.
+fn locale_to_language(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed.split(['.', '@']).next().unwrap_or("").trim();
+    if base.is_empty() {
+        return None;
+    }
+    let lower = base.to_ascii_lowercase();
+    if lower == "c" || lower == "posix" || lower.starts_with("c_") || lower.starts_with("posix_") {
+        return None;
+    }
+    match lower.split(['_', '-']).next().unwrap_or("") {
+        "zh" => Some("zh"),
+        _ => Some("en"),
+    }
+}
+
+fn detect_system_language_from(
+    lc_all: Option<&str>,
+    lc_messages: Option<&str>,
+    lang: Option<&str>,
+) -> Option<&'static str> {
+    [lc_all, lc_messages, lang]
+        .into_iter()
+        .flatten()
+        .find_map(locale_to_language)
+}
+
+#[cfg(windows)]
+fn windows_user_default_locale_name() -> Option<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultLocaleName(lplocale: *mut u16, cchlocale: i32) -> i32;
+    }
+    // LOCALE_NAME_MAX_LENGTH is 85 on Windows.
+    let mut buf = [0u16; 85];
+    // SAFETY: `buf` is writable for its full length and the API writes at most that many UTF-16 units.
+    let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    if len <= 0 || len as usize > buf.len() {
+        return None;
+    }
+    let len = len as usize;
+    let slice = if buf[len - 1] == 0 {
+        &buf[..len - 1]
+    } else {
+        &buf[..len]
+    };
+    Some(String::from_utf16_lossy(slice))
+}
+
+/// Detect the operating-system UI language: `"zh"` for Chinese (`zh*`) locales, `"en"` otherwise.
+///
+/// Checks `LC_ALL`, `LC_MESSAGES`, and `LANG` (ignoring `C` / `POSIX`), then on Windows falls back
+/// to `kernel32!GetUserDefaultLocaleName` when the locale environment variables are absent.
+pub fn detect_system_language() -> &'static str {
+    let lc_all = std::env::var("LC_ALL").ok();
+    let lc_messages = std::env::var("LC_MESSAGES").ok();
+    let lang = std::env::var("LANG").ok();
+    if let Some(detected) =
+        detect_system_language_from(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
+    {
+        return detected;
+    }
+    #[cfg(windows)]
+    if let Some(locale) = windows_user_default_locale_name()
+        && let Some(detected) = locale_to_language(&locale)
+    {
+        return detected;
+    }
+    "en"
+}
+
+/// Resolve active UI/guide language:
+/// `ORBIT_LANG` env -> repo `settings.json` -> global `settings.json` -> `detect_system_language()`.
 pub fn resolve_ui_language(root: Option<&Path>) -> String {
     if let Ok(env_val) = std::env::var("ORBIT_LANG")
         && let Ok(norm) = normalize_language(&env_val)
@@ -453,7 +530,7 @@ pub fn resolve_ui_language(root: Option<&Path>) -> String {
     {
         return norm;
     }
-    "en".to_string()
+    detect_system_language().to_string()
 }
 
 /// Load global Orbit settings from `~/.config/orbit/settings.json` (respecting `ORBIT_CONFIG_DIR`).
@@ -992,5 +1069,37 @@ mod tests {
                 "learn-from-target".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn system_language_detection_parses_locales_and_env_precedence() {
+        assert_eq!(locale_to_language("zh_CN.UTF-8"), Some("zh"));
+        assert_eq!(locale_to_language("zh-Hans"), Some("zh"));
+        assert_eq!(locale_to_language("zh_TW.Big5@euro"), Some("zh"));
+        assert_eq!(locale_to_language("en_US.UTF-8"), Some("en"));
+        assert_eq!(locale_to_language("C"), None);
+        assert_eq!(locale_to_language("POSIX"), None);
+        assert_eq!(locale_to_language("C.UTF-8"), None);
+        assert_eq!(locale_to_language(""), None);
+        assert_eq!(locale_to_language("   "), None);
+        assert_eq!(locale_to_language("fr_FR.UTF-8"), Some("en"));
+
+        assert_eq!(
+            detect_system_language_from(Some("C"), Some("POSIX"), Some("zh_CN.UTF-8")),
+            Some("zh")
+        );
+        assert_eq!(
+            detect_system_language_from(
+                Some("zh_CN.UTF-8"),
+                Some("en_US.UTF-8"),
+                Some("en_US.UTF-8")
+            ),
+            Some("zh")
+        );
+        assert_eq!(
+            detect_system_language_from(Some("en_US.UTF-8"), None, Some("zh_CN.UTF-8")),
+            Some("en")
+        );
+        assert_eq!(detect_system_language_from(None, None, None), None);
     }
 }
