@@ -56,7 +56,7 @@
 === "macOS / Linux"
 
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Windows（PowerShell）"

@@ -710,11 +710,16 @@ class ReleaseContractTests(unittest.TestCase):
             "Expand-Archive",
             "orbit.exe",
             "Invoke-WebRequest",
+            "-UseBasicParsing",
+            "ORBIT_VERSION",
+            "Tls12",
             "-NoSetup",
             'GetEnvironmentVariable("Path", "User")',
             'SetEnvironmentVariable("Path", $NewUserPath, "User")',
         ):
             self.assertIn(required, script)
+        # Never call `exit 0` (kills host PowerShell window under `irm ... | iex`).
+        self.assertNotIn("exit 0", lower)
         self.assertIn("exit 3", lower)
         self.assertGreaterEqual(lower.count("exit 3"), 2)
 

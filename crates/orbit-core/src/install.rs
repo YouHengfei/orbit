@@ -338,6 +338,12 @@ pub struct GlobalSettingsV5 {
     /// Optional preferred UI/guide language (`"en"` or `"zh"`, default `"en"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Global default wake execution mode for new tasks (`auto-wake` / `always_on` by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_execution_mode: Option<crate::v5::schema::ExecutionMode>,
+    /// Explicit human consent to auto-start `orbitd` when launching `orbit tui` (default `None` / ask).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_auto_start: Option<bool>,
     pub skills: Vec<String>,
     #[serde(default)]
     pub enable_tui_popup: bool,
@@ -346,6 +352,40 @@ pub struct GlobalSettingsV5 {
     #[serde(default = "default_true")]
     pub enable_local_index: bool,
     pub updated_at: String,
+}
+
+impl GlobalSettingsV5 {
+    fn empty() -> Self {
+        Self {
+            schema_version: 1,
+            orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+            harnesses: Vec::new(),
+            acp_harnesses: Vec::new(),
+            acp_profiles: BTreeMap::new(),
+            transport: TransportSettingsV5::default(),
+            live_history_lines: None,
+            live_show_thoughts: None,
+            language: None,
+            default_execution_mode: None,
+            daemon_auto_start: None,
+            skills: Vec::new(),
+            enable_tui_popup: false,
+            enable_global_router: false,
+            enable_local_index: true,
+            updated_at: now_board_timestamp(),
+        }
+    }
+}
+
+/// Effective startup policy for `orbitd` when opening `orbit tui` in an initialized workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonStartupPolicy {
+    /// Prompt the user via the `orbitd Health Check` modal (default; never starts without consent).
+    Ask,
+    /// User previously consented to always start `orbitd` automatically.
+    Always,
+    /// User opted out of startup prompts for this project.
+    Never,
 }
 
 fn default_true() -> bool {
@@ -400,6 +440,12 @@ pub struct RepoSettingsV5 {
     /// Optional repo-local UI/guide language override (`"en"` or `"zh"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Optional repo-local default wake execution mode override (`auto-wake` / `manual`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_execution_mode: Option<crate::v5::schema::ExecutionMode>,
+    /// Optional per-project `orbitd` startup prompt policy (`"ask"` | `"always"` | `"never"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_prompt: Option<String>,
     #[serde(default = "default_true")]
     pub autoload: bool,
 }
@@ -415,9 +461,80 @@ impl Default for RepoSettingsV5 {
             live_history_lines: None,
             live_show_thoughts: None,
             language: None,
+            default_execution_mode: None,
+            daemon_prompt: None,
             autoload: true,
         }
     }
+}
+
+/// Resolve default wake execution mode for new tasks and startup checks:
+/// repo `.orbit/settings.json` -> global `~/.config/orbit/settings.json` -> `AlwaysOn` (`auto-wake`).
+pub fn resolve_default_execution_mode(root: Option<&Path>) -> crate::v5::schema::ExecutionMode {
+    if let Some(root) = root
+        && let Some(repo) = load_repo_settings(root)
+        && let Some(mode) = repo.default_execution_mode
+    {
+        return mode;
+    }
+    if let Some(global) = load_global_settings()
+        && let Some(mode) = global.default_execution_mode
+    {
+        return mode;
+    }
+    crate::v5::schema::ExecutionMode::default()
+}
+
+/// Resolve the `orbitd` startup policy for `root`:
+/// per-repo `daemon_prompt` (`"never"` / `"always"` / `"ask"`) -> global `daemon_auto_start` -> `Ask`.
+pub fn resolve_daemon_startup_policy(root: &Path) -> DaemonStartupPolicy {
+    if let Some(repo) = load_repo_settings(root)
+        && let Some(raw) = repo.daemon_prompt.as_deref()
+    {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "never" | "off" | "false" | "no" => return DaemonStartupPolicy::Never,
+            "always" | "auto" | "true" | "yes" => return DaemonStartupPolicy::Always,
+            "ask" | "prompt" => return DaemonStartupPolicy::Ask,
+            _ => {}
+        }
+    }
+    if let Some(global) = load_global_settings()
+        && global.daemon_auto_start == Some(true)
+    {
+        return DaemonStartupPolicy::Always;
+    }
+    DaemonStartupPolicy::Ask
+}
+
+/// Persist explicit global consent to auto-start `orbitd` when launching `orbit tui`.
+pub fn save_global_daemon_auto_start(always: bool) -> Result<PathBuf, OrbitError> {
+    let paths = OrbitGlobalPaths::resolve(None);
+    let mut settings = load_global_settings().unwrap_or_else(GlobalSettingsV5::empty);
+    settings.daemon_auto_start = Some(always);
+    settings.updated_at = now_board_timestamp();
+    write_atomic_json(&paths.settings_file, &settings)?;
+    Ok(paths.settings_file)
+}
+
+/// Persist per-project `orbitd` startup prompt preference (`"ask"` | `"always"` | `"never"`)
+/// into `<root>/.orbit/settings.json`.
+pub fn save_repo_daemon_prompt(root: &Path, policy: &str) -> Result<PathBuf, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
+    let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+    let norm = match policy.trim().to_ascii_lowercase().as_str() {
+        "never" | "off" | "false" | "no" => "never",
+        "always" | "auto" | "true" | "yes" => "always",
+        "ask" | "prompt" => "ask",
+        other => {
+            return Err(OrbitError::invalid(format!(
+                "unsupported daemon_prompt '{other}'; expected ask, always, or never"
+            )));
+        }
+    };
+    settings.daemon_prompt = Some(norm.to_string());
+    write_atomic_json(&path, &settings)?;
+    Ok(path)
 }
 
 /// Normalize UI/guide language code (`en` or `zh`).
@@ -541,22 +658,7 @@ pub fn save_acp_harnesses(
         return Ok(path);
     }
     let paths = OrbitGlobalPaths::resolve(None);
-    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
-        schema_version: 1,
-        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-        harnesses: Vec::new(),
-        acp_harnesses: Vec::new(),
-        acp_profiles: BTreeMap::new(),
-        transport: TransportSettingsV5::default(),
-        live_history_lines: None,
-        live_show_thoughts: None,
-        language: None,
-        skills: Vec::new(),
-        enable_tui_popup: false,
-        enable_global_router: false,
-        enable_local_index: true,
-        updated_at: now_board_timestamp(),
-    });
+    let mut settings = load_global_settings().unwrap_or_else(GlobalSettingsV5::empty);
     settings.acp_harnesses = acp_harnesses;
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
@@ -626,22 +728,7 @@ pub fn save_acp_profile(
         return Ok(path);
     }
     let paths = OrbitGlobalPaths::resolve(None);
-    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
-        schema_version: 1,
-        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-        harnesses: Vec::new(),
-        acp_harnesses: Vec::new(),
-        acp_profiles: BTreeMap::new(),
-        transport: TransportSettingsV5::default(),
-        live_history_lines: None,
-        live_show_thoughts: None,
-        language: None,
-        skills: Vec::new(),
-        enable_tui_popup: false,
-        enable_global_router: false,
-        enable_local_index: true,
-        updated_at: now_board_timestamp(),
-    });
+    let mut settings = load_global_settings().unwrap_or_else(GlobalSettingsV5::empty);
     match profile {
         Some(p) if !p.is_empty() => {
             settings.acp_profiles.insert(harness.to_string(), p);
@@ -713,22 +800,7 @@ pub fn save_live_display_config(
         return Ok(path);
     }
     let paths = OrbitGlobalPaths::resolve(None);
-    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
-        schema_version: 1,
-        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-        harnesses: Vec::new(),
-        acp_harnesses: Vec::new(),
-        acp_profiles: BTreeMap::new(),
-        transport: TransportSettingsV5::default(),
-        live_history_lines: None,
-        live_show_thoughts: None,
-        language: None,
-        skills: Vec::new(),
-        enable_tui_popup: false,
-        enable_global_router: false,
-        enable_local_index: true,
-        updated_at: now_board_timestamp(),
-    });
+    let mut settings = load_global_settings().unwrap_or_else(GlobalSettingsV5::empty);
     if let Some(h) = history_lines {
         settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
     }
@@ -874,22 +946,7 @@ pub fn save_transport_default(
         return Ok(path);
     }
     let paths = OrbitGlobalPaths::resolve(None);
-    let mut settings = load_global_settings_strict()?.unwrap_or_else(|| GlobalSettingsV5 {
-        schema_version: 1,
-        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-        harnesses: Vec::new(),
-        acp_harnesses: Vec::new(),
-        acp_profiles: BTreeMap::new(),
-        transport: TransportSettingsV5::default(),
-        live_history_lines: None,
-        live_show_thoughts: None,
-        language: None,
-        skills: Vec::new(),
-        enable_tui_popup: false,
-        enable_global_router: false,
-        enable_local_index: true,
-        updated_at: now_board_timestamp(),
-    });
+    let mut settings = load_global_settings_strict()?.unwrap_or_else(GlobalSettingsV5::empty);
     settings.transport.default = normalized;
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
@@ -938,22 +995,7 @@ pub fn save_transport_settings(
         return Ok(path);
     }
     let paths = OrbitGlobalPaths::resolve(None);
-    let mut settings = load_global_settings_strict()?.unwrap_or_else(|| GlobalSettingsV5 {
-        schema_version: 1,
-        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-        harnesses: Vec::new(),
-        acp_harnesses: Vec::new(),
-        acp_profiles: BTreeMap::new(),
-        transport: TransportSettingsV5::default(),
-        live_history_lines: None,
-        live_show_thoughts: None,
-        language: None,
-        skills: Vec::new(),
-        enable_tui_popup: false,
-        enable_global_router: false,
-        enable_local_index: true,
-        updated_at: now_board_timestamp(),
-    });
+    let mut settings = load_global_settings_strict()?.unwrap_or_else(GlobalSettingsV5::empty);
     settings.transport = transport;
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
@@ -1021,6 +1063,8 @@ pub struct InstallGlobalReport {
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_transport: Option<String>,
+    #[serde(default)]
+    pub default_execution_mode: crate::v5::schema::ExecutionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux_popup_snippet: Option<String>,
     pub written_paths: Vec<String>,
@@ -1158,6 +1202,11 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
     let effective_default_transport = resolved_transport.default.clone();
     let preserved_live_history = existing_global.as_ref().and_then(|g| g.live_history_lines);
     let preserved_live_thoughts = existing_global.as_ref().and_then(|g| g.live_show_thoughts);
+    let resolved_exec_mode = existing_global
+        .as_ref()
+        .and_then(|g| g.default_execution_mode)
+        .unwrap_or_default();
+    let preserved_daemon_auto_start = existing_global.as_ref().and_then(|g| g.daemon_auto_start);
     let resolved_lang = match req.language.as_deref() {
         Some(l) => Some(normalize_language(l)?),
         None => existing_global.and_then(|g| g.language),
@@ -1172,6 +1221,8 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         live_history_lines: preserved_live_history,
         live_show_thoughts: preserved_live_thoughts,
         language: resolved_lang.clone(),
+        default_execution_mode: Some(resolved_exec_mode),
+        daemon_auto_start: preserved_daemon_auto_start,
         skills: skills.clone(),
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
@@ -1203,6 +1254,7 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         enable_local_index: req.enable_local_index,
         language: resolved_lang,
         default_transport: effective_default_transport,
+        default_execution_mode: resolved_exec_mode,
         tmux_popup_snippet,
         written_paths,
     })

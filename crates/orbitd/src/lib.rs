@@ -181,7 +181,14 @@ pub struct DaemonLoopOptions {
     pub trust_file: Option<PathBuf>,
 }
 
-/// Run the `orbitd` async polling loop (bounded when `max_ticks` is `Some`, or until Ctrl-C).
+fn daemon_stop_sentinel(canonical: &Path, pid: u32) -> PathBuf {
+    canonical
+        .join(".orbit")
+        .join("daemon")
+        .join(format!("stop.{pid}"))
+}
+
+/// Run the `orbitd` async polling loop (bounded when `max_ticks` is `Some`, or until Ctrl-C / stop sentinel).
 pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>, OrbitError> {
     let canonical = validate_canonical_root(&opts.root)?;
     let pid_info = DaemonPidInfo {
@@ -191,6 +198,8 @@ pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>,
         poll_ms: opts.poll_ms.max(25),
         version: env!("CARGO_PKG_VERSION").to_string(),
     };
+    let stop_sentinel = daemon_stop_sentinel(&canonical, pid_info.pid);
+    let _ = std::fs::remove_file(&stop_sentinel);
     EffectJournal::write_pid_file(&canonical, &pid_info)?;
 
     if opts.max_ticks.is_none() {
@@ -232,8 +241,15 @@ pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>,
         {
             break;
         }
+        if stop_sentinel.exists() {
+            break;
+        }
         tokio::select! {
-            _ = tokio::time::sleep(poll) => {}
+            _ = tokio::time::sleep(poll) => {
+                if stop_sentinel.exists() {
+                    break;
+                }
+            }
             _ = tokio::signal::ctrl_c() => {
                 break;
             }
@@ -241,6 +257,7 @@ pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>,
     }
 
     runtime.shutdown().await;
+    let _ = std::fs::remove_file(&stop_sentinel);
     let _ = EffectJournal::remove_pid_file(&canonical);
     Ok(reports)
 }
@@ -279,10 +296,75 @@ pub fn stop_daemon(root: &Path) -> Result<serde_json::Value, OrbitError> {
             "signal": "SIGTERM",
         }))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Stage 1: request graceful shutdown via stop sentinel so `run_daemon_loop` runs `runtime.shutdown()`.
+        let sentinel = daemon_stop_sentinel(&canonical, info.pid);
+        if let Some(parent) = sentinel.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&sentinel, format!("{}\n", info.pid));
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        let mut exited_gracefully = false;
+        while std::time::Instant::now() < deadline {
+            if evaluate_pid_liveness(Some(info.pid), Some(&info.host)) == LivenessState::Exited {
+                exited_gracefully = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        if exited_gracefully {
+            let _ = std::fs::remove_file(&sentinel);
+            let _ = EffectJournal::remove_pid_file(&canonical);
+            return Ok(serde_json::json!({
+                "stopped": true,
+                "pid": info.pid,
+                "signal": "graceful_sentinel",
+            }));
+        }
+
+        // Stage 2: bounded fallback via Win32 `TerminateProcess` if the daemon did not exit in time.
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_process_id: u32,
+            ) -> *mut std::ffi::c_void;
+            fn TerminateProcess(h_process: *mut std::ffi::c_void, u_exit_code: u32) -> i32;
+            fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+            fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+        }
+
+        // SAFETY: Terminating the verified local `orbitd` PID after graceful stop timed out.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, info.pid) };
+        let terminated = if !handle.is_null() {
+            // SAFETY: `handle` is non-null from `OpenProcess`.
+            let ok = unsafe { TerminateProcess(handle, 0) } != 0;
+            if ok {
+                // SAFETY: Wait briefly for OS process cleanup before releasing handle.
+                unsafe { WaitForSingleObject(handle, 1000) };
+            }
+            // SAFETY: `handle` is closed exactly once.
+            unsafe { CloseHandle(handle) };
+            ok
+        } else {
+            evaluate_pid_liveness(Some(info.pid), Some(&info.host)) == LivenessState::Exited
+        };
+        let _ = std::fs::remove_file(&sentinel);
+        let _ = EffectJournal::remove_pid_file(&canonical);
+        Ok(serde_json::json!({
+            "stopped": terminated,
+            "pid": info.pid,
+            "signal": "TerminateProcess",
+        }))
+    }
+    #[cfg(all(not(unix), not(windows)))]
     {
         Err(OrbitError::invalid(
-            "orbit daemon stop is only supported on Unix hosts",
+            "orbit daemon stop is not supported on this platform",
         ))
     }
 }

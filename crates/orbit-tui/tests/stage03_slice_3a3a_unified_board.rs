@@ -754,11 +754,53 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
 fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_manual() {
     let tmp = TempRoot::new("daemon_health_modal");
     let root = tmp.path();
+    let cfg_dir = root.join(".test_global_cfg");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    // Isolate global settings so test never reads/writes the developer's ~/.config/orbit.
+    let prev_cfg = std::env::var_os("ORBIT_CONFIG_DIR");
+    // SAFETY: scoped test-only env override restored before returning.
+    unsafe {
+        std::env::set_var("ORBIT_CONFIG_DIR", &cfg_dir);
+    }
+
+    // 0. Brand-new `orbit init` workspace with 0 tasks -> `v5_active` is false before first task,
+    //    yet default wake mode is `auto-wake`, so startup check MUST prompt (never auto-start).
+    let init_report = orbit_core::install::init_repo(orbit_core::install::InitRepoRequest {
+        target_dir: root.to_path_buf(),
+        harnesses: Vec::new(),
+        profile: "core".to_string(),
+        vendor: false,
+        force: false,
+        dry_run: false,
+        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+    })
+    .unwrap();
+    assert!(!init_report.canonical_root.is_empty());
+    let empty_status = load_status_auto(root).unwrap();
+    let mut empty_state = AppState::new(
+        root.to_path_buf(),
+        empty_status,
+        None,
+        false,
+        false,
+        (140, 34),
+    );
+    let empty_actions = empty_state.check_startup_daemon_health();
+    assert!(
+        empty_actions.is_empty(),
+        "must never auto-start without prior consent"
+    );
+    assert!(
+        empty_state.modal.is_some(),
+        "brand-new 0-task workspace with auto-wake default must open Health Check modal"
+    );
+
     seed_v5_task(root, "ao_task");
 
-    // 1. Stopped daemon with active `always-on` task -> opens 1-key Health Check modal.
+    // 1. Stopped daemon with active `auto-wake` task -> opens 3-option Health Check modal.
     let mut state = new_state(root, "ao_task", false, 140, 34);
-    assert!(state.check_startup_daemon_health());
+    assert!(state.check_startup_daemon_health().is_empty());
+    assert!(state.modal.is_some());
     let modal_buf = render_buf(&state, 140, 34);
     let modal_screen = buf_text(&modal_buf);
     assert!(
@@ -770,10 +812,17 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("Start orbitd (background)"),
+        modal_screen.contains("[1] Start orbitd (background)"),
         "{modal_screen}"
     );
-    assert!(modal_screen.contains("[ Keep stopped ]"), "{modal_screen}");
+    assert!(
+        modal_screen.contains("[2] Always start automatically"),
+        "{modal_screen}"
+    );
+    assert!(
+        modal_screen.contains("[3] Don't ask again for this project"),
+        "{modal_screen}"
+    );
     // Backdrop outside popup must be dimmed for clear foreground/background separation.
     assert!(
         modal_buf[(2, 2)]
@@ -783,13 +832,14 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     );
     // Double-line border distinguishes modal frame from pane borders.
     assert!(modal_screen.contains('╔'), "{modal_screen}");
-    // Pressing Enter starts orbitd and closes the modal.
+    // Pressing Enter on option 1 starts orbitd and closes the modal.
     let actions = state.reduce(key(KeyCode::Enter));
     assert_eq!(actions, vec![AppAction::StartDaemon]);
     assert!(state.modal.is_none());
 
-    // Pressing Esc dismisses cleanly without starting.
-    assert!(state.check_startup_daemon_health());
+    // Pressing Esc dismisses cleanly without starting or persisting preference.
+    assert!(state.check_startup_daemon_health().is_empty());
+    assert!(state.modal.is_some());
     let esc_actions = state.reduce(key(KeyCode::Esc));
     assert!(esc_actions.is_empty());
     assert!(state.modal.is_none());
@@ -797,7 +847,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     // 2. `--readonly` mode -> never nags on startup.
     let mut ro_state = new_state(root, "ao_task", false, 140, 34);
     ro_state.readonly = true;
-    assert!(!ro_state.check_startup_daemon_health());
+    assert!(ro_state.check_startup_daemon_health().is_empty());
     assert!(ro_state.modal.is_none());
 
     // 3. Running daemon -> healthy, never opens modal.
@@ -808,7 +858,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     )
     .unwrap();
     let mut healthy = new_state(root, "ao_task", false, 140, 34);
-    assert!(!healthy.check_startup_daemon_health());
+    assert!(healthy.check_startup_daemon_health().is_empty());
     assert!(healthy.modal.is_none());
 
     // 4. Pure `manual` repo with cleanly stopped daemon -> never nags.
@@ -827,7 +877,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     )
     .unwrap();
     let mut manual_clean = new_state(root, "ao_task", false, 140, 34);
-    assert!(!manual_clean.check_startup_daemon_health());
+    assert!(manual_clean.check_startup_daemon_health().is_empty());
     assert!(manual_clean.modal.is_none());
 
     // 5. Even on a `manual` repo, a stale dead PID file triggers the Health Check modal.
@@ -846,7 +896,8 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     )
     .unwrap();
     let mut stale_state = new_state(root, "ao_task", false, 140, 34);
-    assert!(stale_state.check_startup_daemon_health());
+    assert!(stale_state.check_startup_daemon_health().is_empty());
+    assert!(stale_state.modal.is_some());
     let stale_screen = buf_text(&render_buf(&stale_state, 140, 34));
     assert!(
         stale_screen.contains(&format!("dead PID {dead_pid}")),
@@ -860,6 +911,37 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
             .contains("⚠ orbitd stale"),
         "{stale_screen}"
     );
+
+    // 6. Choosing option [2] ("Always start automatically") saves global consent and auto-starts on next launch.
+    let auto_actions = stale_state.reduce(key(KeyCode::Char('2')));
+    assert_eq!(auto_actions, vec![AppAction::StartDaemon]);
+    assert!(stale_state.modal.is_none());
+    let mut auto_next = new_state(root, "ao_task", false, 140, 34);
+    assert_eq!(
+        auto_next.check_startup_daemon_health(),
+        vec![AppAction::StartDaemon]
+    );
+    assert!(auto_next.modal.is_none());
+
+    // 7. Resetting global auto-start and choosing option [3] ("Don't ask again for this project")
+    //    writes per-repo `daemon_prompt: "never"` so future launches stay quiet.
+    orbit_core::install::save_global_daemon_auto_start(false).unwrap();
+    let mut never_state = new_state(root, "ao_task", false, 140, 34);
+    assert!(never_state.check_startup_daemon_health().is_empty());
+    assert!(never_state.modal.is_some());
+    let opt3_actions = never_state.reduce(key(KeyCode::Char('3')));
+    assert!(opt3_actions.is_empty());
+    let mut after_never = new_state(root, "ao_task", false, 140, 34);
+    assert!(after_never.check_startup_daemon_health().is_empty());
+    assert!(after_never.modal.is_none());
+
+    // Restore env.
+    unsafe {
+        match prev_cfg {
+            Some(v) => std::env::set_var("ORBIT_CONFIG_DIR", v),
+            None => std::env::remove_var("ORBIT_CONFIG_DIR"),
+        }
+    }
 }
 
 #[test]

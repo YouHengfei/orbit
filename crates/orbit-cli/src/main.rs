@@ -116,8 +116,8 @@ enum Commands {
         #[arg(long, default_value = "cowork")]
         mode: String,
         /// Initial wake execution mode (`auto-wake` default, or `manual`; `always-on` accepted as alias)
-        #[arg(long, default_value = "auto-wake")]
-        execution: String,
+        #[arg(long)]
+        execution: Option<String>,
         #[arg(long, default_value = "single_stage")]
         stage: String,
         #[arg(long, default_value = "(current workspace)")]
@@ -811,14 +811,18 @@ enum DaemonCommands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Run the async orbitd polling loop (bounded when `--max-ticks` is set; pass `--background` to detach)
+    /// Start the `orbitd` wake daemon (runs in the background by default on an interactive TTY; pass `--foreground` or `--max-ticks` to stay attached)
     Start {
         #[arg(long, default_value_t = 500)]
         poll_ms: u64,
         #[arg(long)]
         max_ticks: Option<u64>,
-        #[arg(long, alias = "bg", alias = "detach")]
+        /// Force running in the background (default on an interactive TTY unless `--foreground` or `--max-ticks` is set)
+        #[arg(long, alias = "bg", alias = "detach", conflicts_with = "foreground")]
         background: bool,
+        /// Run the `orbitd` polling loop attached to the current terminal
+        #[arg(long, alias = "fg", conflicts_with = "background")]
+        foreground: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
@@ -828,7 +832,10 @@ enum DaemonCommands {
         format: OutputFormat,
     },
     /// Stop a locally running orbitd daemon process cleanly
-    Stop,
+    Stop {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1294,6 +1301,10 @@ fn print_install_text_report(report: &InstallGlobalReport) {
             println!("  默认传输：{tr}");
         }
         println!(
+            "  唤醒模式：{}（默认）",
+            report.default_execution_mode.display_str()
+        );
+        println!(
             "  已启模块：tui_popup={} · global_router={} · local_index={}",
             report.enable_tui_popup, report.enable_global_router, report.enable_local_index
         );
@@ -1354,6 +1365,10 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         if let Some(tr) = &report.default_transport {
             println!("  Transport: {tr}");
         }
+        println!(
+            "  Wake mode: {} (default)",
+            report.default_execution_mode.display_str()
+        );
         println!("  Skills:    {}", report.skills.join(", "));
         println!(
             "  Modules:   tui_popup={} · global_router={} · local_index={}",
@@ -1961,7 +1976,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
             let mut req = CreateTaskRequest::simple(&task, goal, &by);
             req.mode = TaskMode::parse_str(&mode)?;
-            req.execution_mode = ExecutionMode::parse_str(&execution)?;
+            req.execution_mode = match execution.as_deref() {
+                Some(raw) => ExecutionMode::parse_str(raw)?,
+                None => orbit_core::install::resolve_default_execution_mode(Some(&root)),
+            };
             req.stage = stage;
             req.workspace = workspace;
             if let Some(ws) = write_scope {
@@ -3337,7 +3355,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             ascii,
             theme,
         } => {
-            let root = resolve_root(cli.root.as_deref(), None)?;
+            let Some(root) = resolve_or_offer_init_for_tui(cli.root.as_deref(), readonly)? else {
+                return Ok(0);
+            };
             handle_tui_command(root, task, readonly, popup, inline, ascii, theme)?;
             Ok(0)
         }
@@ -5373,14 +5393,17 @@ fn handle_daemon_command(
             poll_ms,
             max_ticks,
             background,
+            foreground,
             format,
         } => {
-            if background {
-                if max_ticks.is_some() {
-                    return Err(OrbitError::invalid(
-                        "--background cannot be combined with --max-ticks",
-                    ));
-                }
+            if background && max_ticks.is_some() {
+                return Err(OrbitError::invalid(
+                    "--background cannot be combined with --max-ticks",
+                ));
+            }
+            let run_background = background
+                || (!foreground && max_ticks.is_none() && std::io::stdout().is_terminal());
+            if run_background {
                 let st = orbitd::daemon_status(root)?;
                 if st.running {
                     let pid = st.pid_info.as_ref().map(|p| p.pid);
@@ -5412,19 +5435,27 @@ fn handle_daemon_command(
                     .open(&log_path)?;
                 let log_err = log_out.try_clone()?;
                 let exe = std::env::current_exe()?;
-                let mut child = std::process::Command::new(exe)
-                    .arg("--root")
+                let mut cmd = std::process::Command::new(exe);
+                cmd.arg("--root")
                     .arg(root)
                     .arg("--timeout")
                     .arg(timeout.to_string())
                     .arg("daemon")
                     .arg("start")
+                    .arg("--foreground")
                     .arg("--poll-ms")
                     .arg(poll_ms.to_string())
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::from(log_out))
-                    .stderr(std::process::Stdio::from(log_err))
-                    .spawn()?;
+                    .stderr(std::process::Stdio::from(log_err));
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    // CREATE_NO_WINDOW (0x0800_0000) | CREATE_NEW_PROCESS_GROUP (0x0000_0200)
+                    // detaches `orbitd` from the parent console so closing PowerShell or Ctrl-C won't kill it.
+                    cmd.creation_flags(0x0800_0000 | 0x0000_0200);
+                }
+                let mut child = cmd.spawn()?;
                 let child_pid = child.id();
                 // Wait briefly until PID file is written and observed live, failing fast if
                 // the background daemon child exits immediately.
@@ -5524,9 +5555,29 @@ fn handle_daemon_command(
                 }
             }
         }
-        DaemonCommands::Stop => {
+        DaemonCommands::Stop { format } => {
             let res = orbitd::stop_daemon(root)?;
-            print_json(&res)?;
+            match format {
+                OutputFormat::Json => print_json(&res)?,
+                OutputFormat::Text => {
+                    let stopped = res
+                        .get("stopped")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let pid = res.get("pid").and_then(|v| v.as_u64());
+                    let reason = res.get("reason").and_then(|v| v.as_str());
+                    if stopped {
+                        println!(
+                            "orbitd stopped (pid={})",
+                            pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
+                        );
+                    } else if let Some(r) = reason {
+                        println!("orbitd not running ({r})");
+                    } else {
+                        println!("orbitd stop failed");
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -5567,6 +5618,69 @@ fn run_pty_session(
     Err(OrbitError::invalid(
         "orbit_pty requires the `daemon` feature; rebuild with `--features daemon` or use another transport",
     ))
+}
+
+/// Resolve an Orbit workspace root for `orbit tui`, offering to run `orbit init`
+/// when invoked interactively (`!readonly`, TTY stdin/stdout) in an uninitialized directory
+/// (either a plain non-Git folder or a Git repo without `ORBIT.md` / `.orbit/`).
+fn resolve_or_offer_init_for_tui(
+    cli_root: Option<&Path>,
+    readonly: bool,
+) -> Result<Option<PathBuf>, OrbitError> {
+    let is_initialized = |dir: &Path| dir.join("ORBIT.md").exists() || dir.join(".orbit").is_dir();
+    let interactive = !readonly && io::stdin().is_terminal() && io::stdout().is_terminal();
+
+    let candidate = match resolve_root(cli_root, None) {
+        Ok(root) if is_initialized(&root) => return Ok(Some(root)),
+        Ok(uninit_git_root) => {
+            if !interactive {
+                return Ok(Some(uninit_git_root));
+            }
+            uninit_git_root
+        }
+        Err(err) => {
+            if !interactive {
+                return Err(err);
+            }
+            match cli_root {
+                Some(p) => p.to_path_buf(),
+                None => std::env::current_dir()?,
+            }
+        }
+    };
+
+    let is_zh = resolve_ui_language(None) == "zh";
+    if is_zh {
+        eprintln!("当前目录尚未初始化 Orbit 工作区：{}", candidate.display());
+        eprint!("是否立即运行 `orbit init` 并打开 TUI？[Y/n] ");
+    } else {
+        eprintln!("No Orbit workspace found in {}.", candidate.display());
+        eprint!("Initialize Orbit here (`orbit init`) and open TUI? [Y/n] ");
+    }
+    let _ = io::stderr().flush();
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    let trimmed = answer.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || matches!(trimmed.as_str(), "y" | "yes") {
+        let report = init_repo(InitRepoRequest {
+            target_dir: candidate,
+            harnesses: Vec::new(),
+            profile: "core".to_string(),
+            vendor: false,
+            force: false,
+            dry_run: false,
+            orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+        })?;
+        print_init_text_report(&report, is_zh);
+        Ok(Some(PathBuf::from(report.canonical_root)))
+    } else {
+        if is_zh {
+            eprintln!("已取消。准备好后可运行 `orbit init`。");
+        } else {
+            eprintln!("Cancelled. Run `orbit init` when ready.");
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(feature = "tui")]

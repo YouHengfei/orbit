@@ -49,9 +49,19 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     state.set_graphics_protocol(gfx_proto);
     state.mouse_capture = !opts.inline;
     state.last_watch_sig = compute_watch_signature(&opts.root);
-    state.check_startup_daemon_health();
+    let startup_actions = state.check_startup_daemon_health();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    for action in startup_actions {
+        if matches!(action, AppAction::StartDaemon) {
+            let root = opts.root.clone();
+            let tx_mut = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let outcome = execute_start_daemon(&root);
+                let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+            });
+        }
+    }
     let input_paused = Arc::new(AtomicBool::new(false));
     let input_stop = Arc::new(AtomicBool::new(false));
 

@@ -17,7 +17,7 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有�
 === "macOS / Linux"
 
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Windows（PowerShell）"

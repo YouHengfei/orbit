@@ -1852,6 +1852,36 @@ fn conformance_09_claims_liveness_and_inbox() {
             LivenessState::Exited
         );
     }
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            evaluate_pid_liveness(Some(std::process::id()), None),
+            LivenessState::Live
+        );
+        let local_host = orbit_core::v5::local_hostname();
+        assert!(
+            local_host.is_some(),
+            "local_hostname() must resolve on Windows hosts"
+        );
+        assert_eq!(
+            evaluate_pid_liveness(Some(std::process::id()), local_host.as_deref()),
+            LivenessState::Live
+        );
+        assert_eq!(
+            evaluate_pid_liveness(Some(u32::MAX), None),
+            LivenessState::Exited
+        );
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .expect("spawn short-lived child");
+        let exited_pid = child.id();
+        let _ = child.wait();
+        assert_eq!(
+            evaluate_pid_liveness(Some(exited_pid), None),
+            LivenessState::Exited
+        );
+    }
     assert_eq!(
         evaluate_pid_liveness(
             Some(std::process::id()),

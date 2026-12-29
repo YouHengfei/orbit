@@ -15,7 +15,7 @@ For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embed
 
 ```bash
 # 1. Install the binary (SHA256SUMS-verified) AND launch the bilingual EN/ZH guided wizard:
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
 ```
 

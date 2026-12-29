@@ -35,6 +35,13 @@ pub fn local_hostname() -> Option<String> {
             return Some(trimmed.to_string());
         }
     }
+    #[cfg(windows)]
+    if let Ok(host) = std::env::var("COMPUTERNAME") {
+        let trimmed = host.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Ok(raw) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
         let trimmed = raw.trim();
@@ -77,7 +84,7 @@ pub fn evaluate_pid_liveness(pid: Option<u32>, host: Option<&str>) -> LivenessSt
         let remote = remote_host.trim();
         if !remote.is_empty() && remote != "localhost" && remote != "127.0.0.1" {
             match local_hostname() {
-                Some(local) if local == remote => {}
+                Some(local) if local.eq_ignore_ascii_case(remote) => {}
                 _ => return LivenessState::Unverifiable,
             }
         }
@@ -120,7 +127,52 @@ pub fn evaluate_pid_liveness(pid: Option<u32>, host: Option<&str>) -> LivenessSt
         LivenessState::Unverifiable
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        const ERROR_ACCESS_DENIED: u32 = 5;
+        const ERROR_INVALID_PARAMETER: u32 = 87;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_process_id: u32,
+            ) -> *mut std::ffi::c_void;
+            fn GetExitCodeProcess(h_process: *mut std::ffi::c_void, lp_exit_code: *mut u32) -> i32;
+            fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+            fn GetLastError() -> u32;
+        }
+
+        // SAFETY: Win32 `OpenProcess` with read-only query flag inspects process existence without modifying it.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if !handle.is_null() {
+            let mut exit_code: u32 = 0;
+            // SAFETY: `handle` is non-null from `OpenProcess` and `exit_code` is a valid out-pointer.
+            let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+            // SAFETY: `handle` is closed exactly once before returning.
+            unsafe { CloseHandle(handle) };
+            if ok != 0 {
+                return if exit_code == STILL_ACTIVE {
+                    LivenessState::Live
+                } else {
+                    LivenessState::Exited
+                };
+            }
+            return LivenessState::Unverifiable;
+        }
+
+        // SAFETY: `GetLastError` reads the calling thread's last Win32 error code immediately after `OpenProcess`.
+        return match unsafe { GetLastError() } {
+            ERROR_ACCESS_DENIED => LivenessState::Live,
+            ERROR_INVALID_PARAMETER => LivenessState::Exited,
+            _ => LivenessState::Unverifiable,
+        };
+    }
+
+    #[cfg(all(not(unix), not(windows)))]
     LivenessState::Unverifiable
 }
 

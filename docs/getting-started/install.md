@@ -9,11 +9,11 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 === "macOS / Linux (curl)"
 
     ```bash
-    # Recommended — installs binary AND launches guided EN/ZH setup wizard automatically:
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
-
-    # Auto-resolve latest release (pass --no-setup to install binary only, or --yes for unattended):
+    # Recommended — installs latest stable binary AND launches guided EN/ZH setup wizard:
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+
+    # Pin a specific version or pre-release (or pass --no-setup / --yes):
+    ORBIT_VERSION=v0.3.6 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Homebrew"
@@ -25,9 +25,12 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 === "Windows (PowerShell)"
 
     ```powershell
-    # Downloads orbit.exe (SHA256SUMS-verified), adds %LOCALAPPDATA%\orbit\bin to your User PATH,
+    # Downloads latest stable orbit.exe (SHA256SUMS-verified), adds %LOCALAPPDATA%\orbit\bin to your User PATH,
     # and launches the guided setup wizard automatically:
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+
+    # Pin a specific tag or pre-release via ORBIT_VERSION:
+    # $env:ORBIT_VERSION="v0.3.7-rc.1"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     Open a new PowerShell window if `orbit` is not recognized in your current session yet.

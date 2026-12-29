@@ -392,7 +392,8 @@ pub enum ModalState {
         always_on_tasks: usize,
         queued_wakes: usize,
         deferred_wakes: usize,
-        start_selected: bool,
+        /// `0` = Start orbitd now, `1` = Always start automatically, `2` = Don't ask again for this project.
+        selected_idx: usize,
     },
 }
 
@@ -3298,30 +3299,22 @@ impl AppState {
                 always_on_tasks,
                 queued_wakes,
                 deferred_wakes,
-                start_selected,
+                selected_idx,
             } => {
                 let inner = inner_rect(popup);
-                let btn_y = inner
+                let first_opt_y = inner
                     .y
-                    .saturating_add(crate::views::modals::DAEMON_HEALTH_BTN_ROW);
-                let start_x = inner.x.saturating_add(2);
-                let start_w =
-                    UnicodeWidthStr::width(crate::views::modals::DAEMON_HEALTH_START_BTN) as u16;
-                let keep_x = start_x.saturating_add(start_w).saturating_add(3);
-                let keep_w =
-                    UnicodeWidthStr::width(crate::views::modals::DAEMON_HEALTH_KEEP_BTN) as u16;
-                if row == btn_y && col >= start_x && col < start_x.saturating_add(start_w) {
-                    return self.trigger_start_daemon();
-                }
-                if row == btn_y && col >= keep_x && col < keep_x.saturating_add(keep_w) {
-                    return Vec::new();
+                    .saturating_add(crate::views::modals::DAEMON_HEALTH_FIRST_OPT_ROW);
+                if row >= first_opt_y && row < first_opt_y.saturating_add(3) {
+                    let choice = (row - first_opt_y) as usize;
+                    return self.apply_daemon_health_choice(choice);
                 }
                 self.modal = Some(ModalState::DaemonHealthCheck {
                     stale_pid,
                     always_on_tasks,
                     queued_wakes,
                     deferred_wakes,
-                    start_selected,
+                    selected_idx,
                 });
                 Vec::new()
             }
@@ -5221,31 +5214,37 @@ impl AppState {
                 always_on_tasks,
                 queued_wakes,
                 deferred_wakes,
-                mut start_selected,
+                mut selected_idx,
             } => {
                 match key.code {
-                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                    KeyCode::Esc => {
                         return Vec::new();
                     }
-                    KeyCode::Char('s')
+                    KeyCode::Char('1')
+                    | KeyCode::Char('s')
                     | KeyCode::Char('S')
                     | KeyCode::Char('y')
                     | KeyCode::Char('Y') => {
-                        return self.trigger_start_daemon();
+                        return self.apply_daemon_health_choice(0);
                     }
-                    KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Tab
-                    | KeyCode::BackTab
-                    | KeyCode::Char('h')
-                    | KeyCode::Char('l') => {
-                        start_selected = !start_selected;
+                    KeyCode::Char('2') | KeyCode::Char('a') | KeyCode::Char('A') => {
+                        return self.apply_daemon_health_choice(1);
+                    }
+                    KeyCode::Char('3')
+                    | KeyCode::Char('d')
+                    | KeyCode::Char('D')
+                    | KeyCode::Char('n')
+                    | KeyCode::Char('N') => {
+                        return self.apply_daemon_health_choice(2);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                        selected_idx = (selected_idx + 2) % 3;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                        selected_idx = (selected_idx + 1) % 3;
                     }
                     KeyCode::Enter => {
-                        if start_selected {
-                            return self.trigger_start_daemon();
-                        }
-                        return Vec::new();
+                        return self.apply_daemon_health_choice(selected_idx);
                     }
                     _ => {}
                 }
@@ -5254,31 +5253,78 @@ impl AppState {
                     always_on_tasks,
                     queued_wakes,
                     deferred_wakes,
-                    start_selected,
+                    selected_idx,
                 });
                 Vec::new()
             }
         }
     }
 
+    fn apply_daemon_health_choice(&mut self, choice: usize) -> Vec<AppAction> {
+        match choice {
+            0 => self.trigger_start_daemon(),
+            1 => {
+                if let Err(e) = orbit_core::install::save_global_daemon_auto_start(true) {
+                    self.set_toast(
+                        ToastLevel::Warn,
+                        format!("Starting orbitd (could not save preference: {})", e.message),
+                    );
+                }
+                self.trigger_start_daemon()
+            }
+            2 => {
+                match orbit_core::install::save_repo_daemon_prompt(&self.root, "never") {
+                    Ok(_) => self.set_toast(
+                        ToastLevel::Info,
+                        "Won't prompt to start orbitd for this project (click bottom bar anytime)",
+                    ),
+                    Err(e) => self.set_toast(
+                        ToastLevel::Warn,
+                        format!("Could not save project preference: {}", e.message),
+                    ),
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Startup `<1ms` read-only `orbitd` health scan.
     ///
-    /// Opens a 1-key `DaemonHealthCheck` modal only when `orbitd` is stopped or stale
-    /// AND the repo has active `always-on` tasks, a stale PID file, or pending/deferred wakes.
-    /// Never nags in `--readonly`, non-v5, healthy-daemon, or pure `manual` workspaces.
-    pub fn check_startup_daemon_health(&mut self) -> bool {
-        if !self.v5_active || self.readonly {
-            return false;
+    /// - Respects per-project `daemon_prompt` (`"never"` skips; `"always"` or global
+    ///   `daemon_auto_start: true` auto-starts immediately after prior explicit consent).
+    /// - Otherwise opens the 3-option `DaemonHealthCheck` modal whenever `orbitd` is stopped/stale
+    ///   and either the initialized workspace's default mode is `auto-wake` (even at 0 tasks) or
+    ///   there are active `auto-wake` tasks, a stale PID, or pending/deferred wakes.
+    /// - Never auto-starts without explicit prior consent; never nags in `--readonly`, non-v5,
+    ///   healthy-daemon, or pure `manual` workspaces.
+    pub fn check_startup_daemon_health(&mut self) -> Vec<AppAction> {
+        let workspace_initialized =
+            self.root.join("ORBIT.md").exists() || self.root.join(".orbit").is_dir();
+        let legacy_v4_only = !self.v5_active && !self.status.tasks.is_empty();
+        if !workspace_initialized || legacy_v4_only || self.readonly {
+            return Vec::new();
         }
         let snap = load_daemon_runtime_snapshot(&self.root);
         self.live_runtime.daemon_running = snap.daemon_running;
         self.live_runtime.daemon_pid = snap.daemon_pid;
         if snap.daemon_running {
-            return false;
+            return Vec::new();
         }
+        let policy = orbit_core::install::resolve_daemon_startup_policy(&self.root);
+        if policy == orbit_core::install::DaemonStartupPolicy::Never {
+            return Vec::new();
+        }
+
         let stale_pid = snap.daemon_pid;
         let queued_wakes: usize = snap.pending_by_task_role.values().sum();
         let deferred_wakes = snap.deferred_by_ticket.len();
+        let active_tasks = self
+            .status
+            .tasks
+            .iter()
+            .filter(|t| !matches!(t.state.as_str(), "done" | "cancelled" | "archived"))
+            .count();
         let always_on_tasks = self
             .status
             .tasks
@@ -5291,9 +5337,16 @@ impl AppState {
                     .is_some_and(|v5| v5.execution_mode == ExecutionMode::AlwaysOn)
             })
             .count();
+        let default_mode = orbit_core::install::resolve_default_execution_mode(Some(&self.root));
+        let wants_auto_wake =
+            always_on_tasks > 0 || (active_tasks == 0 && default_mode == ExecutionMode::AlwaysOn);
 
-        if always_on_tasks == 0 && stale_pid.is_none() && queued_wakes == 0 && deferred_wakes == 0 {
-            return false;
+        if !wants_auto_wake && stale_pid.is_none() && queued_wakes == 0 && deferred_wakes == 0 {
+            return Vec::new();
+        }
+
+        if policy == orbit_core::install::DaemonStartupPolicy::Always {
+            return self.trigger_start_daemon();
         }
 
         self.modal = Some(ModalState::DaemonHealthCheck {
@@ -5301,10 +5354,10 @@ impl AppState {
             always_on_tasks,
             queued_wakes,
             deferred_wakes,
-            start_selected: true,
+            selected_idx: 0,
         });
         self.dirty = true;
-        true
+        Vec::new()
     }
 
     pub fn handle_daemon_chip_click(&mut self) -> Vec<AppAction> {

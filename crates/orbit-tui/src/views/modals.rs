@@ -14,11 +14,9 @@ use crate::symbols::SymbolSet;
 use crate::theme::Theme;
 use crate::views::files::fuzzy_filter_files;
 
-/// Shared button labels & row index for `ModalState::DaemonHealthCheck` so mouse click
+/// Shared option row index for `ModalState::DaemonHealthCheck` so mouse click
 /// hit-testing in `app.rs` stays byte-for-byte aligned with `views::modals::render`.
-pub const DAEMON_HEALTH_BTN_ROW: u16 = 4;
-pub const DAEMON_HEALTH_START_BTN: &str = "  Start orbitd (background)  ";
-pub const DAEMON_HEALTH_KEEP_BTN: &str = "[ Keep stopped ]";
+pub const DAEMON_HEALTH_FIRST_OPT_ROW: u16 = 4;
 
 fn dim_modal_backdrop(frame: &mut Frame, area: Rect, theme: &Theme) {
     let buf = frame.buffer_mut();
@@ -491,36 +489,22 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             always_on_tasks,
             queued_wakes,
             deferred_wakes,
-            start_selected,
+            selected_idx,
         } => {
-            let popup = centered_rect(66, 11, area);
+            let popup = centered_rect(68, 13, area);
             frame.render_widget(Clear, popup);
             let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
             let headline = match stale_pid {
                 Some(pid) => format!("{} orbitd is stale (dead PID {pid})", sym.blocked),
                 None => format!("{} orbitd daemon is stopped", sym.blocked),
             };
-            let start_style = if *start_selected {
-                Style::default()
-                    .fg(theme.accent_fg)
-                    .bg(theme.success)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(theme.success)
-                    .bg(theme.selected_bg)
-                    .add_modifier(Modifier::BOLD)
-            };
-            let keep_style = if !*start_selected {
-                Style::default()
-                    .fg(theme.selected_fg)
-                    .bg(theme.selected_bg)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.muted).bg(modal_bg)
-            };
             let sep = if state.ascii { " | " } else { " · " };
-            let lines = vec![
+            let options = [
+                ("[1] Start orbitd (background)", true),
+                ("[2] Always start automatically", false),
+                ("[3] Don't ask again for this project", false),
+            ];
+            let mut lines = vec![
                 Line::styled(
                     format!("  {headline}"),
                     Style::default()
@@ -558,22 +542,37 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     ),
                 ]),
                 Line::default(),
-                Line::from(vec![
-                    Span::styled("  ", Style::default().bg(modal_bg)),
-                    Span::styled(DAEMON_HEALTH_START_BTN, start_style),
-                    Span::styled("   ", Style::default().bg(modal_bg)),
-                    Span::styled(DAEMON_HEALTH_KEEP_BTN, keep_style),
-                ]),
-                Line::default(),
-                Line::styled(
-                    "  Auto-wake handoffs require orbitd running.",
-                    Style::default().fg(theme.muted).bg(modal_bg),
-                ),
-                Line::styled(
-                    "  Enter / s start · Esc / n keep stopped · Tab switch",
-                    Style::default().fg(theme.accent).bg(modal_bg),
-                ),
             ];
+            for (idx, (label, is_primary)) in options.iter().enumerate() {
+                let active = idx == *selected_idx;
+                let marker = if active { sym.cursor } else { " " };
+                let style = if active && *is_primary {
+                    Style::default()
+                        .fg(theme.accent_fg)
+                        .bg(theme.success)
+                        .add_modifier(Modifier::BOLD)
+                } else if active {
+                    Style::default()
+                        .fg(theme.selected_fg)
+                        .bg(theme.selected_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.fg).bg(modal_bg)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(modal_bg)),
+                    Span::styled(format!(" {marker} {label:<42}"), style),
+                ]));
+            }
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                "  Auto-wake handoffs require orbitd running.",
+                Style::default().fg(theme.muted).bg(modal_bg),
+            ));
+            lines.push(Line::styled(
+                format!("  Up/Down or 1-3 select{sep}Enter confirm{sep}Esc keep stopped"),
+                Style::default().fg(theme.accent).bg(modal_bg),
+            ));
             let p = Paragraph::new(lines).block(modal_block(
                 " orbitd Health Check ".to_string(),
                 Style::default().fg(theme.warning),
@@ -739,7 +738,11 @@ fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm:
                     .style(theme.modal_surface_style())
                     .block(
                         Block::default()
-                            .title(" Confirm (←/→ / y / n · Enter: submit) ")
+                            .title(if state.ascii {
+                                " Confirm (Left/Right / y / n | Enter: submit) "
+                            } else {
+                                " Confirm (←/→ / y / n · Enter: submit) "
+                            })
                             .borders(Borders::ALL)
                             .border_set(sym.border_set)
                             .border_style(Style::default().fg(theme.accent))
@@ -872,7 +875,14 @@ fn render_handoff_modal(
     let st_style = field_style(active == ComposerField::StateOrKind, theme);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("State (←/→): ", st_style),
+            Span::styled(
+                if sym.ascii {
+                    "State (Left/Right): "
+                } else {
+                    "State (←/→): "
+                },
+                st_style,
+            ),
             Span::styled(
                 format!("[{state_label}]"),
                 st_style.add_modifier(Modifier::BOLD),
@@ -973,7 +983,14 @@ fn render_decide_modal(
     let k_style = field_style(active == ComposerField::StateOrKind, theme);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("Kind (←/→): ", k_style),
+            Span::styled(
+                if sym.ascii {
+                    "Kind (Left/Right): "
+                } else {
+                    "Kind (←/→): "
+                },
+                k_style,
+            ),
             Span::styled(
                 format!("[{kind_label}]"),
                 k_style.add_modifier(Modifier::BOLD),

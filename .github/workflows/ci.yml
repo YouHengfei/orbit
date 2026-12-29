@@ -71,41 +71,96 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run orbit-core unit tests on Windows
-        run: cargo test --locked -p orbit-core --lib
+      - name: Run orbit-core Windows unit and liveness tests
+        run: cargo test --locked -p orbit-core --lib && cargo test --locked -p orbit-core --test storage_conformance conformance_09_claims_liveness_and_inbox
       - name: Build debug orbit.exe (verifies Windows stack size)
         run: cargo build --locked -p orbit-cli --bin orbit
-      - name: Smoke test Windows canonical root, trust, init-task, and doctor
+      - name: Smoke test Windows install.ps1 (iex + re-install), canonical root, daemon lifecycle, and doctor
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $Orbit = Join-Path (Get-Location) "target\debug\orbit.exe"
+          $InstallScript = Join-Path (Get-Location) "scripts\install.ps1"
           $TmpBase = Join-Path $env:RUNNER_TEMP "orbit-win-smoke"
           $Repo = Join-Path $TmpBase "project"
           $Cfg = Join-Path $TmpBase "config"
+          $Stage = Join-Path $TmpBase "stage"
+          $BinDir = Join-Path $TmpBase "bin"
           if (Test-Path $TmpBase) { Remove-Item -Recurse -Force $TmpBase }
-          New-Item -ItemType Directory -Force -Path $Repo | Out-Null
+          New-Item -ItemType Directory -Force -Path $Repo, $Stage, $BinDir | Out-Null
           git -C $Repo init -q
           $env:ORBIT_CONFIG_DIR = $Cfg
           Remove-Item Env:HOME -ErrorAction SilentlyContinue
           Remove-Item Env:ORBIT_TRUST_FILE -ErrorAction SilentlyContinue
 
-          & $Orbit --version
+          # 1. Test `scripts/install.ps1` via PowerShell 5.1 `iex` (fresh install + idempotent re-install)
+          #    proving `return` never terminates the host shell and `ORBIT_VERSION` is honored.
+          $VerLine = (& $Orbit --version | Select-Object -First 1)
+          if ($VerLine -notmatch '^orbit\s+(\S+)') { throw "unexpected --version output: $VerLine" }
+          $Tag = "v$($Matches[1])"
+          $Asset = "orbit-$Tag-x86_64-pc-windows-msvc.zip"
+          $ZipPath = Join-Path $Stage $Asset
+          Compress-Archive -Path $Orbit -DestinationPath $ZipPath -Force
+          $Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path (Join-Path $Stage "SHA256SUMS") -Value "$Hash  $Asset" -Encoding ascii
+
+          $Ps51Cmd = @"
+          `$ErrorActionPreference = 'Stop'
+          `$env:ORBIT_VERSION = '$Tag'
+          `$env:ORBIT_PREFIX = '$BinDir'
+          `$env:ORBIT_SOURCE_DIR = '$Stage'
+          `$env:ORBIT_NO_SETUP = '1'
+          `$env:ORBIT_CONFIG_DIR = '$Cfg'
+          # Literal `... | iex` execution path (exact match for `irm ... | iex` in PowerShell 5.1)
+          Get-Content -Raw -Path '$InstallScript' | iex
+          # Re-run when already up to date — must return cleanly without closing the host shell!
+          Get-Content -Raw -Path '$InstallScript' | iex
+          Write-Output 'IEX_HOST_ALIVE_OK'
+          "@
+          $Ps51Out = & powershell.exe -NoProfile -NonInteractive -Command $Ps51Cmd
+          if ($LASTEXITCODE -ne 0) { throw "powershell.exe 5.1 install.ps1 smoke failed: $LASTEXITCODE" }
+          if (($Ps51Out -join "`n") -notmatch 'IEX_HOST_ALIVE_OK') {
+            throw "install.ps1 terminated host shell instead of returning! Output: $($Ps51Out -join "`n")"
+          }
+          $InstalledBin = Join-Path $BinDir "orbit.exe"
+          if (-not (Test-Path $InstalledBin)) { throw "missing installed binary at $InstalledBin" }
+
+          # 2. Test canonical root, init-task, mode, daemon start/status/stop, and doctor.
+          & $InstalledBin --version
           Push-Location $Repo
           try {
-            & $Orbit init --dry-run --format json | Out-Null
+            & $InstalledBin init --dry-run --format json | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run failed: $LASTEXITCODE" }
-            & $Orbit init --dry-run --root $Repo --format json | Out-Null
+            & $InstalledBin init --dry-run --root $Repo --format json | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run --root failed: $LASTEXITCODE" }
-            & $Orbit init --format text
+            & $InstalledBin init --format text
             if ($LASTEXITCODE -ne 0) { throw "orbit init failed: $LASTEXITCODE" }
-            & $Orbit init-task --task win_smoke --goal "verify windows" --by planner --mode solo | Out-Null
+            & $InstalledBin init-task --task win_smoke --goal "verify windows" --by planner --mode solo | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "orbit init-task failed: $LASTEXITCODE" }
-            & $Orbit mode --task win_smoke --by planner --execution always-on | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "orbit mode always-on failed: $LASTEXITCODE" }
-            & $Orbit doctor --format text
+            & $InstalledBin mode --task win_smoke --execution auto-wake | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "orbit mode auto-wake failed: $LASTEXITCODE" }
+
+            # Daemon lifecycle on Windows: start -> status (running=true, live) -> stop -> status (running=false)
+            $StartJson = (& $InstalledBin daemon start --background --format json | Out-String) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "orbit daemon start --background failed: $LASTEXITCODE" }
+            if (-not $StartJson.live) { throw "orbitd did not report live on Windows: $($StartJson | ConvertTo-Json -Compress)" }
+            $StRunning = (& $InstalledBin daemon status --format json | Out-String) | ConvertFrom-Json
+            if (-not $StRunning.running -or $StRunning.liveness -ne "live") {
+              throw "orbit daemon status expected running=true/live, got: $($StRunning | ConvertTo-Json -Compress)"
+            }
+            $StopJson = (& $InstalledBin daemon stop --format json | Out-String) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or -not $StopJson.stopped) {
+              throw "orbit daemon stop failed: $($StopJson | ConvertTo-Json -Compress)"
+            }
+            $StStopped = (& $InstalledBin daemon status --format json | Out-String) | ConvertFrom-Json
+            if ($StStopped.running) {
+              throw "orbit daemon status still running after stop: $($StStopped | ConvertTo-Json -Compress)"
+            }
+
+            & $InstalledBin doctor --format text
             if ($LASTEXITCODE -ne 0) { throw "orbit doctor failed: $LASTEXITCODE" }
           } finally {
+            & $InstalledBin daemon stop --format json 2>$null | Out-Null
             Pop-Location
             Remove-Item -Recurse -Force $TmpBase -ErrorAction SilentlyContinue
           }

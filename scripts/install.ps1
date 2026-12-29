@@ -1,14 +1,15 @@
-# One-command Orbit CLI installer for Windows (PowerShell) with fail-closed SHA256SUMS verification.
+# One-command Orbit CLI installer for Windows (PowerShell 5.1+ & PowerShell 7+) with fail-closed SHA256SUMS verification.
 # Usage:
 #   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
-#   .\scripts\install.ps1 [-Version v0.3.6] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes] [-Force]
+#   $env:ORBIT_VERSION="v0.3.7-rc.1"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+#   .\scripts\install.ps1 [-Version latest] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes] [-Force]
 
 [CmdletBinding()]
 param(
-    [string]$Version = "latest",
-    [string]$Prefix = $(Join-Path $env:LOCALAPPDATA "orbit\bin"),
-    [string]$SourceDir = "",
-    [string]$Repo = "orbit-harness/orbit",
+    [string]$Version = $(if ($env:ORBIT_VERSION) { $env:ORBIT_VERSION } else { "latest" }),
+    [string]$Prefix = $(if ($env:ORBIT_PREFIX) { $env:ORBIT_PREFIX } else { Join-Path $env:LOCALAPPDATA "orbit\bin" }),
+    [string]$SourceDir = $(if ($env:ORBIT_SOURCE_DIR) { $env:ORBIT_SOURCE_DIR } else { "" }),
+    [string]$Repo = $(if ($env:ORBIT_RELEASE_REPO) { $env:ORBIT_RELEASE_REPO } else { "orbit-harness/orbit" }),
     [switch]$DryRun,
     [switch]$NoSetup,
     [switch]$Yes,
@@ -16,7 +17,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $NoSetup -and $env:ORBIT_NO_SETUP -eq "1") { $NoSetup = $true }
 $Target = "x86_64-pc-windows-msvc"
+# Detect `irm ... | iex` execution so early exits use `return` and never close the user's PowerShell window.
+$IsIex = [string]::IsNullOrEmpty($MyInvocation.MyCommand.Path)
+# Ensure TLS 1.2 on Windows PowerShell 5.1 / Windows Server 2022 before calling GitHub.
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
 
 if ($SourceDir -ne "") {
     if ($Version -eq "latest") {
@@ -37,14 +45,19 @@ if ($SourceDir -ne "") {
 } else {
     if ($Version -eq "latest") {
         try {
-            $Resp = Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
-            if ($Resp.Headers.Location -and $Resp.Headers.Location -match '/releases/tag/([^/?#]+)') {
+            $Resp = Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
+            $Loc = $null
+            if ($Resp -and $Resp.Headers) {
+                $Loc = if ($Resp.Headers["Location"]) { $Resp.Headers["Location"] } else { $Resp.Headers.Location }
+            }
+            if ($Loc -and "$Loc" -match '/releases/tag/([^/?#]+)') {
                 $Version = $Matches[1]
             }
         } catch {
-            if ($_.Exception.Response -and $_.Exception.Response.Headers.Location) {
-                $Loc = $_.Exception.Response.Headers.Location.ToString()
-                if ($Loc -match '/releases/tag/([^/?#]+)') { $Version = $Matches[1] }
+            if ($_.Exception.Response -and $_.Exception.Response.Headers) {
+                $Hdrs = $_.Exception.Response.Headers
+                $Loc = if ($Hdrs["Location"]) { $Hdrs["Location"] } else { $Hdrs.Location }
+                if ($Loc -and "$Loc" -match '/releases/tag/([^/?#]+)') { $Version = $Matches[1] }
             }
         }
         if ($Version -eq "latest" -or -not $Version) {
@@ -52,7 +65,7 @@ if ($SourceDir -ne "") {
             $Version = $Release.tag_name
         }
         if (-not $Version -or $Version -eq "latest") {
-            throw "Could not resolve latest release tag for $Repo; pass -Version <tag>"
+            throw "Could not resolve latest release tag for $Repo; set ORBIT_VERSION or pass -Version <tag>"
         }
     }
     $Asset = "orbit-$Version-$Target.zip"
@@ -80,7 +93,7 @@ if ($DryRun) {
     Write-Output "  archive:  $ArchiveRef"
     Write-Output "  sums:     $SumsRef"
     Write-Output "  dest:     $DestBin"
-    exit 0
+    return
 }
 
 if (-not $Force -and $InstalledVer -ne "" -and $InstalledVer -eq $TargetVerNoV) {
@@ -95,7 +108,7 @@ if (-not $Force -and $InstalledVer -ne "" -and $InstalledVer -eq $TargetVerNoV) 
             & $DestBin install --global --format text
         }
     }
-    exit 0
+    return
 }
 
 $TmpWork = Join-Path ([System.IO.Path]::GetTempPath()) ("orbit-install-" + [System.Guid]::NewGuid().ToString("N"))
@@ -113,8 +126,8 @@ try {
         Copy-Item -Path $SumsPath -Destination $SumsLocal -Force
     } else {
         Write-Host "[1/3] Downloading $Asset..." -ForegroundColor Cyan
-        Invoke-WebRequest -Uri $ArchiveRef -OutFile $ArchiveLocal
-        Invoke-WebRequest -Uri $SumsRef -OutFile $SumsLocal
+        Invoke-WebRequest -UseBasicParsing -Uri $ArchiveRef -OutFile $ArchiveLocal
+        Invoke-WebRequest -UseBasicParsing -Uri $SumsRef -OutFile $SumsLocal
     }
 
     Write-Host "[2/3] Verifying SHA256SUMS..." -ForegroundColor Cyan
@@ -129,13 +142,13 @@ try {
     }
     if (-not $ExpectedHash) {
         Write-Error "Missing checksum entry for $Asset in SHA256SUMS"
-        exit 3
+        if ($IsIex) { return } else { exit 3 }
     }
 
     $ActualHash = (Get-FileHash -Path $ArchiveLocal -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($ActualHash -ne $ExpectedHash) {
         Write-Error "Checksum mismatch for ${Asset}: expected $ExpectedHash, got $ActualHash"
-        exit 3
+        if ($IsIex) { return } else { exit 3 }
     }
 
     Write-Host "[3/3] Installing binary to $DestBin..." -ForegroundColor Cyan

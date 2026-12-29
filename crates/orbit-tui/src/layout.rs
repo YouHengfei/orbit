@@ -872,7 +872,7 @@ pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
         ModalState::AnswerCard(_) => (76, 18),
         ModalState::ConfirmWake { .. } => (68, 13),
         ModalState::ConfirmUnbind { .. } => (68, 12),
-        ModalState::DaemonHealthCheck { .. } => (66, 11),
+        ModalState::DaemonHealthCheck { .. } => (68, 13),
     }
 }
 
