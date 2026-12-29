@@ -532,7 +532,7 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
     let pending_cards_count = state
         .selected_v5_task
         .as_ref()
-        .map(|v5| v5.pending_cards().len())
+        .map(|v5| crate::v5_adapter::board_pending_cards(v5).len())
         .unwrap_or(0);
     let has_roster = viewing_state
         && state.selected_v5_task.as_ref().is_some_and(|v5| {

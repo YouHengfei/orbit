@@ -195,7 +195,7 @@ fn seed_v5_task(root: &Path, task_id: &str) {
             transport: TransportKind::TmuxPane,
             pid: Some(std::process::id()),
             handle: Some("%11".to_string()),
-            acp_session_id: None,
+            acp_session_id: Some("test-isolated-planner-sid".to_string()),
             cwd: None,
             model: None,
             thinking: None,
@@ -361,7 +361,7 @@ fn unified_board_dedupes_state_md_reverses_handoffs_and_toggles_done_slices() {
     // newest handoff appears BEFORE older handoff, done slice hidden until `z`.
     let screen = buf_text(&render_buf(&state, 160, 48));
     assert!(screen.contains("Role Seat Roster"));
-    assert!(screen.contains("Active Slices (2)"));
+    assert!(screen.contains("Active Slices (1)"));
     assert!(screen.contains("slice_active_2"));
     assert!(!screen.contains("slice_done_1"));
     assert!(!screen.contains("## Active slices"));
@@ -416,7 +416,7 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
             transport: TransportKind::TmuxPane,
             pid: Some(std::process::id()),
             handle: Some("%11".to_string()),
-            acp_session_id: None,
+            acp_session_id: Some("test-isolated-planner-sid".to_string()),
             cwd: None,
             model: None,
             thinking: None,
@@ -437,7 +437,7 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
             transport: TransportKind::TmuxPane,
             pid: Some(std::process::id()),
             handle: Some("%3".to_string()),
-            acp_session_id: None,
+            acp_session_id: Some("test-isolated-exec-sid".to_string()),
             cwd: None,
             model: None,
             thinking: None,
@@ -616,6 +616,17 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
             .live_runtime
             .waiting_user_roles
             .contains(&"planner".to_string())
+    );
+    // ACP permission cards stay in Tab 2 (Live) and do NOT render the Board Pending Decision Cards strip,
+    // while Role Seat Roster surfaces a compact `[PERM · 2 Live]` hint on the paused role.
+    let perm_board = buf_text(&render_buf(&state, 180, 44));
+    assert!(
+        !perm_board.contains("Pending Decision Cards"),
+        "ACP permission cards should stay in Live, not clutter Board:\n{perm_board}"
+    );
+    assert!(
+        perm_board.contains("[PERM · 2 Live]"),
+        "expected compact `[PERM · 2 Live]` badge on planner row:\n{perm_board}"
     );
     // Dismissing the pending ACP permission card restores normal activity tracking for step 2.
     {

@@ -216,7 +216,10 @@ fn board_scroll_badge(state: &AppState, ui: &UiLayout) -> String {
 fn render_pending_cards_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
-    let pending_cards = v5.pending_cards();
+    let pending_cards = crate::v5_adapter::board_pending_cards(v5);
+    if pending_cards.is_empty() {
+        return;
+    }
     let header = section_header_line(
         state,
         &format!(
@@ -315,7 +318,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
                 }
             });
 
-        let (session_lbl, transport_lbl) = if let Some(rec) = live_rec {
+        let (session_lbl, transport_name, transport_detail) = if let Some(rec) = live_rec {
             let detail = if let Some(h) = rec.handle.as_deref() {
                 format!(" {h}")
             } else if rec.transport == orbit_core::v5::sessions::TransportKind::Acp {
@@ -341,16 +344,35 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             };
             (
                 rec.session_id.clone(),
-                format!("{}{detail}", rec.transport.as_str()),
+                rec.transport.as_str().to_string(),
+                detail,
             )
         } else if let Some(seat) = seat_fb {
             (
                 seat.session_id.clone(),
                 seat.transport.clone().unwrap_or_default(),
+                String::new(),
             )
         } else {
-            ("-".to_string(), "unbound".to_string())
+            ("-".to_string(), "unbound".to_string(), String::new())
         };
+
+        let transport_style = match transport_name.as_str() {
+            "acp" => Style::default()
+                .fg(theme.info)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+            "rex_block" | "herdr_pane" | "tmux_pane" | "native_termd" => Style::default()
+                .fg(theme.accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+            "pi_rpc" | "orbit_pty" => Style::default()
+                .fg(theme.badge_protected)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+            _ => Style::default().fg(theme.muted).bg(bg),
+        };
+        let acp_perm_roles = crate::v5_adapter::pending_acp_permission_roles(v5);
 
         let status_lbl = activity.label();
         let icon = if activity == RoleActivity::Working {
@@ -376,8 +398,27 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
                 format!("{session_lbl:<18} "),
                 Style::default().fg(theme.fg).bg(bg),
             ),
-            Span::styled(transport_lbl, Style::default().fg(theme.muted).bg(bg)),
+            Span::styled(transport_name, transport_style),
         ];
+        if !transport_detail.is_empty() {
+            row_spans.push(Span::styled(
+                transport_detail,
+                Style::default().fg(theme.muted).bg(bg),
+            ));
+        }
+        if acp_perm_roles.iter().any(|r| r == role) {
+            row_spans.push(Span::styled(
+                if state.ascii {
+                    "  [PERM -> 2 Live]"
+                } else {
+                    "  [PERM · 2 Live]"
+                },
+                Style::default()
+                    .fg(theme.warning)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
         if let Some(dw) = state.live_runtime.deferred_wakes.get(role) {
             let badge = if area.width < 95 {
                 format!(
@@ -452,22 +493,6 @@ fn render_slices_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, ar
         .count();
     let active_count = total.saturating_sub(done_count);
 
-    let hint = if state.show_all_slices {
-        format!("{active_count} active · {done_count} done · z active")
-    } else if done_count > 0 {
-        format!("{active_count} active · {done_count} done · z all")
-    } else {
-        format!("{total} total")
-    };
-
-    let header = section_header_line(
-        state,
-        &format!("{} ({total})", state.lang.active_slices_title()),
-        &hint,
-        area.width as usize,
-        false,
-    );
-
     let visible: Vec<_> = if state.show_all_slices {
         v5.slices.iter().collect()
     } else {
@@ -476,6 +501,26 @@ fn render_slices_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, ar
             .filter(|s| s.state.as_str() != "done")
             .collect()
     };
+
+    let showing_tag = if visible.len() > 4 {
+        format!(" · showing 4/{}", visible.len())
+    } else {
+        String::new()
+    };
+    let hint = if state.show_all_slices {
+        format!("{active_count} active · {done_count} done{showing_tag} · z active")
+    } else if done_count > 0 {
+        format!("{active_count} active · {done_count} done{showing_tag} · z all")
+    } else {
+        format!("{total} total{showing_tag}")
+    };
+
+    let section_title = if state.show_all_slices {
+        format!("All Slices ({total})")
+    } else {
+        format!("{} ({active_count})", state.lang.active_slices_title())
+    };
+    let header = section_header_line(state, &section_title, &hint, area.width as usize, false);
 
     let mut lines = Vec::with_capacity(1 + visible.len().min(4) + 1);
     lines.push(header);
@@ -491,7 +536,10 @@ fn render_slices_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, ar
             .outcome
             .map(|o| format!("  {}", o.as_str()))
             .unwrap_or_default();
-        let owner = s.owner.as_deref().unwrap_or("-");
+        let meta_txt = match s.owner.as_deref().filter(|o| !o.trim().is_empty()) {
+            Some(owner) => format!("att#{}  owner={owner}", s.attempt_id),
+            None => format!("att#{}", s.attempt_id),
+        };
         let st_str = s.state.as_str();
         let icon = if st_str == "running" {
             sym.working_spinner(state.anim_frame)
@@ -514,10 +562,7 @@ fn render_slices_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, ar
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("att#{}  owner={owner}", s.attempt_id),
-                Style::default().fg(theme.muted).bg(bg),
-            ),
+            Span::styled(meta_txt, Style::default().fg(theme.muted).bg(bg)),
             Span::styled(outcome_txt, Style::default().fg(theme.success).bg(bg)),
             Span::styled(blocker_txt, Style::default().fg(theme.error).bg(bg)),
         ]));

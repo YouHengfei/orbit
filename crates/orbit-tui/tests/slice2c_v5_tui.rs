@@ -606,7 +606,7 @@ fn scenario_04_slices_panel_and_three_valued_liveness_badges() {
     let mut rich = fixture_state(root, "rich_task", false, 220, 50);
     let rich_screen = render_screen(&rich, 220, 50);
     assert!(!rich_screen.contains("· v4 ·"));
-    assert!(rich_screen.contains("Active Slices (3)"));
+    assert!(rich_screen.contains("Active Slices (2)"));
     assert!(rich_screen.contains("s2_blocked"));
     assert!(rich_screen.contains("blocked by s3_wait"));
     assert!(rich_screen.contains("planner"));

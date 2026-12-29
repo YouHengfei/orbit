@@ -676,8 +676,25 @@ pub fn compute_task_live_runtime(
     rt
 }
 
+/// Whether a pending Decision Card is an ACP tool-permission prompt (which renders inline
+/// with `[PERM]` `a/y/n` controls inside Tab `2` (`Live`) rather than cluttering Board mode).
+pub fn is_acp_permission_card(card: &orbit_core::v5::schema::DecisionCard) -> bool {
+    let title_lower = card.title.to_ascii_lowercase();
+    let prompt_lower = card.prompt.to_ascii_lowercase();
+    title_lower.starts_with("acp permission (") || prompt_lower.starts_with("acp agent '")
+}
+
+/// Pending Decision Cards that should render on the Board overview (excludes ACP permission
+/// prompts, which live exclusively in Tab `2` (`Live`) to keep Board uncluttered).
+pub fn board_pending_cards(v5: &TaskStateV5) -> Vec<&orbit_core::v5::schema::DecisionCard> {
+    v5.pending_cards()
+        .into_iter()
+        .filter(|c| !is_acp_permission_card(c))
+        .collect()
+}
+
 /// Extract roles blocked on a pending ACP permission Decision Card (`ACP permission (<role>): ...`).
-fn pending_acp_permission_roles(v5: &TaskStateV5) -> Vec<String> {
+pub fn pending_acp_permission_roles(v5: &TaskStateV5) -> Vec<String> {
     let mut roles = Vec::new();
     for card in v5.pending_cards() {
         let title_lower = card.title.to_ascii_lowercase();
