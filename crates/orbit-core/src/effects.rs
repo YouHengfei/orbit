@@ -305,6 +305,30 @@ impl EffectJournal {
         superseding_event_id: &str,
         timeout_secs: f64,
     ) -> Result<usize, OrbitError> {
+        Self::retire_pending_wakes_with_reason(
+            root,
+            tickets,
+            actor,
+            superseding_event_id,
+            "handoff_guard",
+            "handoff",
+            timeout_secs,
+        )
+    }
+
+    /// Like [`Self::retire_pending_wakes`], but records a caller-supplied transport label and
+    /// human-readable reason token in the appended `Superseded` effect record (e.g.
+    /// `transport: "seat_retirement"`, `reason: "seat_retired"`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn retire_pending_wakes_with_reason(
+        root: &Path,
+        tickets: &[RetireWakeTicket],
+        actor: &str,
+        superseding_event_id: &str,
+        transport: &str,
+        reason: &str,
+        timeout_secs: f64,
+    ) -> Result<usize, OrbitError> {
         if tickets.is_empty() {
             return Ok(0);
         }
@@ -343,10 +367,10 @@ impl EffectJournal {
                 task_id: ticket.task_id.clone(),
                 target_role: ticket.target_role.clone(),
                 session_id: None,
-                transport: "handoff_guard".to_string(),
+                transport: transport.to_string(),
                 status: EffectStatus::Superseded,
                 attempt: 0,
-                detail: format!("superseded by {actor} handoff {superseding_event_id}"),
+                detail: format!("superseded by {actor} {reason} {superseding_event_id}"),
                 card_id: None,
                 ts: ts.clone(),
                 defer_reason: None,

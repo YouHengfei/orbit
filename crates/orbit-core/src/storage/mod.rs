@@ -111,6 +111,19 @@ pub struct DecisionV5Request {
     pub op_id: Option<String>,
 }
 
+/// Non-owning `notify` ping recorded as an `EventKind::Notify` audit event.
+///
+/// Unlike `HandoffV5Request`, a notify NEVER mutates `state.next`, `state.state`, or
+/// `state.stage` — it only advances the event head and recomputes `board_revision`.
+#[derive(Debug, Clone)]
+pub struct NotifyV5Request {
+    pub task_id: String,
+    pub actor: String,
+    pub target: String,
+    pub msg: String,
+    pub op_id: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SetStateV5Request {
     pub task_id: String,
@@ -217,6 +230,10 @@ pub trait Storage {
     fn apply_decision(
         &mut self,
         req: DecisionV5Request,
+    ) -> Result<(TaskStateV5, OrbitEvent), OrbitError>;
+    fn apply_notify(
+        &mut self,
+        req: NotifyV5Request,
     ) -> Result<(TaskStateV5, OrbitEvent), OrbitError>;
     fn set_state(
         &mut self,
@@ -647,6 +664,42 @@ pub(crate) fn apply_decision_transition(
     state.decision_count += 1;
     // Human-approved decision resets the continuous unsupervised wake chain counter.
     state.hop_count = 0;
+    state.updated_at = now;
+    state.rev_seq += 1;
+    state.recompute_revision()?;
+    Ok((event, false))
+}
+
+/// Append an `EventKind::Notify` audit event without mutating `next`, `state`, or `stage`.
+pub(crate) fn apply_notify_transition(
+    state: &mut TaskStateV5,
+    events: &[OrbitEvent],
+    req: NotifyV5Request,
+) -> Result<(OrbitEvent, bool), OrbitError> {
+    check_actor(&req.actor)?;
+    if let Some(existing) = find_op_id(events, req.op_id.as_deref()) {
+        return Ok((existing.clone(), true));
+    }
+    let msg = sanitize_msg(&req.msg, 1024)?;
+    let target = sanitize_line(&req.target, 128);
+
+    let now = now_board_timestamp();
+    let ev_id = next_event_id(events, &state.task_id);
+    let event = OrbitEvent {
+        id: ev_id.clone(),
+        parent_id: state.head_event_id.clone(),
+        ts: now.clone(),
+        actor: req.actor,
+        op_id: req.op_id,
+        kind: EventKind::Notify,
+        payload: json!({
+            "msg": msg,
+            "target": target,
+        }),
+        evidence: Vec::new(),
+    };
+
+    state.head_event_id = Some(ev_id);
     state.updated_at = now;
     state.rev_seq += 1;
     state.recompute_revision()?;

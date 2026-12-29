@@ -11,12 +11,12 @@ use crate::lock::AdvisoryLock;
 use crate::root::{ROOT_INDEX, STATE_DIR, safe_relative_path, validate_canonical_root};
 use crate::storage::{
     AcquireClaimRequest, AnswerCardRequest, CompactEventsRequest, CreateTaskRequest,
-    DecisionV5Request, EventQuery, HandoffV5Request, OpenCardRequest, OpenMode,
+    DecisionV5Request, EventQuery, HandoffV5Request, NotifyV5Request, OpenCardRequest, OpenMode,
     ReleaseClaimRequest, SetStateV5Request, Storage, UpsertSliceRequest, apply_acquire_claim,
     apply_answer_card_transition, apply_compact_events, apply_decision_transition,
-    apply_handoff_transition, apply_open_card_transition, apply_release_claim,
-    apply_set_state_transition, apply_upsert_slice_transition, build_created_task, filter_events,
-    require_writable,
+    apply_handoff_transition, apply_notify_transition, apply_open_card_transition,
+    apply_release_claim, apply_set_state_transition, apply_upsert_slice_transition,
+    build_created_task, filter_events, require_writable,
 };
 use crate::v5::now_board_timestamp;
 use crate::v5::projector::{
@@ -444,6 +444,25 @@ impl Storage for JsonlDirStorage {
         let mut state = self.read_state_file(&tid)?;
         let (events_path, mut events) = self.repair_and_read_events_under_lock(&tid)?;
         let (ev, replayed) = apply_decision_transition(&mut state, &events, req)?;
+        if !replayed {
+            self.append_event_under_lock(&events_path, &ev)?;
+            events.push(ev.clone());
+            self.persist_task_and_project_hot(&state, &events)?;
+        }
+        Ok((state, ev))
+    }
+
+    fn apply_notify(
+        &mut self,
+        req: NotifyV5Request,
+    ) -> Result<(TaskStateV5, OrbitEvent), OrbitError> {
+        require_writable(self.mode)?;
+        check_task(&req.task_id)?;
+        let tid = req.task_id.clone();
+        let _lock = self.acquire_lock(&Self::task_state_rel(&tid))?;
+        let mut state = self.read_state_file(&tid)?;
+        let (events_path, mut events) = self.repair_and_read_events_under_lock(&tid)?;
+        let (ev, replayed) = apply_notify_transition(&mut state, &events, req)?;
         if !replayed {
             self.append_event_under_lock(&events_path, &ev)?;
             events.push(ev.clone());

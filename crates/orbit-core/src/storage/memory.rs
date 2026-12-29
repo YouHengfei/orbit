@@ -5,12 +5,12 @@ use crate::OrbitError;
 use crate::common::check_task;
 use crate::storage::{
     AcquireClaimRequest, AnswerCardRequest, CompactEventsRequest, CreateTaskRequest,
-    DecisionV5Request, EventQuery, HandoffV5Request, OpenCardRequest, OpenMode,
+    DecisionV5Request, EventQuery, HandoffV5Request, NotifyV5Request, OpenCardRequest, OpenMode,
     ReleaseClaimRequest, SetStateV5Request, Storage, UpsertSliceRequest, apply_acquire_claim,
     apply_answer_card_transition, apply_compact_events, apply_decision_transition,
-    apply_handoff_transition, apply_open_card_transition, apply_release_claim,
-    apply_set_state_transition, apply_upsert_slice_transition, build_created_task, filter_events,
-    require_writable,
+    apply_handoff_transition, apply_notify_transition, apply_open_card_transition,
+    apply_release_claim, apply_set_state_transition, apply_upsert_slice_transition,
+    build_created_task, filter_events, require_writable,
 };
 use crate::v5::now_board_timestamp;
 use crate::v5::schema::{
@@ -126,6 +126,23 @@ impl Storage for InMemoryStorage {
         let mut state = self.get_task(&tid)?;
         let events = self.events.get(&tid).cloned().unwrap_or_default();
         let (ev, replayed) = apply_decision_transition(&mut state, &events, req)?;
+        if !replayed {
+            self.events.entry(tid.clone()).or_default().push(ev.clone());
+            self.tasks.insert(tid, state.clone());
+        }
+        Ok((state, ev))
+    }
+
+    fn apply_notify(
+        &mut self,
+        req: NotifyV5Request,
+    ) -> Result<(TaskStateV5, OrbitEvent), OrbitError> {
+        require_writable(self.mode)?;
+        check_task(&req.task_id)?;
+        let tid = req.task_id.clone();
+        let mut state = self.get_task(&tid)?;
+        let events = self.events.get(&tid).cloned().unwrap_or_default();
+        let (ev, replayed) = apply_notify_transition(&mut state, &events, req)?;
         if !replayed {
             self.events.entry(tid.clone()).or_default().push(ev.clone());
             self.tasks.insert(tid, state.clone());

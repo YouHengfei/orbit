@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
 
 use crate::OrbitError;
-use crate::common::{check_task, sha256_hex};
+use crate::common::{check_task, sanitize_line, sha256_hex};
 use crate::lock::AdvisoryLock;
 use crate::root::{safe_relative_path, validate_canonical_root};
 use crate::storage::{EventQuery, JsonlDirStorage, OpenMode, Storage};
@@ -433,6 +433,23 @@ pub fn unbind_role(
     req: UnbindRoleRequest,
     timeout_secs: f64,
 ) -> Result<SessionRecord, OrbitError> {
+    unbind_role_with_action(root, req, "unbound", None, None, timeout_secs)
+}
+
+/// Unbind `(task_id, seat_key)` while emitting a `SeatUpdated` event carrying `action`
+/// (e.g. `"retired"` for safe seat retirement, distinct from `"unbound"`).
+///
+/// When `new_next` is provided, `state.next` is updated atomically inside the same
+/// task mutation so the stale-`Next` guard never leaves a half-applied retirement.
+/// When `actor_override` is provided, that actor is recorded on the emitted event.
+pub fn unbind_role_with_action(
+    root: &Path,
+    req: UnbindRoleRequest,
+    action: &str,
+    new_next: Option<&str>,
+    actor_override: Option<&str>,
+    timeout_secs: f64,
+) -> Result<SessionRecord, OrbitError> {
     let canonical = validate_canonical_root(root)?;
     check_task(&req.task_id)?;
     let seat_key = SeatKey::parse(&req.role)?;
@@ -513,12 +530,18 @@ pub fn unbind_role(
         let mut events = ro.get_events(&req.task_id, &EventQuery::default())?;
         state.seats.remove(&removed_seat_key);
         sync_role_field_on_unbind(&mut state, &removed.role, &removed.session_id);
-        let actor = req.session_id.unwrap_or_else(|| removed.session_id.clone());
+        if let Some(next_value) = new_next {
+            state.next = sanitize_line(next_value, 512);
+        }
+        let actor = actor_override
+            .map(str::to_string)
+            .or_else(|| req.session_id.clone())
+            .unwrap_or_else(|| removed.session_id.clone());
         let ev = build_seat_event(
             &state,
             &events,
             &actor,
-            "unbound",
+            action,
             &removed.role,
             &removed_seat_key,
             removed.slot.as_deref(),

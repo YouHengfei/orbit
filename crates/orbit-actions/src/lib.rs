@@ -16,21 +16,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use orbit_core::OrbitError;
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, DecisionV5Request, HandoffV5Request, JsonlDirStorage,
-    OpenCardRequest, OpenMode, ReleaseClaimRequest, SetStateV5Request, Storage,
+    NotifyV5Request, OpenCardRequest, OpenMode, ReleaseClaimRequest, SetStateV5Request, Storage,
 };
 use orbit_core::v4::reader::sha256_hex;
 use orbit_core::v5::now_board_timestamp;
 use orbit_core::v5::policy::{WakeDecision, evaluate_wake_policy};
+use orbit_core::v5::roles::{
+    RoleRegistry, RoleScope, RoleSpec, RoleStatus, SeatKey, register_role_file,
+    set_role_status_file,
+};
 use orbit_core::v5::schema::{
     AcpPermissionPolicy, CardStatus, ClaimRecordV5, DecisionCard, DecisionCardKind, ExecutionMode,
-    InboxMessage, OrbitEvent, TaskStateV5, WorkState, check_actor,
+    InboxMessage, LivenessState, OrbitEvent, TaskStateV5, WorkState, check_actor,
 };
 use orbit_core::v5::sessions::{
     BindRoleRequest, SessionRecord, UnbindRoleRequest, bind_role, increment_task_hop_count,
     list_sessions, set_task_acp_permission_policy, set_task_execution_policy, unbind_role,
+    unbind_role_with_action,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Controls whether a `handoff` action evaluates always-on wake policy after persisting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -183,19 +188,42 @@ pub enum WakeRoleOutcome {
     },
 }
 
-/// Infer a canonical Orbit role (`planner`, `executor`, `reviewer`, `solo`) from the
-/// leading token of a `next` field or actor string (e.g. `"executor/pi-1 — run tests"`).
-pub fn infer_role_from_next(next: &str) -> Option<String> {
-    let first = next.split_whitespace().next()?.to_ascii_lowercase();
-    let prefix = first
-        .split(['/', ':', '—', '–', '-', '@'])
-        .next()
-        .unwrap_or(&first)
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    match prefix {
-        "planner" | "executor" | "reviewer" | "solo" => Some(prefix.to_string()),
-        _ => None,
+/// Parse the leading agent token of a `next` field / actor string into a dynamic
+/// [`SeatKey`] (`<role>` or `<role>:<slot>`).
+///
+/// Handles legacy separators (`executor/e1`, `executor-1`, `executor–2`, `reviewer@host`)
+/// by stripping the separator suffix when the full token is not itself a valid seat key
+/// (so slot names containing `-` such as `executor:front-end` still parse verbatim).
+/// Reserved identifiers (`human`, `user`, `all`, `system`) and invalid slugs return `None`.
+pub fn infer_seat_from_next(next: &str) -> Option<SeatKey> {
+    let first = next.split_whitespace().next()?;
+    let cleaned =
+        first.trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '(' | ')' | '[' | ']'));
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
     }
+    if let Ok(seat) = SeatKey::parse(&lower) {
+        return Some(seat);
+    }
+    // Legacy composite tokens: strip at `/`, em/en dash, or `@` first, then `-`, then `:`.
+    let stripped = lower.split(['/', '—', '–', '@']).next().unwrap_or(&lower);
+    if let Ok(seat) = SeatKey::parse(stripped) {
+        return Some(seat);
+    }
+    let stripped = stripped.split('-').next().unwrap_or(stripped);
+    if let Ok(seat) = SeatKey::parse(stripped) {
+        return Some(seat);
+    }
+    let stripped = stripped.split(':').next().unwrap_or(stripped);
+    SeatKey::parse(stripped).ok()
+}
+
+/// Infer a dynamic Orbit role (any registered slug, e.g. `planner`, `executor`, `reviewer`,
+/// `tracker`, `solo`, or a custom role) from the leading token of a `next` field or actor
+/// string (e.g. `"executor/pi-1 — run tests"`).
+pub fn infer_role_from_next(next: &str) -> Option<String> {
+    infer_seat_from_next(next).map(|seat| seat.role)
 }
 
 /// Execute a canonical v5 handoff, optional inline decisions, and policy-governed wake evaluation.
@@ -206,23 +234,25 @@ pub fn handoff(
 ) -> Result<HandoffOutcome, OrbitError> {
     let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
     let explicit_next = req.next.is_some() || req.next_role.is_some();
-    let next_role_norm = req
+    let next_seat_norm = req
         .next_role
         .as_deref()
         .map(|r| {
-            infer_role_from_next(r).ok_or_else(|| {
-                OrbitError::invalid(format!(
-                    "invalid --next-role '{r}'; expected planner, executor, reviewer, or solo"
-                ))
-            })
+            infer_seat_from_next(r)
+                .map(|seat| seat.as_key())
+                .ok_or_else(|| {
+                    OrbitError::invalid(format!(
+                        "invalid --next-role '{r}'; expected <role> or <role>:<slot>"
+                    ))
+                })
         })
         .transpose()?;
     // Validate ForceWake target BEFORE mutating storage so a failed `--wake` never leaves a
     // committed handoff behind (retries would otherwise duplicate it).
-    if req.wake_policy == WakeTriggerPolicy::ForceWake && next_role_norm.is_none() {
+    if req.wake_policy == WakeTriggerPolicy::ForceWake && next_seat_norm.is_none() {
         let resolvable = match req.next.as_deref() {
-            Some(n) => infer_role_from_next(n).is_some(),
-            None => infer_role_from_next(&rw.get_task(&req.task_id)?.next).is_some(),
+            Some(n) => infer_seat_from_next(n).is_some(),
+            None => infer_seat_from_next(&rw.get_task(&req.task_id)?.next).is_some(),
         };
         if !resolvable {
             return Err(OrbitError::invalid(
@@ -269,7 +299,12 @@ pub fn handoff(
         cur = st;
     }
 
-    let inferred_role = next_role_norm.or_else(|| infer_role_from_next(&cur.next));
+    let inferred_target =
+        next_seat_norm.or_else(|| infer_seat_from_next(&cur.next).map(|seat| seat.as_key()));
+    let inferred_base_role = inferred_target
+        .as_deref()
+        .and_then(|t| SeatKey::parse(t).ok())
+        .map(|seat| seat.role);
     let caller_role = infer_role_from_next(&req.actor);
 
     // Pre-injection race guard: when `caller_role` closes the task or hands ownership away
@@ -278,7 +313,7 @@ pub fn handoff(
     // BEFORE this turn finishes so `orbitd` never delivers a ghost wake after the role goes idle.
     // Preserves `force: true` wakes unless the task is closed, and never touches `in_flight` tickets.
     if let Some(ref role) = caller_role {
-        let moved_ownership_away = inferred_role.as_deref() != Some(role.as_str())
+        let moved_ownership_away = inferred_base_role.as_deref() != Some(role.as_str())
             && (explicit_next || expected_rev_provided);
         if (cur.state.is_terminal() || moved_ownership_away)
             && let Err(e) = retire_pending_wakes_as_superseded(
@@ -310,7 +345,10 @@ pub fn handoff(
                 _ => false,
             };
             let auto_target = if cur.execution_mode == ExecutionMode::AlwaysOn && state_allows {
-                inferred_role.filter(|target| caller_role.as_deref() != Some(target.as_str()))
+                inferred_target.filter(|target| {
+                    let target_base = SeatKey::parse(target).ok().map(|seat| seat.role);
+                    caller_role != target_base
+                })
             } else {
                 None
             };
@@ -332,7 +370,7 @@ pub fn handoff(
             }
         }
         WakeTriggerPolicy::ForceWake => {
-            let target_role = inferred_role.ok_or_else(|| {
+            let target_role = inferred_target.ok_or_else(|| {
                 OrbitError::invalid("cannot infer target role for --wake; pass --next-role")
             })?;
             dispatch_handoff_wake(
@@ -579,12 +617,14 @@ pub fn wake_role(
     }
     req.summary = clean_summary;
 
-    req.target_role = infer_role_from_next(&req.target_role).ok_or_else(|| {
-        OrbitError::invalid(format!(
-            "invalid target role '{}'; expected planner, executor, reviewer, or solo",
-            req.target_role
-        ))
-    })?;
+    req.target_role = infer_seat_from_next(&req.target_role)
+        .map(|seat| seat.as_key())
+        .ok_or_else(|| {
+            OrbitError::invalid(format!(
+                "invalid target role '{}'; expected <role> or <role>:<slot>",
+                req.target_role
+            ))
+        })?;
     let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
     let mut task = ro.get_task(&req.task_id)?;
     if task.state.is_terminal() {
@@ -598,7 +638,7 @@ pub fn wake_role(
     let sessions = list_sessions(root, Some(&req.task_id))?;
     // Sync freshest liveness from `.orbit/sessions.json` into our policy evaluation snapshot.
     for s in sessions {
-        task.seats.insert(s.role.clone(), s.to_role_seat());
+        task.seats.insert(s.seat_key(), s.to_role_seat());
     }
     let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
     match evaluate_wake_policy(&task, &req.target_role, true) {
@@ -748,6 +788,535 @@ fn retire_pending_wakes_as_superseded(
         actor,
         superseding_event_id,
         lock_timeout,
+    )
+}
+
+/// Explicit non-owning `notify` ping action (RFC 0007).
+///
+/// `target` is required and must name an explicit `<role>` or `<role>:<slot>` seat key.
+/// Unlike `handoff`, a notify NEVER transfers ownership (`state.next`, `state.state`, and
+/// `state.stage` remain untouched).
+#[derive(Debug, Clone)]
+pub struct NotifyAction {
+    pub task_id: String,
+    pub actor: String,
+    pub target: String,
+    pub msg: String,
+    pub force: bool,
+    pub op_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotifyOutcome {
+    Enqueued {
+        ticket_id: String,
+        target_role: String,
+        target_seat: String,
+        hop_count: u32,
+        max_hops: u32,
+        event_id: String,
+    },
+    HumanGateCard {
+        reason_code: String,
+        card_id: String,
+        detail: String,
+    },
+}
+
+/// Record a coalesced non-owning `notify` ping for `target` (`<role>` or `<role>:<slot>`).
+///
+/// Appends an `EventKind::Notify` audit event, evaluates the shared wake policy, and on
+/// `Enqueue` appends an `InboxMessage { kind: "notify" }` to `.orbit/inbox/<base_role>.jsonl`
+/// while incrementing `hop_count`. Never mutates `state.next`, `state.state`, or `state.stage`.
+pub fn notify_seat(
+    root: &Path,
+    mut req: NotifyAction,
+    lock_timeout: f64,
+) -> Result<NotifyOutcome, OrbitError> {
+    check_actor(&req.actor)?;
+    if req.target.trim().is_empty() {
+        return Err(OrbitError::invalid(
+            "notify requires an explicit --to <role> or <role>:<slot> target",
+        ));
+    }
+    let target_seat = infer_seat_from_next(&req.target).ok_or_else(|| {
+        OrbitError::invalid(format!(
+            "invalid notify target '{}'; expected <role> or <role>:<slot>",
+            req.target
+        ))
+    })?;
+    req.target = target_seat.as_key();
+    let clean_summary = req.msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean_summary.is_empty() {
+        return Err(OrbitError::invalid(
+            "notify message (--msg) must not be empty",
+        ));
+    }
+    if clean_summary.chars().count() > 1024 {
+        return Err(OrbitError::invalid(
+            "notify message (--msg) exceeds 1024-character limit",
+        ));
+    }
+    req.msg = clean_summary;
+
+    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
+    let mut task = ro.get_task(&req.task_id)?;
+    if task.state.is_terminal() {
+        return Err(OrbitError::conflict(format!(
+            "cannot notify target '{}' on closed task '{}' (state={})",
+            req.target,
+            task.task_id,
+            task.state.as_str()
+        )));
+    }
+    let sessions = list_sessions(root, Some(&req.task_id))?;
+    // Sync freshest liveness from `.orbit/sessions.json` into the policy snapshot without
+    // overwriting sibling seats (`<role>:<slot>` keyed entries stay distinct).
+    for s in sessions {
+        task.seats.insert(s.seat_key(), s.to_role_seat());
+    }
+
+    let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
+    let head_before = task.head_event_id.clone();
+    let (task, event) = rw.apply_notify(NotifyV5Request {
+        task_id: req.task_id.clone(),
+        actor: req.actor.clone(),
+        target: req.target.clone(),
+        msg: req.msg.clone(),
+        op_id: req.op_id.clone(),
+    })?;
+    // `op_id` replay returned the original Notify event without mutating state; never enqueue
+    // a duplicate inbox ticket.
+    if req.op_id.is_some() && task.head_event_id == head_before {
+        let (target_role, target_seat) = match SeatKey::parse(&req.target) {
+            Ok(sk) => match task.seats.get(&sk.as_key()) {
+                Some(seat) => (seat.role.clone(), seat.session_id.clone()),
+                None => (sk.role.clone(), String::new()),
+            },
+            Err(_) => (req.target.clone(), String::new()),
+        };
+        return Ok(NotifyOutcome::Enqueued {
+            ticket_id: format!("notify_{}", event.id),
+            target_role,
+            target_seat,
+            hop_count: task.hop_count,
+            max_hops: task.max_hops,
+            event_id: event.id,
+        });
+    }
+
+    match evaluate_wake_policy(&task, &req.target, true) {
+        WakeDecision::SkipManual => {
+            let detail = "Task is in manual mode; enable always-on first".to_string();
+            let (_st, card) = rw.open_card(OpenCardRequest {
+                task_id: req.task_id.clone(),
+                actor: req.actor.clone(),
+                slice_id: None,
+                title: format!("Notify gate (manual_mode) for target '{}'", req.target),
+                prompt: detail.clone(),
+                context_refs: vec!["wake:manual_mode".to_string()],
+                kind: DecisionCardKind::Confirm {
+                    default: Some(false),
+                    confirm_label: Some("Acknowledge".to_string()),
+                    cancel_label: Some("Cancel".to_string()),
+                },
+                timeout_at: None,
+                op_id: None,
+            })?;
+            Ok(NotifyOutcome::HumanGateCard {
+                reason_code: "manual_mode".to_string(),
+                card_id: card.id,
+                detail,
+            })
+        }
+        WakeDecision::HumanGateCard {
+            reason_code,
+            prompt,
+            ..
+        } => {
+            let (_st, card) = rw.open_card(OpenCardRequest {
+                task_id: req.task_id.clone(),
+                actor: req.actor.clone(),
+                slice_id: None,
+                title: format!("Notify gate ({reason_code}) for target '{}'", req.target),
+                prompt: prompt.clone(),
+                context_refs: vec![format!("wake:{reason_code}")],
+                kind: DecisionCardKind::Confirm {
+                    default: Some(false),
+                    confirm_label: Some("Acknowledge".to_string()),
+                    cancel_label: Some("Cancel".to_string()),
+                },
+                timeout_at: None,
+                op_id: None,
+            })?;
+            Ok(NotifyOutcome::HumanGateCard {
+                reason_code: reason_code.to_string(),
+                card_id: card.id,
+                detail: prompt,
+            })
+        }
+        WakeDecision::Enqueue { target_role, seat } => {
+            let ticket_id = format!("notify_{}", event.id);
+            rw.append_inbox(
+                &target_role,
+                InboxMessage {
+                    id: ticket_id.clone(),
+                    ts: now_board_timestamp(),
+                    task_id: req.task_id.clone(),
+                    slice_id: None,
+                    from_actor: req.actor.clone(),
+                    target_role: target_role.clone(),
+                    target_seat: Some(seat.session_id.clone()),
+                    kind: "notify".to_string(),
+                    summary: req.msg.clone(),
+                    board_revision: task.board_revision.clone(),
+                    origin_event_id: Some(event.id.clone()),
+                    op_id: req.op_id.clone(),
+                    force: req.force,
+                },
+            )?;
+            let updated = increment_task_hop_count(root, &req.task_id, lock_timeout)?;
+            Ok(NotifyOutcome::Enqueued {
+                ticket_id,
+                target_role,
+                target_seat: seat.session_id,
+                hop_count: updated.hop_count,
+                max_hops: updated.max_hops,
+                event_id: event.id,
+            })
+        }
+    }
+}
+
+/// Explicit safe seat retirement request (RFC 0007).
+#[derive(Debug, Clone)]
+pub struct RetireSeatAction {
+    pub task_id: String,
+    pub actor: String,
+    pub seat: String,
+    pub new_next: Option<String>,
+    pub release_claims: bool,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RetireSeatOutcome {
+    pub task_id: String,
+    pub seat_key: String,
+    pub session_id: String,
+    pub new_next: Option<String>,
+    pub released_claim_ids: Vec<String>,
+    pub cancelled_wakes: usize,
+    pub event_id: Option<String>,
+    pub state: TaskStateV5,
+}
+
+/// Determine whether `state.next` still points at the retiring seat (exact seat key, its
+/// session id, or its base role when it is the last live seat of that role).
+fn next_points_to_retiring_seat(
+    state: &TaskStateV5,
+    seat_key: &SeatKey,
+    seat: &SessionRecord,
+    sessions: &[SessionRecord],
+) -> bool {
+    let next = state.next.trim();
+    if next.is_empty() {
+        return false;
+    }
+    let seat_key_str = seat_key.as_key();
+    let session_lower = seat.session_id.to_ascii_lowercase();
+    let first = next
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let first_cleaned =
+        first.trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '(' | ')' | '[' | ']'));
+    if first_cleaned == seat_key_str
+        || first_cleaned == session_lower
+        || next.to_ascii_lowercase().contains(&session_lower)
+    {
+        return true;
+    }
+    let Some(token) = infer_seat_from_next(next) else {
+        return false;
+    };
+    if token.as_key() == seat_key_str {
+        return true;
+    }
+    if token.role == seat_key.role && token.slot.is_none() {
+        let other_live = sessions.iter().any(|s| {
+            s.task_id == state.task_id
+                && s.role == seat_key.role
+                && s.seat_key() != seat_key_str
+                && s.liveness == LivenessState::Live
+        });
+        return !other_live;
+    }
+    false
+}
+
+/// Safely retire a bound seat: refuses a stale `Next` owner unless `new_next`/`force` is given,
+/// refuses active claims unless `release_claims`/`force` is given, cancels queued non-forced
+/// `wake`/`notify` tickets for the seat as `superseded` (`seat_retired`), unbinds from
+/// `sessions.json`/`state.seats`, and emits a `SeatUpdated` event with `action: "retired"`.
+pub fn retire_seat(
+    root: &Path,
+    req: RetireSeatAction,
+    lock_timeout: f64,
+) -> Result<RetireSeatOutcome, OrbitError> {
+    check_actor(&req.actor)?;
+    let seat_key = SeatKey::parse(&req.seat)?;
+    let seat_key_str = seat_key.as_key();
+
+    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
+    let state = ro.get_task(&req.task_id)?;
+    let sessions = list_sessions(root, Some(&req.task_id))?;
+    let seat = sessions
+        .iter()
+        .find(|s| s.task_id == req.task_id && s.seat_key() == seat_key_str)
+        .or_else(|| {
+            if seat_key.slot.is_some() {
+                return None;
+            }
+            let matching: Vec<&SessionRecord> = sessions
+                .iter()
+                .filter(|s| s.task_id == req.task_id && s.role == seat_key.role)
+                .collect();
+            if matching.len() == 1 {
+                Some(matching[0])
+            } else {
+                None
+            }
+        })
+        .cloned()
+        .ok_or_else(|| {
+            let mut details = Map::new();
+            details.insert("code".to_string(), serde_json::json!("seat_unbound"));
+            details.insert("seat_key".to_string(), serde_json::json!(seat_key_str));
+            OrbitError::invalid(format!(
+                "seat '{seat_key_str}' on task '{}' is not currently bound",
+                req.task_id
+            ))
+            .with_details(details)
+        })?;
+
+    // 1. Stale-`Next` guard (never auto-reassign to another agent).
+    let next_update: Option<String> = if next_points_to_retiring_seat(
+        &state, &seat_key, &seat, &sessions,
+    ) {
+        if let Some(next_target) = req
+            .new_next
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            Some(next_target.to_string())
+        } else if req.force {
+            Some(format!("human — reassign after {seat_key_str} retired"))
+        } else {
+            let mut details = Map::new();
+            details.insert("code".to_string(), serde_json::json!("seat_owns_next"));
+            details.insert("task_id".to_string(), serde_json::json!(req.task_id));
+            details.insert("seat_key".to_string(), serde_json::json!(seat_key_str));
+            details.insert("next".to_string(), serde_json::json!(state.next));
+            return Err(OrbitError::conflict(format!(
+                "seat '{seat_key_str}' still owns task.next (\"{}\"); pass --next <target> or --force to reset to human",
+                state.next
+            ))
+            .with_details(details));
+        }
+    } else {
+        None
+    };
+
+    // 2. Active-claim guard.
+    let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
+    let claims: Vec<ClaimRecordV5> = rw
+        .list_claims()?
+        .into_iter()
+        .filter(|c| {
+            c.task == req.task_id && (c.session == seat.session_id || c.session == seat_key_str)
+        })
+        .collect();
+    if !claims.is_empty() && !(req.release_claims || req.force) {
+        let claim_ids: Vec<&str> = claims.iter().map(|c| c.claim_id.as_str()).collect();
+        let mut details = Map::new();
+        details.insert("code".to_string(), serde_json::json!("seat_holds_claims"));
+        details.insert("task_id".to_string(), serde_json::json!(req.task_id));
+        details.insert("seat_key".to_string(), serde_json::json!(seat_key_str));
+        details.insert("claims".to_string(), serde_json::json!(claim_ids));
+        return Err(OrbitError::conflict(format!(
+            "seat '{seat_key_str}' holds active claims ({}); pass --release-claims or --force to release them",
+            claim_ids.join(", ")
+        ))
+        .with_details(details));
+    }
+    let mut released_claim_ids = Vec::new();
+    for claim in &claims {
+        rw.release_claim(ReleaseClaimRequest {
+            claim_id: claim.claim_id.clone(),
+            session: claim.session.clone(),
+            force: false,
+        })?;
+        released_claim_ids.push(claim.claim_id.clone());
+    }
+
+    // 3. Unbind + emit SeatUpdated `action: "retired"` (atomically applying `new_next`).
+    let _removed = unbind_role_with_action(
+        root,
+        UnbindRoleRequest {
+            task_id: req.task_id.clone(),
+            role: seat_key_str.clone(),
+            session_id: Some(seat.session_id.clone()),
+            force: req.force,
+        },
+        "retired",
+        next_update.as_deref(),
+        Some(&req.actor),
+        lock_timeout,
+    )?;
+    let updated_state = JsonlDirStorage::open(root, OpenMode::ReadOnly)?.get_task(&req.task_id)?;
+    let event_id = updated_state.head_event_id.clone();
+
+    // 4. Cancel queued non-forced wake/notify tickets for this seat (never touches in_flight).
+    let other_seats_same_role = sessions.iter().any(|s| {
+        s.task_id == req.task_id && s.role == seat_key.role && s.seat_key() != seat_key_str
+    });
+    let pending_tickets: Vec<orbit_core::effects::RetireWakeTicket> = rw
+        .read_inbox(&seat_key.role)?
+        .into_iter()
+        .filter(|m| {
+            matches!(m.kind.as_str(), "wake" | "notify")
+                && m.task_id == req.task_id
+                && !m.force
+                && match m
+                    .target_seat
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(ts) => ts == seat.session_id || ts == seat_key_str,
+                    None => !other_seats_same_role,
+                }
+        })
+        .map(|m| orbit_core::effects::RetireWakeTicket {
+            ticket_id: m.id,
+            task_id: req.task_id.clone(),
+            target_role: seat_key.role.clone(),
+        })
+        .collect();
+    let cancelled_wakes = if pending_tickets.is_empty() {
+        0
+    } else {
+        let superseding = event_id
+            .clone()
+            .unwrap_or_else(|| format!("seat_retired_{seat_key_str}"));
+        orbit_core::effects::EffectJournal::retire_pending_wakes_with_reason(
+            root,
+            &pending_tickets,
+            &req.actor,
+            &superseding,
+            "seat_retirement",
+            "seat_retired",
+            lock_timeout,
+        )?
+    };
+
+    Ok(RetireSeatOutcome {
+        task_id: req.task_id,
+        seat_key: seat_key_str,
+        session_id: seat.session_id,
+        new_next: next_update,
+        released_claim_ids,
+        cancelled_wakes,
+        event_id,
+        state: updated_state,
+    })
+}
+
+/// Role-registry action request for registering/updating a `ROLE.md` definition.
+#[derive(Debug, Clone)]
+pub struct RegisterRoleAction {
+    pub scope: RoleScope,
+    pub task_id: Option<String>,
+    pub global_roles_dir: Option<PathBuf>,
+    pub id: String,
+    pub description: String,
+    pub brief: String,
+}
+
+/// Role-registry action request for retiring/restoring a `ROLE.md` definition.
+#[derive(Debug, Clone)]
+pub struct RoleStatusAction {
+    pub scope: RoleScope,
+    pub task_id: Option<String>,
+    pub global_roles_dir: Option<PathBuf>,
+    pub id: String,
+}
+
+/// List active (or all) roles from the 4-layer `ROLE.md` registry.
+pub fn list_roles(
+    root: &Path,
+    task_id: Option<&str>,
+    global_roles_dir: Option<&Path>,
+    include_retired: bool,
+) -> Result<Vec<RoleSpec>, OrbitError> {
+    let reg = RoleRegistry::load_with_global_dir(root, task_id, global_roles_dir)?;
+    Ok(reg.list(include_retired).into_iter().cloned().collect())
+}
+
+/// Show a single role from the 4-layer `ROLE.md` registry.
+pub fn show_role(
+    root: &Path,
+    task_id: Option<&str>,
+    global_roles_dir: Option<&Path>,
+    id: &str,
+) -> Result<RoleSpec, OrbitError> {
+    let reg = RoleRegistry::load_with_global_dir(root, task_id, global_roles_dir)?;
+    let key = id.trim().to_ascii_lowercase();
+    reg.get(&key).cloned().ok_or_else(|| {
+        let mut details = Map::new();
+        details.insert("code".to_string(), serde_json::json!("role_not_registered"));
+        details.insert("role".to_string(), serde_json::json!(key));
+        OrbitError::invalid(format!("role '{id}' is not registered")).with_details(details)
+    })
+}
+
+/// Register or update a role's `ROLE.md` definition in the requested writable scope.
+pub fn register_role(root: &Path, req: RegisterRoleAction) -> Result<RoleSpec, OrbitError> {
+    register_role_file(
+        root,
+        req.scope,
+        req.task_id.as_deref(),
+        req.global_roles_dir.as_deref(),
+        &req.id,
+        &req.description,
+        &req.brief,
+    )
+}
+
+/// Soft-retire a role (`status: retired`) in the requested writable scope.
+pub fn retire_role(root: &Path, req: RoleStatusAction) -> Result<RoleSpec, OrbitError> {
+    set_role_status_file(
+        root,
+        req.scope,
+        req.task_id.as_deref(),
+        req.global_roles_dir.as_deref(),
+        &req.id,
+        RoleStatus::Retired,
+    )
+}
+
+/// Restore a previously retired role (`status: active`) in the requested writable scope.
+pub fn restore_role(root: &Path, req: RoleStatusAction) -> Result<RoleSpec, OrbitError> {
+    set_role_status_file(
+        root,
+        req.scope,
+        req.task_id.as_deref(),
+        req.global_roles_dir.as_deref(),
+        &req.id,
+        RoleStatus::Active,
     )
 }
 

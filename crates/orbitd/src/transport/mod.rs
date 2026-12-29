@@ -481,6 +481,25 @@ pub fn build_wake_prompt(
     summary: &str,
     board_revision: &str,
 ) -> String {
+    build_ticket_prompt("wake", task_id, role, from_actor, summary, board_revision)
+}
+
+/// Build the single-line (`<= 240` chars) inbox prompt for a `wake` or `notify` ticket.
+///
+/// `kind` controls the `[Orbit wake ...]` vs `[Orbit notify ...]` prefix; unknown kinds
+/// fall back to `wake`.
+pub fn build_ticket_prompt(
+    kind: &str,
+    task_id: &str,
+    role: &str,
+    from_actor: &str,
+    summary: &str,
+    board_revision: &str,
+) -> String {
+    let kind_label = match kind.trim().to_ascii_lowercase().as_str() {
+        "notify" => "notify",
+        _ => "wake",
+    };
     let rev_short: String = board_revision.chars().take(8).collect();
     let rev_tag = if rev_short.is_empty() {
         String::new()
@@ -489,6 +508,7 @@ pub fn build_wake_prompt(
     };
     let short_summary = truncate_single_line(summary, 120);
     let prompt = WAKE_PROMPT_TEMPLATE
+        .replace("{kind}", kind_label)
         .replace("{task_id}", task_id)
         .replace("{role}", role)
         .replace("{rev_tag}", &rev_tag)
