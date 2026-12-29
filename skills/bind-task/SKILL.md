@@ -11,7 +11,7 @@ Run only when invoked. Bare `/bind-task` is **recommended**. Batch choices into 
 ## Pre-flight (1 turn)
 
 1. Run **one** command: `orbit status --format text && orbit seats --format text && orbit role list --format text && echo "HERDR=${HERDR_PANE_ID:-} REX=${REX_BLOCK:-} TMUX=${TMUX_PANE:-}"` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` in parallel.
-2. **Check current session binding first:** Match **only** by `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID (no PID trees). If **already bound** to `<old_task>/<old_seat>`, ask `Unbind & rebind (Recommended)` vs `Keep current`. Stop if kept.
+2. **Check current session binding first:** Match **only** by `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID (no PID trees). If **already bound** to `<old_task>/<old_seat>`, ask `Unbind & rebind (Recommended)` vs `Retire / leave task` vs `Keep current` (or `/bind-task retire|unbind`). If leaving, run `orbit seat retire --task <old_task> --seat <old_seat>` (confirm `--next`/`--release-claims` if guarded) and stop. Stop if kept.
 
 ## Guided flow (skip answered steps)
 
@@ -25,7 +25,7 @@ Batch unanswered choices (one picker call / one numbered message):
 
 ## Execute & load
 
-1. If rebinding, run `orbit unbind --task <old_task> --role <old_role> [--slot <old_slot>] --session <old_session>` first (or `orbit seat retire` to cleanly retire a seat).
+1. If rebinding, run `orbit unbind --task <old_task> --role <old_role> [--slot <old_slot>] --session <old_session>` first.
 2. Auto-detect harness/`cwd` (honors task `Workspace:`); never probe `--help`/multiplexer CLI:
    ```bash
    orbit bind --task <task_id> --role <role> [--slot <name>] --session <seat>/<short_id> --harness <harness> --transport acp --latest [--replace]

@@ -610,7 +610,7 @@ impl TaskStateV5 {
             }
             None => Vec::new(),
         };
-        let extra_roles: Vec<String> = self
+        let extra_raw: Vec<(&String, &RoleSeat)> = self
             .seats
             .iter()
             .filter(|(_, s)| {
@@ -619,8 +619,24 @@ impl TaskStateV5 {
                     "planner" | "executor" | "reviewer" | "solo"
                 )
             })
-            .map(|(k, s)| format!("{k} ({})", s.session_id))
             .collect();
+        let extra_roles: Vec<String> = if extra_raw.is_empty() {
+            Vec::new()
+        } else {
+            let registry = RoleRegistry::load(root, Some(&self.task_id))
+                .unwrap_or_else(|_| RoleRegistry::builtins_only());
+            extra_raw
+                .into_iter()
+                .map(|(k, s)| match registry.get(&s.role) {
+                    Some(spec) if !spec.description.trim().is_empty() => format!(
+                        "{k} ({}) — {}",
+                        s.session_id,
+                        crate::common::sanitize_line(&spec.description, 120)
+                    ),
+                    _ => format!("{k} ({})", s.session_id),
+                })
+                .collect()
+        };
         TaskStatus {
             schema_version: STATUS_SCHEMA_VERSION,
             root: root.to_string_lossy().into_owned(),

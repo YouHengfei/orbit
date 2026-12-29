@@ -72,7 +72,7 @@ fn render_hot_state_md_inner(
     }
     let reviewer_val = role_or_seats(&state.reviewer, state, "reviewer", "(optional)");
     out.push_str(&format!("- Reviewer: {reviewer_val}\n"));
-    let extra_seats: Vec<String> = state
+    let extra_raw: Vec<(&String, &crate::v5::schema::RoleSeat)> = state
         .seats
         .iter()
         .filter(|(_, s)| {
@@ -81,10 +81,23 @@ fn render_hot_state_md_inner(
                 "planner" | "executor" | "reviewer" | "solo"
             )
         })
-        .map(|(k, s)| format!("{k} ({})", s.session_id))
         .collect();
-    if !extra_seats.is_empty() {
-        out.push_str(&format!("- Extra roles: {}\n", extra_seats.join(", ")));
+    if !extra_raw.is_empty() {
+        let registry = root
+            .and_then(|r| crate::v5::roles::RoleRegistry::load(r, Some(&state.task_id)).ok())
+            .unwrap_or_else(crate::v5::roles::RoleRegistry::builtins_only);
+        let extra_seats: Vec<String> = extra_raw
+            .into_iter()
+            .map(|(k, s)| match registry.get(&s.role) {
+                Some(spec) if !spec.description.trim().is_empty() => format!(
+                    "{k} ({}) — {}",
+                    s.session_id,
+                    crate::common::sanitize_line(&spec.description, 120)
+                ),
+                _ => format!("{k} ({})", s.session_id),
+            })
+            .collect();
+        out.push_str(&format!("- Extra roles: {}\n", extra_seats.join("; ")));
     }
     out.push_str(&format!(
         "- Next: {}\n",
