@@ -6,17 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.3.7-rc.2] - 2026-12-29
 
-Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, and related documentation sync (Issue #37, PR #39):
+Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, Windows root and ACP shim hardening, the TUI workspace-init modal, and macOS release build consolidation (Issue #37, PR #39):
+
+### Added
+- **TUI Workspace Init Modal (`orbit-tui`, `orbit-cli`):**
+  - Replaced the `orbit tui` stderr `[Y/n]` init prompt with a native `WorkspaceInit` modal. Interactive non-readonly launches in an uninitialized Git repo or plain folder open the TUI and offer **Initialize Orbit here** (`orbit init`) or **Quit without initializing**. `--readonly` and non-interactive launches remain fail-closed outside an Orbit workspace. After a successful init, the existing `orbitd` health check can run.
 
 ### Fixed
 - **Oversized Inbox Error Visibility (`orbitd`, `orbit-actions`, `orbit-tui`):**
   - Stopped silently swallowing `read_inbox` (>32 MiB / unreadable) errors via `unwrap_or_default()`; `orbitd` lanes log read errors without starving sibling roles, `DaemonStatusReport` surfaces optional `inbox_errors` (omitted from JSON when healthy), `orbit-actions` returns retirement read errors, and `orbit-tui` captures them in `DaemonRuntimeSnapshot`.
+- **Windows Canonical Root Matching (`orbit-core`):**
+  - Accept equivalent Windows roots that differ only by verbatim prefix, drive/share casing, or 8.3 short names (`RUNNER~1`, `ADMINI~1`), while still rejecting symlink, junction, and other reparse-point ancestors.
+- **Windows ACP Shim Resolution, cwd Normalization & Probe Timeouts (`orbit-core`, `orbitd`, `orbit-cli`):**
+  - Prefer `.exe` / `.cmd` / `.bat` / `.com` over extensionless POSIX shims when resolving ACP adapters and `npx`, strip `\\?\` verbatim prefixes from ACP `cwd` values passed to child processes and JSON-RPC payloads, spawn Windows ACP adapters with `CREATE_NO_WINDOW`, fall back to `USERPROFILE` when locating global harness config, compare local hostnames case-insensitively, suppress npm update/fund/audit noise, raise the default ACP probe timeout from `12s` to `25s`, and allow ACP probe timeouts up to `120s`.
+- **`orbit init` Current-Directory Canonicalization (`orbit-cli`):**
+  - When `--root` is omitted, `orbit init` canonicalizes the current directory before initializing the workspace.
 
 ### Changed
 - **Crate Layout, Protocol Decoupling & Modular Refactor (RFC 0006, Issue #37, PR #39):**
   - Decoupled `orbit-protocol` from `orbit-core` (zero Orbit crate dependencies), moved pure OSC 7501 rev 0.4 / 7577 parsing and `SeatModel`/`WatchClientRole`/`WatchTarget` into `orbit-protocol` (re-exported by `orbitd`), and added CI crate-dependency enforcement (`scripts/check_crate_deps.py`) plus `orbit-cli` feature-matrix `clippy` checks.
   - Unified `.orbit/daemon/effects.jsonl` handling in `orbit-core/src/effects.rs` (keeping `pid.json` in `orbitd`), extracted shared `v4` helpers into `orbit-core/src/common.rs` and hardcoded prompts into `include_str!` templates, split `orbit-core/src/install.rs` into `orbit-core/src/settings.rs` (re-exported as `orbit_core::install`) + `orbit-cli/src/setup/`, split `orbit-cli/src/main.rs` (`6,191` → `82` LOC) into `cli.rs`/`output.rs`/`commands/*`/`setup/*`, split `orbit-tui/src/app.rs` & `v5_adapter.rs` into `app/*` & UI-agnostic `adapter/*`, extracted shared 5-layer terminal readiness/delivery helpers into `orbitd/src/transport/terminal_common.rs`, and drove runtime harness IDs/aliases/skills dirs/cold-resume commands from `orbit/adapters/harnesses.json`.
   - Replaced SQLite-backed search with always-fresh pure-Rust direct scanning in `orbit search` (`crates/orbit-cli/src/search.rs`), preserving the exact 5-field `SearchHit` JSON schema and ordering while working with `--no-default-features`.
+- **macOS Release Builds on One Runner (`.github/workflows/release.yml`):**
+  - Build both `aarch64-apple-darwin` and `x86_64-apple-darwin` on a single `macos-latest` job and still publish the same per-target `orbit-<tag>-<target>.tar.gz` archives.
 
 ### Deprecated
 - **`orbit index` & `orbit install --no-local-index`:** Retained for one transitional release printing deprecation notices to `stderr` (keeping `stdout` JSON valid on `orbit index search`) before removal in the next version. Legacy `enable_local_index` keys in `settings.json` remain readable and are dropped on the next save.
