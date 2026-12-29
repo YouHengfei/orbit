@@ -93,7 +93,7 @@ All `.orbit/` files are excluded from Git by default (`.gitignore` / `.git/info/
 | **`.orbit/install-manifest.json`** | Schema v3 checksum manifest for vendored/repo installs |
 | **`.orbit/project-profile.md`** *(optional)* | Repo profile and `<!-- orbit:learned:start/end -->` block used by `/learn-from-target` and `/dream-reflect` (preserved across updates) |
 | **`.orbit/daemon/`** | `pid.json`, `daemon.log`, and `effects.jsonl` written while `orbitd` is running |
-| **`.orbit/tasks/<id>/`** | Task workspace: `events.jsonl` + `state.json` (v5 source of truth), projected `state.md`, durable `README.md`, `stages/`, `assets/`, and `runs/` |
+| **`.orbit/tasks/<id>/`** | Task workspace: `events.jsonl` + `state.json` (v5 source of truth), projected `state.md` (with `## Team` table), local `roster-seen/<seat>.json` peer-awareness snapshots (non-revisioned), durable `records.md` / `README.md`, `stages/`, `assets/`, and `runs/` |
 | **`.orbit/shared/`** | Cross-task `README.md` resource claims, shared scripts, baselines, and `findings.md` |
 
 ---

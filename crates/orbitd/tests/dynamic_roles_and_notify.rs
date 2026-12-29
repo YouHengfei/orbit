@@ -702,3 +702,165 @@ async fn orbitd_appends_team_delta_within_240_chars_and_commits_snapshot_only_af
         "snapshot must be committed after Delivered: {after:?}"
     );
 }
+
+struct DraftWaitTransport {
+    delivered: RecordedDeliveries,
+    defer_on_deliver: Arc<AtomicBool>,
+}
+
+impl WakeTransport for DraftWaitTransport {
+    fn kind(&self) -> TransportKind {
+        TransportKind::TmuxPane
+    }
+
+    fn check_readiness<'a>(&'a self, _ctx: &'a WakeContext) -> BoxFuture<'a, ReadinessReport> {
+        Box::pin(async move {
+            ReadinessReport {
+                state: ReadinessState::Ready,
+                detail: "ready".to_string(),
+                payload: None,
+            }
+        })
+    }
+
+    fn deliver<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
+        let defer = self.defer_on_deliver.load(Ordering::SeqCst);
+        let delivered = Arc::clone(&self.delivered);
+        let ticket_id = ctx.ticket.id.clone();
+        let session_id = ctx.session.session_id.clone();
+        let prompt_text = ctx.prompt_text.clone();
+        Box::pin(async move {
+            if defer {
+                DeliveryReceipt {
+                    transport: TransportKind::TmuxPane,
+                    status: DeliveryStatus::DraftWaitDeferred,
+                    detail: "draft_wait deferred during deliver".to_string(),
+                    response_payload: None,
+                }
+            } else {
+                delivered
+                    .lock()
+                    .expect("lock")
+                    .push((ticket_id, session_id, prompt_text));
+                DeliveryReceipt {
+                    transport: TransportKind::TmuxPane,
+                    status: DeliveryStatus::Delivered,
+                    detail: "delivered after draft cleared".to_string(),
+                    response_payload: None,
+                }
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn draft_wait_deferred_does_not_commit_roster_seen_until_delivered() {
+    let area = TempArea::new("draft-wait-roster");
+    let root = area.root();
+    setup_always_on_task(root, "draft_task");
+    bind_seat(root, "draft_task", "planner", "planner/p1", "%21");
+    bind_seat(root, "draft_task", "executor:backend", "executor/b1", "%22");
+
+    let initial = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "draft_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    orbit_core::v5::roster_seen::commit_roster_seen(
+        root,
+        "draft_task",
+        "planner",
+        initial.pending_snapshot.as_ref().unwrap(),
+    )
+    .unwrap();
+
+    bind_seat(
+        root,
+        "draft_task",
+        "reviewer:security",
+        "reviewer/s1",
+        "%23",
+    );
+    let wake_id = match wake_role(
+        root,
+        WakeRoleAction {
+            task_id: "draft_task".to_string(),
+            actor: "executor/b1".to_string(),
+            target_role: "planner".to_string(),
+            summary: "Review draft wait behavior".to_string(),
+            ticket_prefix: None,
+            trust_file: None,
+            force: false,
+        },
+        5.0,
+    )
+    .expect("wake planner")
+    {
+        WakeRoleOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+
+    let defer_flag = Arc::new(AtomicBool::new(true));
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let cfg = LaneConfig::new(root).with_transport(
+        TransportKind::TmuxPane,
+        Arc::new(DraftWaitTransport {
+            delivered: capture.clone(),
+            defer_on_deliver: defer_flag.clone(),
+        }),
+    );
+
+    // 1. DraftWaitDeferred during deliver MUST NOT commit roster-seen snapshot.
+    let r1 = run_tick(&cfg).await.expect("draft-wait tick");
+    assert!(
+        r1.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == wake_id && o.status == EffectStatus::Deferred),
+        "expected Deferred on DraftWaitDeferred: {:?}",
+        r1.lane_outcomes
+    );
+    let mid = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "draft_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    assert!(
+        mid.changed && mid.added == vec!["reviewer:security"],
+        "DraftWaitDeferred must NOT advance roster-seen snapshot: {mid:?}"
+    );
+
+    // 2. Retry once draft clears -> Delivered with Team suffix intact, THEN snapshot committed.
+    defer_flag.store(false, Ordering::SeqCst);
+    let r2 = run_tick(&cfg).await.expect("delivered retry tick");
+    assert!(
+        r2.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == wake_id && o.status == EffectStatus::Delivered),
+        "expected Delivered on retry: {:?}",
+        r2.lane_outcomes
+    );
+    let deliveries = capture.lock().unwrap().clone();
+    assert_eq!(deliveries.len(), 1);
+    assert!(
+        deliveries[0]
+            .2
+            .contains("| Team: +reviewer:security (see ## Team)"),
+        "retry prompt lost Team suffix: {}",
+        deliveries[0].2
+    );
+    let after = orbit_core::v5::roster_seen::compute_roster_delta(
+        root,
+        "draft_task",
+        "planner",
+        "planner/p1",
+    )
+    .unwrap();
+    assert!(
+        !after.changed,
+        "snapshot must commit after Delivered: {after:?}"
+    );
+}

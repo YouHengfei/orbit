@@ -133,6 +133,9 @@ impl RosterDelta {
 }
 
 /// Safe canonical snapshot path `.orbit/tasks/<task_id>/roster-seen/<seat_file>.json`.
+///
+/// Uses `.` as the slot separator (neither role slugs `[a-z0-9_]` nor slot names `[a-z0-9_-]`
+/// permit `.`), guaranteeing a collision-free bijection between `SeatKey` and filename.
 pub fn roster_seen_path(
     root: &Path,
     task_id: &str,
@@ -141,7 +144,7 @@ pub fn roster_seen_path(
     let canonical = validate_canonical_root(root)?;
     check_task(task_id)?;
     let seat_key = SeatKey::parse(observer_seat)?;
-    let seat_file = seat_key.as_key().replace(':', "__");
+    let seat_file = seat_key.as_key().replace(':', ".");
     safe_relative_path(
         &canonical,
         &format!(".orbit/tasks/{task_id}/{ROSTER_SEEN_DIR}/{seat_file}.json"),

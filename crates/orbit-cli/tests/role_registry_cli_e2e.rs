@@ -1084,7 +1084,7 @@ fn team_awareness_readonly_status_cli_write_delta_bind_notify_and_retire_cleanup
     );
     let rev_snap = area
         .root
-        .join(".orbit/tasks/team_cli/roster-seen/reviewer__security.json");
+        .join(".orbit/tasks/team_cli/roster-seen/reviewer.security.json");
     assert!(rev_snap.is_file());
 
     // 3. Read-only `orbit status --task team_cli --role planner` shows Team note WITHOUT mutating disk!
@@ -1204,6 +1204,6 @@ fn team_awareness_readonly_status_cli_write_delta_bind_notify_and_retire_cleanup
     );
     assert!(
         !rev_snap.exists(),
-        "retiring seat must delete roster-seen/reviewer__security.json"
+        "retiring seat must delete roster-seen/reviewer.security.json"
     );
 }

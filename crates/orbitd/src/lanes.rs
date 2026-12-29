@@ -1202,6 +1202,11 @@ async fn process_single_ticket(
     // `check_readiness` ran, abort cleanly with ZERO bytes injected!
     match EffectJournal::try_transition_to_in_flight(root, &in_flight, cfg.timeout_secs) {
         Ok(Some(existing)) => {
+            if existing.status == EffectStatus::Delivered
+                && let Some(ref snap) = pending_roster_snap
+            {
+                let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
+            }
             local_effects.push(existing.clone());
             return LaneOutcome {
                 role: role.to_string(),
@@ -1315,9 +1320,6 @@ async fn process_single_ticket(
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
-            if let Some(ref snap) = pending_roster_snap {
-                let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
-            }
             LaneOutcome {
                 role: role.to_string(),
                 ticket_id: ticket.id.clone(),

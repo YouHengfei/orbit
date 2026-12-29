@@ -93,7 +93,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 | **`.orbit/install-manifest.json`** | Schema v3 仓库安装清单 |
 | **`.orbit/project-profile.md`** *（可选）* | 仓库画像与 `<!-- orbit:learned:start/end -->` 块（升级时完整保留） |
 | **`.orbit/daemon/`** | `orbitd` 运行时的 `pid.json`、`daemon.log`、`effects.jsonl` |
-| **`.orbit/tasks/<id>/`** | 单个任务工作单元：`events.jsonl`、`state.json`、`state.md`、`README.md`、`stages/`、`assets/`、`runs/` |
+| **`.orbit/tasks/<id>/`** | 单个任务工作单元：`events.jsonl`、`state.json`、自动投影的 `state.md`（含 `## Team` 表）、本地 `roster-seen/<seat>.json` 团队变更已读快照（不计入修订号）、`records.md` / `README.md`、`stages/`、`assets/`、`runs/` |
 | **`.orbit/shared/`** | 跨任务资源锁 `README.md`、共享脚本/基线与 `findings.md` |
 
 ---
