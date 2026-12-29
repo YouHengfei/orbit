@@ -250,7 +250,35 @@ fn render_hot_state_md_inner(
         out.push('\n');
     }
 
+    let notice_lines: Vec<String> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Notify)
+        .map(format_notify_line)
+        .collect();
+    if !notice_lines.is_empty() {
+        out.push_str("\n## Notices\n");
+        let n_start = notice_lines.len().saturating_sub(5);
+        for line in &notice_lines[n_start..] {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
     out
+}
+
+fn format_notify_line(ev: &OrbitEvent) -> String {
+    let target = ev
+        .payload
+        .get("target")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?");
+    let text = ev
+        .payload
+        .get("msg")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(notify)");
+    format!("- {} {} -> {} — {}", ev.ts, ev.actor, target, text)
 }
 
 fn format_event_line(ev: &OrbitEvent) -> String {

@@ -229,16 +229,23 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         "event_id": event_id,
                         "force": force,
                     }))?,
-                    OutputFormat::Text => println!(
-                        "Enqueued{} notify {} for {}/{} (seat {}, hops {}/{})",
-                        if force { " forced" } else { "" },
-                        ticket_id,
-                        task,
-                        target_role,
-                        target_seat,
-                        hop_count,
-                        max_hops
-                    ),
+                    OutputFormat::Text => {
+                        let target_label = if target.contains(':') {
+                            target.as_str()
+                        } else {
+                            target_role.as_str()
+                        };
+                        println!(
+                            "Enqueued{} notify {} for {}/{} (seat {}, hops {}/{})",
+                            if force { " forced" } else { "" },
+                            ticket_id,
+                            task,
+                            target_label,
+                            target_seat,
+                            hop_count,
+                            max_hops
+                        );
+                    }
                 },
                 NotifyOutcome::HumanGateCard {
                     reason_code,

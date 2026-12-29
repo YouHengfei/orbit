@@ -75,6 +75,8 @@ pub struct TaskStatus {
     pub owner: String,
     pub executors: String,
     pub reviewer: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_roles: Vec<String>,
     pub next: String,
     pub blocked: String,
     pub handoff_count: usize,

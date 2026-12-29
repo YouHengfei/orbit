@@ -145,6 +145,8 @@ pub struct UpsertSliceRequest {
     /// Required fencing token `(slice_id, attempt_id)` when advancing an existing slice.
     pub expected_attempt_id: Option<u64>,
     pub assign_owner: Option<Option<String>>,
+    /// Optional per-slice module write scope (e.g. `crates/orbit-core/**`) for sticky routing.
+    pub write_scope: Option<Option<String>>,
     /// Increments `attempt_id` on reassignment/retry so stale attempts fail closed.
     pub bump_attempt: bool,
     pub state: Option<WorkState>,
@@ -811,6 +813,11 @@ pub(crate) fn apply_upsert_slice_transition(
                 }
                 slice.owner = owner_opt;
             }
+            if let Some(scope_opt) = req.write_scope {
+                slice.write_scope = scope_opt
+                    .map(|s| sanitize_line(&s, 256))
+                    .filter(|s| !s.is_empty());
+            }
             if req.bump_attempt {
                 slice.attempt_id += 1;
             }
@@ -857,12 +864,17 @@ pub(crate) fn apply_upsert_slice_transition(
             for e in &deps {
                 check_slice_id(&e.target_id)?;
             }
+            let write_scope = req
+                .write_scope
+                .flatten()
+                .map(|s| sanitize_line(&s, 256))
+                .filter(|s| !s.is_empty());
             let created = TaskSlice {
                 slice_id: req.slice_id.clone(),
                 title,
                 attempt_id: 1,
                 owner,
-                write_scope: None,
+                write_scope,
                 state: req.state.unwrap_or(WorkState::Ready),
                 outcome: req.outcome.flatten(),
                 depends_on: deps,

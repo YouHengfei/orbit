@@ -22,6 +22,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         by,
                         title,
                         owner,
+                        write_scope,
                         expected_attempt,
                         bump_attempt,
                         state,
@@ -57,6 +58,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         actor: by,
                         expected_attempt_id: expected_attempt,
                         assign_owner: owner.map(Some),
+                        write_scope: write_scope.map(Some),
                         bump_attempt,
                         state: parsed_state,
                         outcome: parsed_outcome,
@@ -77,12 +79,19 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                                 println!("(no slices)");
                             }
                             for s in &st.slices {
+                                let scope_part = s
+                                    .write_scope
+                                    .as_deref()
+                                    .filter(|w| !w.trim().is_empty())
+                                    .map(|w| format!(" scope={w}"))
+                                    .unwrap_or_default();
                                 println!(
-                                    "{} (attempt={}) [{}] owner={} — {}",
+                                    "{} (attempt={}) [{}] owner={}{} — {}",
                                     s.slice_id,
                                     s.attempt_id,
                                     s.state.as_str(),
                                     s.owner.as_deref().unwrap_or("-"),
+                                    scope_part,
                                     s.title
                                 );
                             }

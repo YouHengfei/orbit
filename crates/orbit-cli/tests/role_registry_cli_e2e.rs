@@ -716,3 +716,154 @@ fn seat_retire_refuses_stale_next_succeeds_with_next_and_cancels_wakes() {
         "human — reassign after executor:ui retired"
     );
 }
+
+#[test]
+fn slice_write_scope_notices_extra_roles_and_doctor_role_validation() {
+    let area = TempArea::new("dogfood_polish");
+    init_task(&area, "polish_task");
+    let live_pid = std::process::id().to_string();
+
+    // 1. Bind slotted executor and tracker; verify bind text prints seat_key.
+    let bind_out = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "polish_task",
+            "--role",
+            "executor",
+            "--slot",
+            "backend",
+            "--session",
+            "executor:backend/e1",
+            "--transport",
+            "external_card",
+            "--pid",
+            &live_pid,
+            "--format",
+            "text",
+        ],
+    );
+    assert!(bind_out.status.success());
+    let bind_txt = String::from_utf8_lossy(&bind_out.stdout);
+    assert!(
+        bind_txt.contains("Bound polish_task/executor:backend -> executor:backend/e1"),
+        "expected seat_key in bind text: {bind_txt}"
+    );
+
+    success_json(&orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "polish_task",
+            "--role",
+            "tracker",
+            "--session",
+            "tracker/t1",
+            "--transport",
+            "external_card",
+            "--pid",
+            &live_pid,
+            "--format",
+            "json",
+        ],
+    ));
+
+    // 2. Sticky module slice with --write-scope projects into state.md Scope column & slice list.
+    let slice_json = success_json(&orbit(
+        &area,
+        &[
+            "slice",
+            "upsert",
+            "--task",
+            "polish_task",
+            "--slice",
+            "backend",
+            "--by",
+            "planner/p1",
+            "--owner",
+            "executor:backend/e1",
+            "--write-scope",
+            "crates/orbit-core/**",
+            "--state",
+            "running",
+        ],
+    ));
+    assert_eq!(slice_json["write_scope"], "crates/orbit-core/**");
+
+    let list_out = orbit(
+        &area,
+        &["slice", "list", "--task", "polish_task", "--format", "text"],
+    );
+    assert!(list_out.status.success());
+    let list_txt = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        list_txt.contains("scope=crates/orbit-core/**"),
+        "{list_txt}"
+    );
+
+    // 3. Notify projects into state.md `## Notices` and prints seat_key in text output.
+    let notify_out = orbit(
+        &area,
+        &[
+            "notify",
+            "--task",
+            "polish_task",
+            "--to",
+            "executor:backend",
+            "--by",
+            "planner/p1",
+            "--msg",
+            "Fix audit item in roles.rs",
+            "--format",
+            "text",
+        ],
+    );
+    assert!(notify_out.status.success());
+    let notify_txt = String::from_utf8_lossy(&notify_out.stdout);
+    assert!(
+        notify_txt.contains("for polish_task/executor:backend"),
+        "{notify_txt}"
+    );
+
+    let board = fs::read_to_string(area.root.join(".orbit/tasks/polish_task/state.md")).unwrap();
+    assert!(board.contains("| Scope |"), "{board}");
+    assert!(board.contains("crates/orbit-core/**"), "{board}");
+    assert!(board.contains("## Notices"), "{board}");
+    assert!(
+        board.contains("planner/p1 -> executor:backend — Fix audit item in roles.rs"),
+        "{board}"
+    );
+
+    // 4. `orbit status --task` surfaces Extra roles (`tracker`).
+    let status_out = orbit(
+        &area,
+        &["status", "--task", "polish_task", "--format", "text"],
+    );
+    assert!(status_out.status.success());
+    let status_txt = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_txt.contains("Extra roles: tracker (tracker/t1)"),
+        "{status_txt}"
+    );
+
+    // 5. `orbit doctor` flags malformed ROLE.md files loudly.
+    let broken_dir = area.root.join(".orbit/roles/bad_role");
+    fs::create_dir_all(&broken_dir).unwrap();
+    fs::write(
+        broken_dir.join("ROLE.md"),
+        "---\nid: bad_role\ndesc: typo\n---\nBody\n",
+    )
+    .unwrap();
+    let doc_out = orbit(&area, &["doctor", "--format", "json"]);
+    assert!(!doc_out.status.success());
+    let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
+    let issues = doc_json["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.as_str().is_some_and(|s| s.contains("invalid ROLE.md"))),
+        "expected doctor issue for invalid ROLE.md: {doc_json}"
+    );
+}

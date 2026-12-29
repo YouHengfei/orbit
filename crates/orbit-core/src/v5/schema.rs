@@ -608,6 +608,17 @@ impl TaskStateV5 {
             }
             None => Vec::new(),
         };
+        let extra_roles: Vec<String> = self
+            .seats
+            .iter()
+            .filter(|(_, s)| {
+                !matches!(
+                    s.role.as_str(),
+                    "planner" | "executor" | "reviewer" | "solo"
+                )
+            })
+            .map(|(k, s)| format!("{k} ({})", s.session_id))
+            .collect();
         TaskStatus {
             schema_version: STATUS_SCHEMA_VERSION,
             root: root.to_string_lossy().into_owned(),
@@ -625,6 +636,7 @@ impl TaskStateV5 {
             owner: self.owner.clone(),
             executors: self.executors.clone(),
             reviewer: self.reviewer.clone(),
+            extra_roles,
             next: self.next.clone(),
             blocked: self.blocked_by.clone(),
             handoff_count: self.handoff_count,

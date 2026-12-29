@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
     name = "orbit",
     version,
     about = "Orbit — lightweight local-first multi-agent shared-board CLI",
-    after_help = "Workflow quick-index:\n  Getting started:   install, init, tui\n  Everyday workflow: init-task, bind, status, handoff, decide, set-state, mode\n  Automation:        daemon, seats, wake, watch, transport, acp\n  Inspection:        doctor, ready, search, worktree, slice, card\n  Maintenance:       update, uninstall, migrate, guide\n\nTip: Commands print readable text on a terminal and JSON when piped.\n     Pass `--format json` anytime for guaranteed machine-readable output."
+    after_help = "Workflow quick-index:\n  Getting started:   install, init, tui\n  Everyday workflow: init-task, bind, status, handoff, notify, decide, set-state, mode\n  Automation:        daemon, seats, role, seat, wake, watch, transport, acp\n  Inspection:        doctor, ready, search, worktree, slice, card\n  Maintenance:       update, uninstall, migrate, guide\n\nTip: Commands print readable text on a terminal and JSON when piped.\n     Pass `--format json` anytime for guaranteed machine-readable output."
 )]
 pub(crate) struct Cli {
     /// Canonical coordination root (defaults to ORBIT_TARGET_ROOT, ancestor ORBIT.md/.orbit, or Git common dir)
@@ -703,6 +703,9 @@ pub(crate) struct SliceUpsertArgs {
     pub(crate) title: Option<String>,
     #[arg(long)]
     pub(crate) owner: Option<String>,
+    /// Module/path write scope owned by this slice (e.g. `crates/orbit-core/**`)
+    #[arg(long = "write-scope")]
+    pub(crate) write_scope: Option<String>,
     #[arg(long)]
     pub(crate) expected_attempt: Option<u64>,
     #[arg(long)]

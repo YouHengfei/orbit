@@ -135,6 +135,9 @@ pub fn format_task_status_text(data: &TaskStatus) -> String {
             }
         ));
     }
+    if !data.extra_roles.is_empty() {
+        lines.push(format!("Extra roles: {}", data.extra_roles.join(", ")));
+    }
     if !data.blocked.is_empty() {
         lines.push(format!("Blocked: {}", sanitize_line(&data.blocked, 240)));
     }
@@ -211,7 +214,7 @@ pub fn format_bind_text(rec: &SessionRecord) -> String {
     let mut parts = vec![format!(
         "Bound {}/{} -> {} [{}] via {}",
         rec.task_id,
-        rec.role,
+        rec.seat_key(),
         rec.session_id,
         rec.liveness.as_str(),
         rec.transport.as_str()
@@ -235,7 +238,7 @@ pub fn format_unbind_text(rec: &SessionRecord) -> String {
     format!(
         "Unbound {}/{} (session {}, transport={})",
         rec.task_id,
-        rec.role,
+        rec.seat_key(),
         rec.session_id,
         rec.transport.as_str()
     )

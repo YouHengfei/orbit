@@ -694,6 +694,16 @@ pub fn read_task_status(
         owner: owner_val,
         executors: fields.get("Executors").cloned().unwrap_or_default(),
         reviewer: fields.get("Reviewer").cloned().unwrap_or_default(),
+        extra_roles: fields
+            .get("Extra roles")
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         next: next_val,
         blocked: fields
             .get("Blocked by / Unblock")

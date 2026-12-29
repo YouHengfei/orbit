@@ -1829,6 +1829,7 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
             actor: "planner/p1".into(),
             expected_attempt_id: None,
             assign_owner: Some(Some("planner".into())),
+            write_scope: None,
             bump_attempt: false,
             state: Some(st),
             outcome: Some(outcome),
