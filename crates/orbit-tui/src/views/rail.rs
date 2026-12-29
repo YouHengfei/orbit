@@ -325,30 +325,59 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         let shared = wt.active_tasks.len() >= 2;
                         let prefix = if shared {
                             if state.ascii { "  ! " } else { "  ⚠ " }
+                        } else if state.ascii {
+                            "  @ "
                         } else {
-                            "  "
+                            "  ⎇ "
                         };
-                        let tasks_part = if wt.active_tasks.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({})", wt.active_tasks.join(", "))
-                        };
-                        let text = truncate_display(
-                            &format!("{prefix}{br}{tasks_part}"),
-                            content_w,
-                            state.ascii,
-                        );
-                        let color = if shared {
-                            theme.warning
+                        let count_str = wt.active_tasks.len().to_string();
+                        let count_w = UnicodeWidthStr::width(count_str.as_str());
+                        let left_budget = content_w.saturating_sub(count_w + 1).max(1);
+                        let left_txt =
+                            truncate_display(&format!("{prefix}{br}"), left_budget, state.ascii);
+                        let left_w = UnicodeWidthStr::width(left_txt.as_str());
+                        let pad = content_w.saturating_sub(left_w + count_w).max(1);
+
+                        let (color, bold) = if shared {
+                            (theme.warning, true)
                         } else if !wt.is_main && !wt.active_tasks.is_empty() {
-                            theme.success
+                            (theme.success, true)
+                        } else if !wt.active_tasks.is_empty() {
+                            (theme.fg, false)
                         } else {
-                            theme.muted
+                            (theme.muted, false)
                         };
-                        ListItem::new(Line::from(Span::styled(text, Style::default().fg(color))))
+                        let mut br_style = Style::default().fg(color);
+                        if bold {
+                            br_style = br_style.add_modifier(Modifier::BOLD);
+                        }
+                        let count_style = if shared {
+                            Style::default()
+                                .fg(theme.warning)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(theme.muted)
+                        };
+                        ListItem::new(Line::from(vec![
+                            Span::styled(left_txt, br_style),
+                            Span::raw(" ".repeat(pad)),
+                            Span::styled(count_str, count_style),
+                        ]))
                     } else {
                         ListItem::new(Line::default())
                     }
+                }
+                RailRow::WorktreeTaskRow { wt_idx: _, task_id } => {
+                    let is_active_task = state.selected_task.as_deref() == Some(task_id.as_str());
+                    let text = truncate_display(&format!("    {task_id}"), content_w, state.ascii);
+                    let style = if is_active_task {
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(theme.fg)
+                    };
+                    ListItem::new(Line::from(Span::styled(text, style)))
                 }
                 RailRow::ClaimsToggle => {
                     let count_str = claims_count.to_string();

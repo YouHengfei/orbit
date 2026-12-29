@@ -267,32 +267,15 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
     let bg = theme.panel_bg;
     let sep = if state.ascii { " | " } else { " · " };
 
-    // Left: clean bold Role Seat Roster (`orbitd` + `auto-wake`/`manual` live in the bottom status bar);
-    // Right: muted action hints.
-    let mut header_spans: Vec<Span<'static>> = vec![Span::styled(
+    // Clean bold Role Seat Roster heading (`orbitd` + `auto-wake`/`manual` live in the bottom status bar;
+    // keybinds live in `?` Help and `Ctrl-P`).
+    let header = Line::from(vec![Span::styled(
         state.lang.role_roster_title(),
         Style::default()
             .fg(theme.accent)
             .bg(bg)
             .add_modifier(Modifier::BOLD),
-    )];
-
-    let right_hint = "M mode · W wake · U unbind ";
-    let left_w: usize = header_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let right_w = UnicodeWidthStr::width(right_hint);
-    let total_w = area.width as usize;
-    if left_w + right_w < total_w {
-        let pad = total_w.saturating_sub(left_w + right_w);
-        header_spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
-        header_spans.push(Span::styled(
-            right_hint,
-            Style::default().fg(theme.muted).bg(bg),
-        ));
-    }
-    let header = Line::from(header_spans);
+    )]);
 
     let roles = state.displayed_roster_roles();
     let mut lines = Vec::with_capacity(1 + roles.len() + 1);

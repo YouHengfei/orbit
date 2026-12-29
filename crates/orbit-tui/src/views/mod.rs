@@ -292,7 +292,8 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
         Rect::new(area.x, area.y, area.width, 1),
     );
 
-    // Left zone: ONLY the currently focused task as a high-contrast accent pill + live state & index.
+    // Left zone: ONLY the currently focused task as a high-contrast accent pill
+    // (plus a red `missing ws` alert if the task's workspace directory does not exist).
     let left_area = Rect::new(ui.top_bar_left.x, area.y, ui.top_bar_left.width, 1);
     if left_area.width > 0 {
         let avail_w = left_area.width as usize;
@@ -330,40 +331,9 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
             } else {
                 sym.state_icon(display_state)
             };
-            let state_color = if closed {
-                theme.muted
-            } else if is_waiting {
-                theme.warning
-            } else if is_working {
-                theme.accent
-            } else {
-                theme.state_color(raw_state)
-            };
-
-            let counter = if state.open_tabs.len() > 1 {
-                let idx = state
-                    .open_tabs
-                    .iter()
-                    .position(|id| id == tid)
-                    .map(|i| i + 1)
-                    .unwrap_or(1);
-                let sep = if state.ascii { " | " } else { " · " };
-                format!("{sep}{idx}/{}", state.open_tabs.len())
-            } else {
-                String::new()
-            };
-            let state_badge = format!("  {display_state}");
-            let state_w = UnicodeWidthStr::width(state_badge.as_str());
-            let counter_w = UnicodeWidthStr::width(counter.as_str());
             let icon_w = UnicodeWidthStr::width(icon);
 
-            // Optional compact worktree/branch & collision/missing-workspace badges (width-budgeted).
             let missing_ws = state.task_workspace_missing(tid);
-            let shared_peers = if missing_ws {
-                Vec::new()
-            } else {
-                state.shared_checkout_peers(tid)
-            };
             let alert_badge: Option<(String, Style)> = if missing_ws {
                 let txt = if state.ascii {
                     "  ! missing ws".to_string()
@@ -377,51 +347,10 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
                         .bg(theme.bar_bg)
                         .add_modifier(Modifier::BOLD),
                 ))
-            } else if !shared_peers.is_empty() {
-                let txt = if state.ascii {
-                    "  ! shared".to_string()
-                } else {
-                    "  ⚠ shared".to_string()
-                };
-                Some((
-                    txt,
-                    Style::default()
-                        .fg(theme.warning)
-                        .bg(theme.bar_bg)
-                        .add_modifier(Modifier::BOLD),
-                ))
             } else {
                 None
             };
-            let branch_badge: Option<(String, Style)> = if missing_ws {
-                None
-            } else {
-                state.task_worktree_summary(tid).map(|wt| {
-                    let raw_br = wt.branch.as_deref().unwrap_or(if wt.detached {
-                        "detached"
-                    } else {
-                        wt.display_name.as_str()
-                    });
-                    let short_br = truncate_display(raw_br, 24, state.ascii);
-                    let txt = if state.ascii {
-                        format!("  @{short_br}")
-                    } else {
-                        format!("  ⎇ {short_br}")
-                    };
-                    let fg = if !wt.is_main && shared_peers.is_empty() {
-                        theme.success
-                    } else {
-                        theme.muted
-                    };
-                    (txt, Style::default().fg(fg).bg(theme.bar_bg))
-                })
-            };
-
             let alert_w = alert_badge
-                .as_ref()
-                .map(|(s, _)| UnicodeWidthStr::width(s.as_str()))
-                .unwrap_or(0);
-            let branch_w = branch_badge
                 .as_ref()
                 .map(|(s, _)| UnicodeWidthStr::width(s.as_str()))
                 .unwrap_or(0);
@@ -429,27 +358,9 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
             // Pill format: " {icon} {name} " => chrome width = icon_w + 3
             let pill_chrome = icon_w + 3;
             let remaining = avail_w.saturating_sub(used);
-
-            // Decide how much suffix fits while keeping at least 6 cols for the task name.
             let min_pill_w = pill_chrome + 6;
-            let mut suffix_w = 0usize;
-            let show_state = remaining >= min_pill_w + state_w;
-            if show_state {
-                suffix_w += state_w;
-            }
-            let show_counter =
-                !counter.is_empty() && remaining >= min_pill_w + suffix_w + counter_w;
-            if show_counter {
-                suffix_w += counter_w;
-            }
-            let show_alert = alert_w > 0 && remaining >= min_pill_w + suffix_w + alert_w;
-            if show_alert {
-                suffix_w += alert_w;
-            }
-            let show_branch = branch_w > 0 && remaining >= min_pill_w + suffix_w + branch_w;
-            if show_branch {
-                suffix_w += branch_w;
-            }
+            let show_alert = alert_w > 0 && remaining >= min_pill_w + alert_w;
+            let suffix_w = if show_alert { alert_w } else { 0 };
             let name_budget = remaining.saturating_sub(pill_chrome + suffix_w).max(1);
             let name = truncate_display(tid, name_budget, state.ascii);
             let pill_text = format!(" {icon} {name} ");
@@ -458,33 +369,11 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
                 left_spans.push(Span::styled(pill_text, theme.accent_pill_style()));
                 used += pill_w;
             }
-            if show_state && used + state_w <= avail_w {
-                let mut st = Style::default().fg(state_color).bg(theme.bar_bg);
-                if is_working || is_waiting {
-                    st = st.add_modifier(Modifier::BOLD);
-                }
-                left_spans.push(Span::styled(state_badge, st));
-                used += state_w;
-            }
-            if show_branch
-                && let Some((br_txt, br_style)) = branch_badge
-                && used + branch_w <= avail_w
-            {
-                left_spans.push(Span::styled(br_txt, br_style));
-                used += branch_w;
-            }
             if show_alert
                 && let Some((al_txt, al_style)) = alert_badge
                 && used + alert_w <= avail_w
             {
                 left_spans.push(Span::styled(al_txt, al_style));
-                used += alert_w;
-            }
-            if show_counter && used + counter_w <= avail_w {
-                left_spans.push(Span::styled(
-                    counter,
-                    Style::default().fg(theme.muted).bg(theme.bar_bg),
-                ));
             }
         } else {
             left_spans.push(Span::styled(" Orbit ", theme.accent_pill_style()));
@@ -585,28 +474,17 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
     let sym = SymbolSet::for_ascii(state.ascii);
     let sep = if state.ascii { " | " } else { " · " };
 
-    let context_lbl = match state.focus {
-        FocusPane::Rail => "Rail",
-        FocusPane::Main => match state.active_mode {
-            ViewMode::Board => state.lang.tab_board(),
-            ViewMode::Files => state.lang.tab_files(),
-            ViewMode::Diff => state.lang.tab_diff(),
-            ViewMode::Live => state.lang.tab_live(),
-        },
-        FocusPane::Logs => "Logs",
-    };
-
-    let (cas_icon, cas_text, cas_color) = match &state.cas_badge {
-        CasBadge::Ok => (sym.done, "CAS OK".to_string(), theme.success),
-        CasBadge::Busy => (sym.blocked, "CAS BUSY".to_string(), theme.warning),
-        CasBadge::Stale => (sym.error, "CAS STALE".to_string(), theme.error),
-        CasBadge::ReadOnly => (sym.blocked, "READONLY".to_string(), theme.badge_protected),
-        CasBadge::Error(e) => (sym.error, format!("ERR {e}"), theme.error),
+    // Only surface actionable non-OK status badges (hide routine `Board`, task state, and `CAS OK`).
+    let abnormal_cas: Option<(&str, String, ratatui::style::Color)> = match &state.cas_badge {
+        CasBadge::Ok => None,
+        CasBadge::Busy => Some((sym.blocked, "CAS BUSY".to_string(), theme.warning)),
+        CasBadge::Stale => Some((sym.error, "CAS STALE".to_string(), theme.error)),
+        CasBadge::ReadOnly => Some((sym.blocked, "READONLY".to_string(), theme.badge_protected)),
+        CasBadge::Error(e) => Some((sym.error, format!("ERR {e}"), theme.error)),
     };
 
     // Left zone: pinned project-level `orbitd` chip + focused task `auto-wake`/`manual` chip
-    // live together in the bottom-left corner across Board, Live, Files, Diff, and empty repos,
-    // separated from view/task status by `│`.
+    // live together in the bottom-left corner across Board, Live, Files, Diff, and empty repos.
     let mut left_spans: Vec<Span<'static>> = Vec::new();
     let compact_bar = area.width < 64;
     let daemon_lbl = layout::daemon_status_chip_label(state);
@@ -646,16 +524,16 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         ));
         left_spans.push(Span::styled(mode_lbl, mode_style));
     }
-    left_spans.push(Span::styled(
-        format!(" {} ", sym.separator),
-        Style::default().fg(theme.muted).bg(theme.bar_bg),
-    ));
 
     if state.active_mode == ViewMode::Live && state.focus == FocusPane::Main {
+        left_spans.push(Span::styled(
+            format!(" {} ", sym.separator),
+            Style::default().fg(theme.muted).bg(theme.bar_bg),
+        ));
         let summaries = state.live.task_footer_summaries();
         if summaries.is_empty() {
             left_spans.push(Span::styled(
-                "Live · acp: 0 connected",
+                "acp: 0 connected",
                 Style::default().fg(theme.muted).bg(theme.bar_bg),
             ));
         } else {
@@ -695,44 +573,18 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
                     .bg(theme.bar_bg),
             ));
         }
-    } else {
+    } else if let Some((cas_icon, cas_text, cas_color)) = abnormal_cas {
         left_spans.push(Span::styled(
-            context_lbl.to_string(),
+            format!(" {} ", sym.separator),
+            Style::default().fg(theme.muted).bg(theme.bar_bg),
+        ));
+        left_spans.push(Span::styled(
+            format!("{cas_icon} {cas_text}"),
             Style::default()
-                .fg(theme.accent)
+                .fg(cas_color)
                 .bg(theme.bar_bg)
                 .add_modifier(Modifier::BOLD),
         ));
-
-        if !compact_bar && let Some(t) = state.selected_task_summary() {
-            left_spans.push(Span::styled(
-                sep,
-                Style::default().fg(theme.muted).bg(theme.bar_bg),
-            ));
-            let icon = sym.state_icon(&t.state);
-            let st_color = theme.state_color(&t.state);
-            left_spans.push(Span::styled(
-                format!("{icon} {}", t.state),
-                Style::default()
-                    .fg(st_color)
-                    .bg(theme.bar_bg)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
-
-        if !compact_bar || !matches!(state.cas_badge, CasBadge::Ok) {
-            left_spans.push(Span::styled(
-                sep,
-                Style::default().fg(theme.muted).bg(theme.bar_bg),
-            ));
-            left_spans.push(Span::styled(
-                format!("{cas_icon} {cas_text}"),
-                Style::default()
-                    .fg(cas_color)
-                    .bg(theme.bar_bg)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
     }
 
     if let Some(ref toast) = state.toast {

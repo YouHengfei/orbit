@@ -216,11 +216,19 @@ fn split_status_bar_and_mouse_capture_toggle() {
 
     let before = buffer_to_text(&render_buffer(&state, 130, 30));
     let last_line = before.lines().last().unwrap();
-    assert!(last_line.contains("Board"));
-    assert!(last_line.contains("CAS OK"));
+    // Bottom bar keeps daemon/mode controls + shortcuts cleanly without redundant `Board` / `CAS OK`.
+    assert!(last_line.contains("orbitd"));
+    assert!(!last_line.contains("Board"));
+    assert!(!last_line.contains("CAS OK"));
     assert!(last_line.contains("q quit"));
     assert!(last_line.contains("m mouse:on"));
     assert!(last_line.contains("? help"));
+
+    // Non-OK CAS badges (e.g. READONLY) still surface clearly in the bottom bar.
+    state.cas_badge = orbit_tui::app::CasBadge::ReadOnly;
+    let ro_screen = buffer_to_text(&render_buffer(&state, 130, 30));
+    assert!(ro_screen.lines().last().unwrap().contains("READONLY"));
+    state.cas_badge = orbit_tui::app::CasBadge::Ok;
 
     let actions = state.reduce(key(KeyCode::Char('m')));
     assert_eq!(actions, vec![AppAction::SetMouseCapture(false)]);

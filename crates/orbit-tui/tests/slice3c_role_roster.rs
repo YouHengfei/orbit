@@ -344,7 +344,7 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
     let manual_screen = render_screen(&manual, 220, 50);
     assert!(!manual_screen.contains("· v4 ·"));
     assert!(manual_screen.contains("Role Seat Roster"));
-    assert!(manual_screen.contains("M mode · W wake · U unbind"));
+    assert!(!manual_screen.contains("M mode · W wake · U unbind"));
     assert!(manual_screen.contains("manual"));
     assert!(!manual_screen.contains("untrusted"));
     for token in [
@@ -382,7 +382,6 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
         "reviewer",
         "exited",
         "cold_resume",
-        "M mode · W wake · U unbind",
     ] {
         assert!(
             auto_screen.contains(token),

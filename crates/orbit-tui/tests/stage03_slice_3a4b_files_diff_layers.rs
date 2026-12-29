@@ -250,12 +250,13 @@ fn files_small_window_wrap_non_overlap_scrollbar_margin_and_resize_clamp() {
     );
     let small_buf = render_buf(&state, 46, 8);
     let small_text = buf_text(&small_buf);
+    let small_status = small_text
+        .lines()
+        .nth(ui_small.status_bar.y as usize)
+        .unwrap();
     assert!(
-        small_text
-            .lines()
-            .nth(ui_small.status_bar.y as usize)
-            .unwrap()
-            .contains("Files")
+        small_status.contains("orbitd") && small_status.contains("q quit"),
+        "small-window status bar must keep daemon chip and quit hint visible: {small_status:?}"
     );
     for y in small_inner.y..small_inner.bottom() {
         let row: String = (small_inner.x..small_inner.right())

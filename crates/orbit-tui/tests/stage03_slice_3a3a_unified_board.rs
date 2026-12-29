@@ -1178,7 +1178,7 @@ fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
     storage.create_task(r_miss).unwrap();
 
     // 1. Focused on `task_wt` (isolated linked worktree):
-    //    - Top Bar shows `fix/isolated` and does NOT warn `shared`
+    //    - Top Bar stays clean (`task_wt` pill + intact mode tabs; no branch/shared/state/counter clutter)
     //    - Board header shows `fix/isolated` and `scope: crates/orbit-tui/**`
     //    - Left Rail shows `WORKTREES` (2) while `CLAIMS` stays (0) — zero fake claims!
     let mut state = new_state(root, "task_wt", false, 160, 44);
@@ -1190,53 +1190,70 @@ fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
     let screen_wt = buf_text(&render_buf(&state, 160, 44));
     let top_row_wt = screen_wt.lines().next().unwrap_or("");
     assert!(
-        top_row_wt.contains("fix/isolated"),
-        "top bar must show active task worktree branch: {top_row_wt:?}"
+        top_row_wt.contains("task_wt"),
+        "top bar must show focused task pill: {top_row_wt:?}"
     );
     assert!(
-        !top_row_wt.contains("shared"),
-        "isolated worktree task must NOT show shared warning in top bar: {top_row_wt:?}"
+        !top_row_wt.contains("fix/isolated")
+            && !top_row_wt.contains("shared")
+            && !top_row_wt.contains("ready")
+            && !top_row_wt.contains("1/"),
+        "top bar must omit redundant branch/shared/state/counter chrome: {top_row_wt:?}"
     );
     assert!(
         top_row_wt.contains("Board") && top_row_wt.contains("Diff"),
         "top bar mode tabs must remain intact and non-overlapping: {top_row_wt:?}"
     );
     assert!(
-        screen_wt.contains("scope: crates/orbit-tui/**"),
-        "board header must surface task write_scope: {screen_wt}"
+        screen_wt.contains("fix/isolated") && screen_wt.contains("scope: crates/orbit-tui/**"),
+        "board header must surface worktree branch and write_scope: {screen_wt}"
     );
     assert!(
         screen_wt.contains("WORKTREES"),
         "rail must display read-only collapsible WORKTREES section: {screen_wt}"
     );
 
-    // Expanding WORKTREES in Rail lists both `main` (with collision tasks) and `fix/isolated` (`task_wt`).
+    // Expanding WORKTREES in Rail renders a 2-level tree:
+    //   Level 1: branch row + count (`⚠ main ... 2`, `⎇ fix/isolated ... 1`)
+    //   Level 2: indented child rows (`    task_m1`, `    task_m2`, `    task_wt`)
     state.show_worktrees = true;
     let screen_expanded = buf_text(&render_buf(&state, 160, 44));
     assert!(
-        screen_expanded.contains("fix/isolated") && screen_expanded.contains("task_wt"),
-        "expanded WORKTREES rail must show isolated worktree and its task: {screen_expanded}"
+        screen_expanded.contains("fix/isolated")
+            && screen_expanded.contains("    task_wt")
+            && screen_expanded.contains("    task_m1")
+            && screen_expanded.contains("    task_m2"),
+        "expanded WORKTREES rail must render 2-level indented branch -> task rows: {screen_expanded}"
     );
-    assert!(
-        screen_expanded.contains("task_m1")
-            || screen_expanded.contains("shared")
-            || screen_expanded.contains("2 tasks"),
-        "expanded WORKTREES rail must surface shared main worktree ownership: {screen_expanded}"
-    );
+    // Activating a 2nd-level worktree child task row jumps straight to that task.
+    let wt_task_idx = state
+        .build_rail_rows()
+        .iter()
+        .position(|r| matches!(r, orbit_tui::app::RailRow::WorktreeTaskRow { task_id, .. } if task_id == "task_m2"))
+        .expect("task_m2 child row under WORKTREES");
+    state.focus = FocusPane::Rail;
+    state.rail_cursor = wt_task_idx;
+    state.reduce(key(KeyCode::Enter));
+    assert_eq!(state.selected_task.as_deref(), Some("task_m2"));
 
     // 2. Focused on `task_m1` (shared `main` checkout with `task_m2`):
-    //    - Top Bar shows `main` AND `shared` warning without colliding with mode tabs
-    //    - Board header shows `shared` warning
+    //    - Top Bar stays clean (no `shared` / `main` clutter) while Board header still warns `shared`
     state.select_task("task_m1".to_string());
     let screen_shared = buf_text(&render_buf(&state, 160, 44));
     let top_row_shared = screen_shared.lines().next().unwrap_or("");
     assert!(
-        top_row_shared.contains("shared") && top_row_shared.contains("Board"),
-        "shared checkout task must show shared warning in top bar alongside intact mode tabs: {top_row_shared:?}"
+        top_row_shared.contains("task_m1")
+            && !top_row_shared.contains("shared")
+            && top_row_shared.contains("Board"),
+        "shared checkout task must keep top bar clean alongside intact mode tabs: {top_row_shared:?}"
+    );
+    assert!(
+        screen_shared.contains("shared (2)"),
+        "board header must still warn about shared checkout peers: {screen_shared}"
     );
 
     // 3. Focused on `task_missing` (explicit missing workspace):
-    //    - Top Bar shows `missing ws` warning
+    //    - Top Bar still shows red `missing ws` critical alert
     state.select_task("task_missing".to_string());
     let screen_missing = buf_text(&render_buf(&state, 160, 44));
     let top_row_missing = screen_missing.lines().next().unwrap_or("");

@@ -130,6 +130,10 @@ pub enum RailRow {
     ClosedToggle,
     WorktreesToggle,
     WorktreeRow(usize),
+    WorktreeTaskRow {
+        wt_idx: usize,
+        task_id: String,
+    },
     ClaimsToggle,
     ClaimRow(usize),
 }
@@ -1053,8 +1057,14 @@ impl AppState {
             rows.push(RailRow::Spacer);
             rows.push(RailRow::WorktreesToggle);
             if self.show_worktrees {
-                for idx in 0..self.worktrees.len() {
+                for (idx, wt) in self.worktrees.iter().enumerate() {
                     rows.push(RailRow::WorktreeRow(idx));
+                    for tid in &wt.active_tasks {
+                        rows.push(RailRow::WorktreeTaskRow {
+                            wt_idx: idx,
+                            task_id: tid.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -4211,6 +4221,9 @@ impl AppState {
                         );
                     }
                 }
+            }
+            RailRow::WorktreeTaskRow { task_id, .. } => {
+                self.select_task(task_id);
             }
             RailRow::ClaimsToggle => self.show_claims = !self.show_claims,
             RailRow::Task { task_id, .. } => {

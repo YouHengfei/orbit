@@ -64,7 +64,7 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
    orbit claim --task my_task --session executor/gpu-1 --resource gpu/0 --pid $$ --ttl 14400
    ```
 3. **Monitor all parallel tasks at once in `orbit tui`:**
-   - The Top Bar highlights your currently focused task pill (`◐ orbit_bug_fix  working · 1/4`) without colliding with `Board  Live  Files  Diff`.
+   - The Top Bar highlights your currently focused task pill (`◐ orbit_bug_fix`) without colliding with `Board  Live  Files  Diff`.
    - The Left Rail groups all tasks into **`NEEDS YOU`** vs **`ACTIVE`** with aligned right-hand status columns (`working`, `review`, `ready`).
 4. **Release claims cleanly** when done (or press `x` on a claim in `orbit tui`):
    ```bash

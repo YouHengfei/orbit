@@ -64,7 +64,7 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
    orbit claim --task my_task --session executor/gpu-1 --resource gpu/0 --pid $$ --ttl 14400
    ```
 3. **在 `orbit tui` 一屏监控所有并行任务：**
-   - 顶部栏用高亮胶囊突出当前聚焦任务（`◐ orbit_bug_fix  working · 1/4`），绝不与右侧 `看板  实时  文件  差异` 重叠。
+   - 顶部栏用高亮胶囊突出当前聚焦任务（`◐ orbit_bug_fix`），绝不与右侧 `看板  实时  文件  差异` 重叠。
    - 左侧任务栏将所有任务清晰分为 **`NEEDS YOU`** 与 **`ACTIVE`**，右侧对齐状态列一眼捕捉全局进度。
 4. **完成后释放锁**（或在 `orbit tui` 中选中锁按 `x`）：
    ```bash
