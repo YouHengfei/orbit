@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use orbit_core::storage::{
-    CreateTaskRequest, HandoffV5Request, JsonlDirStorage, OpenMode, Storage, UpsertSliceRequest,
+    CreateTaskRequest, DecisionV5Request, HandoffV5Request, JsonlDirStorage, OpenMode, Storage,
+    UpsertSliceRequest,
 };
 use orbit_core::v5::policy::trust_root;
 use orbit_core::v5::schema::{ExecutionMode, InboxMessage, SliceOutcome, WorkState};
@@ -130,6 +131,28 @@ fn seed_v5_task(root: &Path, task_id: &str) {
             depends_on: None,
             claim_refs: None,
             msg: None,
+            op_id: None,
+        })
+        .unwrap();
+    storage
+        .apply_decision(DecisionV5Request {
+            task_id: task_id.to_string(),
+            actor: "planner/agy-1".to_string(),
+            msg: "OLDER_DECISION_ENTRY".to_string(),
+            expected_revision: None,
+            kind: None,
+            evidence: Vec::new(),
+            op_id: None,
+        })
+        .unwrap();
+    storage
+        .apply_decision(DecisionV5Request {
+            task_id: task_id.to_string(),
+            actor: "planner/agy-1".to_string(),
+            msg: "NEWEST_DECISION_ENTRY".to_string(),
+            expected_revision: None,
+            kind: None,
+            evidence: Vec::new(),
             op_id: None,
         })
         .unwrap();
@@ -358,13 +381,25 @@ fn unified_board_dedupes_state_md_reverses_handoffs_and_toggles_done_slices() {
 
     let mut state = new_state(tmp.path(), "dedupe_task", false, 160, 48);
     // `state.md` overview: duplicate `## Active slices` stripped from markdown body,
-    // newest handoff appears BEFORE older handoff, done slice hidden until `z`.
+    // both `## Decisions` and `## Handoffs` display newest-first, done slice hidden until `z`,
+    // and Board header stays clean (no `protected`, `Top`, or `[main]` clutter).
     let screen = buf_text(&render_buf(&state, 160, 48));
     assert!(screen.contains("Role Seat Roster"));
     assert!(screen.contains("Active Slices (1)"));
     assert!(screen.contains("slice_active_2"));
     assert!(!screen.contains("slice_done_1"));
     assert!(!screen.contains("## Active slices"));
+    assert!(!screen.contains("protected"));
+    let newest_dec = screen
+        .find("NEWEST_DECISION_ENTRY")
+        .expect("newest decision visible");
+    let older_dec = screen
+        .find("OLDER_DECISION_ENTRY")
+        .expect("older decision visible");
+    assert!(
+        newest_dec < older_dec,
+        "decisions should display newest-first in TUI Board overview"
+    );
     let newest_pos = screen
         .find("NEWEST_HANDOFF_ENTRY")
         .expect("newest handoff visible");
@@ -850,9 +885,11 @@ fn board_scroll_clamps_to_max_and_status_bar_chips_are_clickable() {
     state.focus = FocusPane::Main;
 
     let top_screen = buf_text(&render_buf(&state, 140, 30));
-    assert!(top_screen.contains("· Top ·"));
+    assert!(top_screen.contains("02_impl.md") && top_screen.contains("e: edit"));
+    assert!(!top_screen.contains("· Top ·"));
+    assert!(top_screen.contains("Line item 1"));
 
-    // Scroll way past the end -> must clamp to max_scroll (no blank screen!) and show `Bot`.
+    // Scroll way past the end -> must clamp to max_scroll (no blank screen!).
     for _ in 0..30 {
         state.reduce(key(KeyCode::PageDown));
     }
@@ -861,7 +898,7 @@ fn board_scroll_clamps_to_max_and_status_bar_chips_are_clickable() {
     let expected_max = total.saturating_sub(ui.board_body.height as usize);
     assert_eq!(state.main_scroll as usize, expected_max);
     let bot_screen = buf_text(&render_buf(&state, 140, 30));
-    assert!(bot_screen.contains("· Bot ·"));
+    assert!(!bot_screen.contains("· Bot ·"));
     assert!(bot_screen.contains("Line item 80"));
 
     // Clickable status bar chips: mouse capture & theme toggle!
@@ -886,13 +923,13 @@ fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
     let tmp = TempRoot::new("state_highlights");
     seed_v5_task(tmp.path(), "color_task");
 
-    let mut state = new_state(tmp.path(), "color_task", false, 140, 40);
+    let mut state = new_state(tmp.path(), "color_task", false, 140, 48);
     state.set_theme_kind(ThemeKind::Gray);
-    let ui = compute_layout(&state, Rect::new(0, 0, 140, 40));
+    let ui = compute_layout(&state, Rect::new(0, 0, 140, 48));
     // Redundant doc-tab bar is removed.
     assert!(ui.doc_tab_bar.is_none());
 
-    let buf = render_buf(&state, 140, 40);
+    let buf = render_buf(&state, 140, 48);
     let screen = buf_text(&buf);
     let theme = state.theme;
 
@@ -926,10 +963,12 @@ fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
         .expect("heading line");
     let after_heading = screen.lines().nth(heading_y + 1).unwrap();
     let board_x0 = ui.board_body.x as usize;
+    let board_content_w = ui.board_body.width.saturating_sub(1) as usize;
     assert!(
         after_heading
             .chars()
             .skip(board_x0)
+            .take(board_content_w)
             .all(|c| c.is_whitespace()),
         "expected blank breathing row after heading, got: {after_heading:?}"
     );
@@ -1237,7 +1276,8 @@ fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
     assert_eq!(state.selected_task.as_deref(), Some("task_m2"));
 
     // 2. Focused on `task_m1` (shared `main` checkout with `task_m2`):
-    //    - Top Bar stays clean (no `shared` / `main` clutter) while Board header still warns `shared`
+    //    - Top Bar and Board header both stay clean (no `shared`, `[main]`, `protected`, or path clutter);
+    //      shared ownership lives cleanly in the 2-level WORKTREES rail (`⚠ main` -> `task_m1`, `task_m2`).
     state.select_task("task_m1".to_string());
     let screen_shared = buf_text(&render_buf(&state, 160, 44));
     let top_row_shared = screen_shared.lines().next().unwrap_or("");
@@ -1248,8 +1288,8 @@ fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
         "shared checkout task must keep top bar clean alongside intact mode tabs: {top_row_shared:?}"
     );
     assert!(
-        screen_shared.contains("shared (2)"),
-        "board header must still warn about shared checkout peers: {screen_shared}"
+        !screen_shared.contains("protected") && !screen_shared.contains("shared (2)"),
+        "main-checkout board header must omit protected/[main]/shared clutter: {screen_shared}"
     );
 
     // 3. Focused on `task_missing` (explicit missing workspace):

@@ -972,7 +972,7 @@ fn scenario_05_readonly_and_v4_coexistence_guard_mode_wake_unbind() {
     assert!(v4_state.selected_v5_task.is_none());
     assert!(v4_state.selected_task_sessions.is_empty());
     let v4_screen = render_screen(&v4_state, 200, 50);
-    assert!(v4_screen.contains("· v4 ·"));
+    assert!(v4_screen.contains("state.md · v4"));
     assert!(v4_screen.contains("v4_task"));
     assert!(!v4_screen.contains("· v5 ·"));
     assert!(!v4_screen.contains("Role Seat Roster"));

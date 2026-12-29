@@ -5689,26 +5689,30 @@ fn read_doc_content_safe(path: &Path) -> String {
 
 /// Deduplicate v5 Board `state.md` for unified overview display:
 /// - Strips `## Active slices` and `## Pending decisions` (rendered natively above).
-/// - Displays `## Handoffs` newest-first in the TUI overview so latest activity is immediately visible.
+/// - Displays both `## Decisions` and `## Handoffs` newest-first in the TUI overview
+///   (while keeping on-disk `state.md` append-only for protocol & prompt-cache stability).
 fn dedupe_v5_board_markdown(raw: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut section: Option<String> = None;
-    let mut handoff_lines: Vec<String> = Vec::new();
+    let mut chronological_lines: Vec<String> = Vec::new();
 
-    let flush_handoffs = |out: &mut Vec<String>, handoff_lines: &mut Vec<String>| {
-        if !handoff_lines.is_empty() {
-            for line in handoff_lines.iter().rev() {
+    let is_reversed_section =
+        |sec: Option<&str>| matches!(sec, Some("decisions") | Some("handoffs"));
+
+    let flush_reversed = |out: &mut Vec<String>, buf: &mut Vec<String>| {
+        if !buf.is_empty() {
+            for line in buf.iter().rev() {
                 out.push(line.clone());
             }
-            handoff_lines.clear();
+            buf.clear();
         }
     };
 
     for line in raw.lines() {
         let trimmed = line.trim();
         if let Some(h) = trimmed.strip_prefix("## ") {
-            if section.as_deref() == Some("handoffs") {
-                flush_handoffs(&mut out, &mut handoff_lines);
+            if is_reversed_section(section.as_deref()) {
+                flush_reversed(&mut out, &mut chronological_lines);
             }
             let key = h.trim().to_ascii_lowercase();
             if key == "active slices" || key == "pending decisions" {
@@ -5721,9 +5725,9 @@ fn dedupe_v5_board_markdown(raw: &str) -> String {
         }
         match section.as_deref() {
             Some("skip") => continue,
-            Some("handoffs") => {
+            Some("decisions") | Some("handoffs") => {
                 if trimmed.starts_with("- ") {
-                    handoff_lines.push(line.to_string());
+                    chronological_lines.push(line.to_string());
                 } else if !trimmed.is_empty() {
                     out.push(line.to_string());
                 }
@@ -5731,8 +5735,8 @@ fn dedupe_v5_board_markdown(raw: &str) -> String {
             _ => out.push(line.to_string()),
         }
     }
-    if section.as_deref() == Some("handoffs") {
-        flush_handoffs(&mut out, &mut handoff_lines);
+    if is_reversed_section(section.as_deref()) {
+        flush_reversed(&mut out, &mut chronological_lines);
     }
     out.join("\n")
 }

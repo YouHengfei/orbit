@@ -855,9 +855,9 @@ fn scenario_06_v4_coexistence_zero_regression() {
     assert!(!state.v5_active);
     assert!(state.selected_v5_task.is_none());
     let screen = render_screen(&state, 140, 40);
-    assert!(screen.contains("· v4 ·"));
+    assert!(screen.contains("state.md · v4"));
     assert!(screen.contains("v4_task"));
-    assert!(!screen.contains("· v5 ·"));
+    assert!(!screen.contains("· v5"));
     assert!(!screen.contains("Active Slices"));
     assert!(!root.join(".orbit/tasks/v4_task/state.json").exists());
     assert!(!root.join(".orbit/tasks/v4_task/events.jsonl").exists());

@@ -75,11 +75,11 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
         .as_ref()
         .is_some_and(|p| is_protected_path(&state.root, p));
     let edit_tag = if state.readonly {
-        "READONLY"
-    } else if protected {
-        "protected"
+        format!("{sep}READONLY")
+    } else if !protected {
+        format!("{sep}e: edit")
     } else {
-        "e: edit"
+        String::new()
     };
     let doc_name = state
         .doc_path
@@ -93,7 +93,7 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     } else {
         String::new()
     };
-    // Include compact mode/trust tag in title when Roster strip is absent (e.g. non-state doc or unbound task)
+    // Include compact mode tag in title when Roster strip is absent (e.g. non-state doc or unbound task)
     let mode_tag = if ui.seats_strip.is_none()
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
@@ -139,30 +139,25 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
             None
         })
         .unwrap_or_default();
-    let pos_tag = board_scroll_badge(state, ui);
     let warn_sym = if state.ascii { "!" } else { "⚠" };
+    // Only surface worktree branch when bound to a non-main linked worktree (or if workspace is missing);
+    // main-checkout shared ownership lives cleanly in the 2-level WORKTREES rail.
     let branch_tag = if ws.warning.is_some() {
         format!("{sep}{warn_sym} missing ws")
-    } else {
-        let mut parts = Vec::new();
-        if let Some(wt) = state.task_worktree_summary(&t.task) {
-            let br = wt
-                .branch
-                .as_deref()
-                .unwrap_or(if wt.detached { "detached" } else { "" });
-            if !br.is_empty() {
-                parts.push(format!("[{br}]"));
-            }
-        }
-        let peers = state.shared_checkout_peers(&t.task);
-        if !peers.is_empty() {
-            parts.push(format!("{warn_sym} shared ({})", peers.len() + 1));
-        }
-        if parts.is_empty() {
+    } else if let Some(wt) = state.task_worktree_summary(&t.task)
+        && !wt.is_main
+    {
+        let br = wt
+            .branch
+            .as_deref()
+            .unwrap_or(if wt.detached { "detached" } else { "" });
+        if br.is_empty() {
             String::new()
         } else {
-            format!("{sep}{}", parts.join(sep))
+            format!("{sep}[{br}]")
         }
+    } else {
+        String::new()
     };
     let scope_tag = state
         .selected_v5_task
@@ -172,10 +167,7 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
         .map(|s| format!("{sep}scope: {s}"))
         .unwrap_or_default();
 
-    format!(
-        "{doc_name}{legacy_tag}{stage_progress_tag}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{branch_tag}{scope_tag}{sep}{}",
-        short_path(&ws.path)
-    )
+    format!("{doc_name}{legacy_tag}{stage_progress_tag}{mode_tag}{edit_tag}{branch_tag}{scope_tag}")
 }
 
 fn format_runtime_mode_plain(_state: &AppState, v5: &TaskStateV5) -> String {
@@ -192,24 +184,6 @@ fn format_runtime_mode_plain(_state: &AppState, v5: &TaskStateV5) -> String {
             )
         }
         ExecutionMode::Manual => "manual".to_string(),
-    }
-}
-
-fn board_scroll_badge(state: &AppState, ui: &UiLayout) -> String {
-    let total = state.board_total_lines(ui.board_body.width);
-    let viewport = state.board_viewport_height(ui);
-    if total <= viewport || viewport == 0 {
-        return "All".to_string();
-    }
-    let max_scroll = total.saturating_sub(viewport);
-    let cur = (state.main_scroll as usize).min(max_scroll);
-    if cur == 0 {
-        "Top".to_string()
-    } else if cur >= max_scroll {
-        "Bot".to_string()
-    } else {
-        let pct = (cur * 100) / max_scroll.max(1);
-        format!("{pct}%")
     }
 }
 
@@ -729,16 +703,6 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             state.focus == FocusPane::Main,
         );
     }
-}
-
-fn short_path(p: &str) -> String {
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-        && let Some(rest) = p.strip_prefix(&home)
-    {
-        return format!("~{rest}");
-    }
-    p.to_string()
 }
 
 /// Convert GFM Markdown (`state.md`, `stages/*.md`, `README.md`) into styled Ratatui lines
