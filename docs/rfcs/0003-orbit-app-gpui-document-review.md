@@ -3,7 +3,7 @@
 - **Status:** Proposed (Expanded Architecture — Preserves Read-Only GPUI Document Review as Slice 0)
 - **Tracking Issue:** [#19](https://github.com/orbit-harness/orbit/issues/19) · **Roadmap Wave:** `W3 · ADE` (`orbit-mobile` in `W4 · Mobile`, [#29](https://github.com/orbit-harness/orbit/issues/29))
 - **Baseline:** `v0.3.4` (`4bff102`) · **Originally Proposed:** `v0.3.3` (`c48bfb9`)
-- **Related:** [RFC 0005 — v0.4+ Optimization Roadmap](0005-orbit-v04-optimization-roadmap.md) ([#17](https://github.com/orbit-harness/orbit/issues/17)) · [RFC 0004 — Native Transport Protocol](0004-native-transport-protocol.md) ([#20](https://github.com/orbit-harness/orbit/issues/20)) · [RFC 0002 — v0.3 Architecture](0002-orbit-v03-architecture-and-roadmap.md) · [orbit/PROTOCOL.md](../../orbit/PROTOCOL.md)
+- **Related:** [RFC 0005 — v0.4+ Optimization Roadmap](0005-orbit-v04-optimization-roadmap.md) ([#17](https://github.com/orbit-harness/orbit/issues/17)) · [RFC 0004 — Native Transport Protocol](0004-native-transport-protocol.md) ([#20](https://github.com/orbit-harness/orbit/issues/20)) · [RFC 0002 — v0.3 Architecture](0002-orbit-v03-architecture-and-roadmap.md) · [orbit/PROTOCOL.md](../../orbit/PROTOCOL.md) · [RFC 0006](0006-crate-layout-refactor.md) (Crate Layout and Code Structure Refactor)
 
 > [!NOTE]
 > **Sequencing & Scope Discipline (`TUI → ADE → Mobile`)**

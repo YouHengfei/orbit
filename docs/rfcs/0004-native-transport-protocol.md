@@ -4,7 +4,7 @@
 - **Tracking Issue:** [#20](https://github.com/orbit-harness/orbit/issues/20)
 - **Base Release:** `v0.3.3` (`c48bfb9`) · **Last Synced:** 2026-12-27 (`main@e435d65`, CI green)
 - **Created:** 2026-12-26
-- **Related:** [RFC 0005](0005-orbit-v04-optimization-roadmap.md) (v0.4+ Optimization Roadmap: `TUI → ADE → Mobile`, [#17](https://github.com/orbit-harness/orbit/issues/17)) · [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3+ Unified Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` & Multi-Client Architecture, [#19](https://github.com/orbit-harness/orbit/issues/19)) · [orbit/PROTOCOL.md](../../orbit/PROTOCOL.md)
+- **Related:** [RFC 0005](0005-orbit-v04-optimization-roadmap.md) (v0.4+ Optimization Roadmap: `TUI → ADE → Mobile`, [#17](https://github.com/orbit-harness/orbit/issues/17)) · [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3+ Unified Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` & Multi-Client Architecture, [#19](https://github.com/orbit-harness/orbit/issues/19)) · [orbit/PROTOCOL.md](../../orbit/PROTOCOL.md) · [RFC 0006](0006-crate-layout-refactor.md) (Crate Layout and Code Structure Refactor)
 
 > [!NOTE]
 > **Scope Discipline**

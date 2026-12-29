@@ -4,7 +4,7 @@
 - **Tracking Umbrella Issue:** [#17](https://github.com/orbit-harness/orbit/issues/17) (`[Roadmap] [W0 · Umbrella] Orbit Optimization Roadmap: TUI → ADE → Mobile (RFC 0005)`)
 - **Base Release:** `v0.3.4` (`4bff102`, CI & Docs green)
 - **Created:** `2026-12-27`
-- **Related:** [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3 Unified Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` & Multi-Client Architecture, [#19](https://github.com/orbit-harness/orbit/issues/19)) · [RFC 0004](0004-native-transport-protocol.md) (Native Transport & `termd`, [#20](https://github.com/orbit-harness/orbit/issues/20)) · [Public Roadmap](../roadmap.md)
+- **Related:** [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3 Unified Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` & Multi-Client Architecture, [#19](https://github.com/orbit-harness/orbit/issues/19)) · [RFC 0004](0004-native-transport-protocol.md) (Native Transport & `termd`, [#20](https://github.com/orbit-harness/orbit/issues/20)) · [Public Roadmap](../roadmap.md) · [RFC 0006](0006-crate-layout-refactor.md) (Crate Layout and Code Structure Refactor)
 
 > [!IMPORTANT]
 > **Locked Strategic Priority: `TUI (+ TUI-Related Ecosystem) → Orbit-ADE → Orbit-Mobile`**
