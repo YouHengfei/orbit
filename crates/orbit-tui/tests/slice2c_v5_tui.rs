@@ -580,6 +580,7 @@ fn scenario_04_slices_panel_and_three_valued_liveness_badges() {
             role.to_string(),
             RoleSeat {
                 role: role.to_string(),
+                slot: None,
                 session_id: session.to_string(),
                 harness: Some("fixture".to_string()),
                 transport: None,

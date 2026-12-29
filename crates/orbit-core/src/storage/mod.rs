@@ -809,6 +809,7 @@ pub(crate) fn apply_upsert_slice_transition(
                 title,
                 attempt_id: 1,
                 owner,
+                write_scope: None,
                 state: req.state.unwrap_or(WorkState::Ready),
                 outcome: req.outcome.flatten(),
                 depends_on: deps,

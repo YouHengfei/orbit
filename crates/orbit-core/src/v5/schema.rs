@@ -8,6 +8,7 @@ use crate::OrbitError;
 use crate::common::{check_task, is_valid_session, resolve_stage_file, sanitize_line, sha256_hex};
 use crate::model::{ClaimItem, STATUS_SCHEMA_VERSION, TaskStatus, TaskSummary};
 use crate::v5::evaluate_claim_liveness;
+use crate::v5::roles::{RoleRegistry, is_valid_inbox_role};
 
 pub const V5_SCHEMA_VERSION: u32 = 5;
 pub const V5_STATE_FILE: &str = "state.json";
@@ -198,6 +199,8 @@ pub struct DepEdge {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoleSeat {
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -222,6 +225,16 @@ pub struct RoleSeat {
     pub updated_at: String,
 }
 
+impl RoleSeat {
+    /// Canonical task-local seat key: `<role>` (default slot) or `<role>:<slot>`.
+    pub fn seat_key(&self) -> String {
+        match self.slot.as_deref() {
+            Some(slot) if !slot.is_empty() => format!("{}:{slot}", self.role),
+            _ => self.role.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskSlice {
     pub slice_id: String,
@@ -229,6 +242,8 @@ pub struct TaskSlice {
     pub attempt_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_scope: Option<String>,
     #[serde(default)]
     pub state: WorkState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -585,6 +600,14 @@ impl TaskStateV5 {
         } else {
             abs_or_joined(&self.record_path)
         };
+        let role_guidance = match role {
+            Some(r) => {
+                let registry = RoleRegistry::load(root, Some(&self.task_id))
+                    .unwrap_or_else(|_| RoleRegistry::builtins_only());
+                registry.role_guidance_for(r)
+            }
+            None => Vec::new(),
+        };
         TaskStatus {
             schema_version: STATUS_SCHEMA_VERSION,
             root: root.to_string_lossy().into_owned(),
@@ -611,7 +634,7 @@ impl TaskStateV5 {
             other_claims_count,
             readiness_warnings,
             role: role.map(|r| r.to_string()),
-            role_guidance: Vec::new(),
+            role_guidance,
         }
     }
 }
@@ -621,6 +644,7 @@ impl TaskStateV5 {
 pub enum EventKind {
     TaskCreated,
     Handoff,
+    Notify,
     Decision,
     StateChanged,
     SliceUpdated,
@@ -763,11 +787,12 @@ pub fn check_actor(value: &str) -> Result<(), OrbitError> {
 }
 
 pub fn check_role_name(value: &str) -> Result<(), OrbitError> {
-    match value {
-        "planner" | "executor" | "reviewer" | "solo" | "human" => Ok(()),
-        other => Err(OrbitError::invalid(format!(
-            "invalid role '{other}'; expected planner, executor, reviewer, solo, or human"
-        ))),
+    if is_valid_inbox_role(value) {
+        Ok(())
+    } else {
+        Err(OrbitError::invalid(format!(
+            "invalid role '{value}'; expected lowercase role slug [a-z][a-z0-9_]{{0,31}} or 'human'"
+        )))
     }
 }
 

@@ -761,6 +761,7 @@ async fn multi_seat_same_role_coalesces_per_seat_and_isolates_handoff_supersedin
             SessionRecord {
                 task_id: "multi_task".into(),
                 role: "executor".into(),
+                slot: None,
                 session_id: "executor/e1".into(),
                 harness: Some("pi".into()),
                 transport: TransportKind::TmuxPane,
@@ -778,6 +779,7 @@ async fn multi_seat_same_role_coalesces_per_seat_and_isolates_handoff_supersedin
             SessionRecord {
                 task_id: "multi_task".into(),
                 role: "executor".into(),
+                slot: None,
                 session_id: "executor/e2".into(),
                 harness: Some("pi".into()),
                 transport: TransportKind::TmuxPane,

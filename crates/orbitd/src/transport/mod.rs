@@ -589,6 +589,7 @@ mod tests {
             session: SessionRecord {
                 task_id: "t1".to_string(),
                 role: "planner".to_string(),
+                slot: None,
                 session_id: "planner/p1".to_string(),
                 harness: Some("antigravity".to_string()),
                 transport: TransportKind::Acp,

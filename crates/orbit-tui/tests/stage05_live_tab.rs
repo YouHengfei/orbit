@@ -1977,6 +1977,7 @@ fn live_harness_transcript_probe_detects_interactive_agy_and_pi_working_vs_idle_
     let agy_seat = SessionRecord {
         task_id: "t1".into(),
         role: "planner".into(),
+        slot: None,
         session_id: "planner/agy-acp".into(),
         harness: Some("antigravity".into()),
         transport: TransportKind::Acp,
@@ -1994,6 +1995,7 @@ fn live_harness_transcript_probe_detects_interactive_agy_and_pi_working_vs_idle_
     let pi_seat = SessionRecord {
         task_id: "t1".into(),
         role: "executor".into(),
+        slot: None,
         session_id: "executor/pi-acp".into(),
         harness: Some("pi".into()),
         transport: TransportKind::Acp,

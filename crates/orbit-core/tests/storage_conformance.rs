@@ -2024,17 +2024,21 @@ fn conformance_09_claims_liveness_and_inbox() {
         assert_eq!(exec_inbox, vec![msg1.clone(), msg2.clone()]);
         assert_eq!(store.read_inbox("planner").unwrap(), vec![msg3]);
         assert!(store.read_inbox("reviewer").unwrap().is_empty());
-        assert_eq!(store.read_inbox("bogus").unwrap_err().code, EXIT_INVALID);
-        assert_eq!(
-            store
-                .append_inbox(
-                    "bogus",
-                    inbox_message("inb_x", "claim_task", "bogus", "bad")
-                )
-                .unwrap_err()
-                .code,
-            EXIT_INVALID
-        );
+        assert!(store.read_inbox("tracker").unwrap().is_empty());
+        assert!(store.read_inbox("qa").unwrap().is_empty());
+        for bad_role in ["../escape", "BadRole", "system", "all"] {
+            assert_eq!(store.read_inbox(bad_role).unwrap_err().code, EXIT_INVALID);
+            assert_eq!(
+                store
+                    .append_inbox(
+                        bad_role,
+                        inbox_message("inb_x", "claim_task", bad_role, "bad")
+                    )
+                    .unwrap_err()
+                    .code,
+                EXIT_INVALID
+            );
+        }
         if backend == Backend::Jsonl {
             let inbox_file = fs::read_to_string(root.join(".orbit/inbox/executor.jsonl")).unwrap();
             let lines: Vec<&str> = inbox_file.lines().collect();
