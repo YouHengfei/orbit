@@ -22,6 +22,8 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Rect;
 use serde_json::json;
 
+mod common;
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TempRepo {
@@ -117,6 +119,7 @@ fn mk_ev(
 
 #[test]
 fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
+    let _env = common::read_env();
     let repo = TempRepo::new("core");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("live_demo", "Test Live ACP tab", "planner/agy-acp");
@@ -411,6 +414,7 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
 
 #[test]
 fn live_tab_empty_non_acp_and_ascii_fallback_and_zero_hardcoded_colors() {
+    let _env = common::read_env();
     let repo = TempRepo::new("empty");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("empty_live", "Empty Live test", "planner/p1");
@@ -442,6 +446,7 @@ fn live_tab_empty_non_acp_and_ascii_fallback_and_zero_hardcoded_colors() {
 
 #[test]
 fn live_tool_details_fold_toggle_enter_space_and_header_click() {
+    let _env = common::read_env();
     let repo = TempRepo::new("tool_fold");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("fold_demo", "Tool fold Live test", "planner/p1");
@@ -690,6 +695,7 @@ fn seed_permission_live(
 
 #[test]
 fn live_inline_perm_quick_actions_a_y_and_n_use_exact_card_id() {
+    let _env = common::read_env();
     let repo = TempRepo::new("perm_y");
     let (perm_card_id, _) = seed_permission_live(&repo, "perm_task", "wk_perm", "edit src/lib.rs");
     let status = read_global_status(&repo.dir, true, false).unwrap();
@@ -779,6 +785,7 @@ fn live_inline_perm_quick_actions_a_y_and_n_use_exact_card_id() {
 
 #[test]
 fn board_role_roster_row_click_jumps_to_live_with_selected_role() {
+    let _env = common::read_env();
     let repo = TempRepo::new("roster_jump");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("jump_task", "Roster jump to Live", "planner/p1");
@@ -861,6 +868,7 @@ fn board_role_roster_row_click_jumps_to_live_with_selected_role() {
 
 #[test]
 fn live_v2_multi_task_tree_merged_timeline_and_role_filter() {
+    let _env = common::read_env();
     let repo = TempRepo::new("multi_merged");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut r1 = CreateTaskRequest::simple("orbit_opt", "Active task", "planner/agy-acp");
@@ -1003,6 +1011,7 @@ fn live_v2_multi_task_tree_merged_timeline_and_role_filter() {
 
 #[test]
 fn live_v2_thought_visibility_shortcut_and_repo_settings() {
+    let _env = common::read_env();
     let repo = TempRepo::new("thoughts_cfg");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("th_task", "Thoughts config test", "planner/p1");
@@ -1075,6 +1084,7 @@ fn live_v2_thought_visibility_shortcut_and_repo_settings() {
 
 #[test]
 fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
+    let _env = common::read_env();
     let repo = TempRepo::new("cap_and_new");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("cap_task", "Cap & unseen test", "planner/p1");
@@ -1183,6 +1193,7 @@ fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
 
 #[test]
 fn scrollbar_thumb_reaches_bottom_disabled_when_short_and_recalculates_on_expand() {
+    let _env = common::read_env();
     let repo = TempRepo::new("sb_bounds");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("sb_task", "Scrollbar bounds test", "planner/p1");
@@ -1288,6 +1299,7 @@ fn scrollbar_thumb_reaches_bottom_disabled_when_short_and_recalculates_on_expand
 
 #[test]
 fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
+    let _env = common::read_env();
     let repo = TempRepo::new("hierarchy");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("hier_task", "Hierarchy polish test", "planner/p1");
@@ -1446,6 +1458,7 @@ fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
 
 #[test]
 fn live_tool_grouping_and_pi_acp_generic_command_extraction() {
+    let _env = common::read_env();
     let repo = TempRepo::new("tool_group");
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
     let mut req = CreateTaskRequest::simple("grp_task", "Tool grouping test", "planner/p1");
@@ -1580,6 +1593,7 @@ fn live_tool_grouping_and_pi_acp_generic_command_extraction() {
 
 #[test]
 fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double_working() {
+    let _env = common::read_env();
     use orbit_core::storage::HandoffV5Request;
     use orbit_core::v5::policy::trust_root;
     use orbit_core::v5::schema::{ExecutionMode, WorkState};
@@ -1769,6 +1783,7 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
 
 #[test]
 fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badges() {
+    let _env = common::read_env();
     use orbit_core::storage::UpsertSliceRequest;
     use orbit_core::v5::schema::{SliceOutcome, WorkState};
     use orbit_tui::app::BoardDocKind;
@@ -1957,9 +1972,7 @@ fn live_harness_transcript_probe_detects_interactive_agy_and_pi_working_vs_idle_
     fs::create_dir_all(&pi_dir).unwrap();
     let pi_log = pi_dir.join(format!("2026-12-25T10-00-00-000Z_{pi_sid}.jsonl"));
 
-    let prev_orbit_home = std::env::var_os("ORBIT_HOME");
-    // SAFETY: single-test env override restored at end of test.
-    unsafe { std::env::set_var("ORBIT_HOME", &fake_home) };
+    let _home_env = common::EnvGuard::set("ORBIT_HOME", &fake_home);
 
     let agy_seat = SessionRecord {
         task_id: "t1".into(),
@@ -2026,15 +2039,6 @@ fn live_harness_transcript_probe_detects_interactive_agy_and_pi_working_vs_idle_
     )
     .unwrap();
     assert!(!probe_harness_session_working(&pi_seat));
-
-    // Restore ORBIT_HOME
-    unsafe {
-        if let Some(v) = prev_orbit_home {
-            std::env::set_var("ORBIT_HOME", v);
-        } else {
-            std::env::remove_var("ORBIT_HOME");
-        }
-    }
 
     // 3. Bilingual Chinese TUI chrome renders cleanly when `lang == UiLang::Zh`.
     let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
@@ -2126,10 +2130,7 @@ fn tmux_pane_unclaimed_transcript_probe_and_board_working_spinner_animation() {
     )
     .unwrap();
 
-    let prev_home = std::env::var_os("ORBIT_HOME");
-    unsafe {
-        std::env::set_var("ORBIT_HOME", &fake_home);
-    }
+    let _home_env = common::EnvGuard::set("ORBIT_HOME", &fake_home);
 
     // 1. Only the claimed ACP session is working -> `tmux_task` must NOT false-positive on `sid_claimed`.
     let claimed_file = pi_dir.join("2026-12-26_sid_claimed.jsonl");
@@ -2212,12 +2213,4 @@ fn tmux_pane_unclaimed_transcript_probe_and_board_working_spinner_animation() {
         app.live_runtime.role_activity.get("executor").copied(),
         Some(orbit_tui::v5_adapter::RoleActivity::Idle)
     );
-
-    unsafe {
-        if let Some(v) = prev_home {
-            std::env::set_var("ORBIT_HOME", v);
-        } else {
-            std::env::remove_var("ORBIT_HOME");
-        }
-    }
 }
