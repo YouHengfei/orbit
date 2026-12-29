@@ -256,12 +256,17 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
     lines.push(header);
 
     for role in roles {
-        let live_rec = state.selected_task_sessions.iter().find(|s| s.role == role);
-        let seat_fb = v5.seats.get(role);
+        let live_rec = state
+            .selected_task_sessions
+            .iter()
+            .find(|s| s.seat_key() == role || s.role == role);
+        let seat_fb = v5.seats.get(&role);
+        let base_role = role.split(':').next().unwrap_or(role.as_str());
         let activity = state
             .live_runtime
             .role_activity
-            .get(role)
+            .get(&role)
+            .or_else(|| state.live_runtime.role_activity.get(base_role))
             .copied()
             .unwrap_or_else(|| {
                 let liv = live_rec
@@ -363,7 +368,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
                 Style::default().fg(theme.muted).bg(bg),
             ));
         }
-        if acp_perm_roles.iter().any(|r| r == role) {
+        if acp_perm_roles.iter().any(|r| r == &role) {
             row_spans.push(Span::styled(
                 if state.ascii {
                     "  [PERM -> 2 Live]"
@@ -376,7 +381,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
                     .add_modifier(Modifier::BOLD),
             ));
         }
-        if let Some(dw) = state.live_runtime.deferred_wakes.get(role) {
+        if let Some(dw) = state.live_runtime.deferred_wakes.get(&role) {
             let badge = if area.width < 95 {
                 format!(
                     "  [{}]",

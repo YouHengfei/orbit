@@ -529,6 +529,7 @@ fn scenario_03_wake_modal_enqueues_live_seat_and_fails_closed_unbound_offline() 
                     "executor".to_string(),
                     "planner".to_string(),
                     "reviewer".to_string(),
+                    "tracker".to_string(),
                     "solo".to_string()
                 ]
             );

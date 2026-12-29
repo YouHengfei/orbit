@@ -17,11 +17,7 @@ Run only when explicitly invoked. Bare `/bind-task` is **recommended**. With a n
 
 Batch unanswered choices (one picker call / one numbered message):
 1. **Task** *(never guess by recency)*: Active tasks (`State`, short `Goal`/`Next`), `/create-task`, or `Discussion only`.
-2. **Role:** Best open `(Recommended)`; flag live seats (confirm `--replace`):
-   - `planner` — Scope, plans, core code & acceptance.
-   - `executor` — Delegated slices & tests.
-   - `reviewer` — Diff/evidence audit.
-   - `solo` — Single session end-to-end.
+2. **Role:** Best open `(Recommended)`; flag live seats (confirm `--replace`); `orbit role list` shows `tracker`/custom roles, `--slot <name>` adds multi-seat `<role>:<slot>`: `planner` — Scope/plans/core; `executor` — Slices/tests; `reviewer` — Audit; `solo` — End-to-end.
 3. **Transport** *(order & `(Recommended)` via `settings.json` `transport.default`/`fallback_order`, else `herdr_pane`>`rex_block`>`tmux_pane`>`acp`>`external_card`)*:
    - List enabled terminal options (`herdr_pane`, `rex_block`, `tmux_pane`) separately even if sandbox hides env — Live wake.
    - `acp` *(ACP-capable)* — Headless JSON-RPC wake + `orbit tui` Live.

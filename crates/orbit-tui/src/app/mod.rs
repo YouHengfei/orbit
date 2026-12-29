@@ -217,25 +217,40 @@ impl AppState {
         self.border_mode.use_borders(self.theme.kind, self.ascii)
     }
 
-    /// Bound roles to display in the unified Role Seat Roster (hiding unbound optional roles
-    /// unless no roles are bound at all).
-    pub fn displayed_roster_roles(&self) -> Vec<&'static str> {
-        let mut roles = Vec::new();
-        for role in ["planner", "executor", "reviewer", "solo"] {
-            let has_session = self.selected_task_sessions.iter().any(|s| s.role == role);
-            let has_seat = self
-                .selected_v5_task
-                .as_ref()
-                .is_some_and(|v5| v5.seats.contains_key(role));
-            if has_session || has_seat {
-                roles.push(role);
+    /// Bound seats to display in the unified Role Seat Roster (preserving multi-seat keys
+    /// like `executor:backend` and custom roles like `tracker`/`security_reviewer`).
+    pub fn displayed_roster_roles(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for s in &self.selected_task_sessions {
+            let key = s.seat_key();
+            if !keys.contains(&key) {
+                keys.push(key);
             }
         }
-        if roles.is_empty() {
-            roles.push("planner");
-            roles.push("executor");
+        if let Some(v5) = &self.selected_v5_task {
+            for key in v5.seats.keys() {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
         }
-        roles
+        if keys.is_empty() {
+            return vec!["planner".to_string(), "executor".to_string()];
+        }
+        let priority = |key: &str| -> (usize, String) {
+            let base = key.split(':').next().unwrap_or(key);
+            let idx = match base {
+                "planner" => 0,
+                "executor" => 1,
+                "reviewer" => 2,
+                "tracker" => 3,
+                "solo" => 4,
+                _ => 5,
+            };
+            (idx, key.to_string())
+        };
+        keys.sort_by_key(|k| priority(k));
+        keys
     }
 
     /// Return slices visible in the unified Board overview (non-done slices first; `z` toggles all).

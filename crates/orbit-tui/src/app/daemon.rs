@@ -275,25 +275,53 @@ impl AppState {
             self.set_toast(ToastLevel::Info, "Confirm & Wake requires a v5 task");
             return;
         };
-        let roles = vec![
-            "executor".to_string(),
-            "planner".to_string(),
-            "reviewer".to_string(),
-            "solo".to_string(),
-        ];
-        let inferred = v5
+        let mut roles: Vec<String> = Vec::new();
+        for s in &self.selected_task_sessions {
+            let key = s.seat_key();
+            if !roles.contains(&key) {
+                roles.push(key);
+            }
+        }
+        for spec in orbit_core::v5::roles::builtin_roles() {
+            if !roles.contains(&spec.id) {
+                roles.push(spec.id);
+            }
+        }
+        if let Ok(registry) =
+            orbit_core::v5::roles::RoleRegistry::load(&self.root, Some(&v5.task_id))
+        {
+            for spec in registry.list(false) {
+                if !roles.contains(&spec.id) {
+                    roles.push(spec.id.clone());
+                }
+            }
+        }
+        let next_token_raw = v5
             .next
             .split_whitespace()
             .next()
-            .and_then(|tok| tok.split('/').next())
-            .map(str::to_ascii_lowercase);
-        let selected_idx = inferred
-            .as_deref()
-            .and_then(|r| roles.iter().position(|x| x == r))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let next_token = next_token_raw
+            .trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '(' | ')' | '[' | ']'));
+        let next_base = next_token
+            .split(['/', '@', '—', '–'])
+            .next()
+            .unwrap_or(next_token)
+            .to_ascii_lowercase();
+        let selected_idx = roles
+            .iter()
+            .position(|x| x.eq_ignore_ascii_case(next_token))
             .or_else(|| {
-                self.selected_task_sessions
-                    .first()
-                    .and_then(|s| roles.iter().position(|x| x == &s.role))
+                roles
+                    .iter()
+                    .position(|x| x.eq_ignore_ascii_case(&next_base))
+            })
+            .or_else(|| {
+                self.selected_task_sessions.first().and_then(|s| {
+                    let key = s.seat_key();
+                    roles.iter().position(|x| x == &key)
+                })
             })
             .unwrap_or(0);
         self.modal = Some(ModalState::ConfirmWake {

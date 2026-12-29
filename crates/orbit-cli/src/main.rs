@@ -55,8 +55,12 @@ fn run(mut cli: Cli) -> Result<i32, OrbitError> {
         command @ (Commands::Index { .. } | Commands::Search { .. }) => {
             commands::search::dispatch(&cli, command)
         }
-        command @ (Commands::Bind { .. } | Commands::Unbind { .. } | Commands::Seats { .. }) => {
-            commands::seat::dispatch(&cli, command)
+        command @ (Commands::Bind { .. }
+        | Commands::Unbind { .. }
+        | Commands::Seats { .. }
+        | Commands::Seat { .. }) => commands::seat::dispatch(&cli, command),
+        command @ (Commands::Role { .. } | Commands::Notify { .. }) => {
+            commands::role::dispatch(&cli, command)
         }
         command @ Commands::Watch { .. } => commands::watch::dispatch(&cli, command),
         command @ (Commands::Mode { .. } | Commands::Trust { .. } | Commands::Wake { .. }) => {

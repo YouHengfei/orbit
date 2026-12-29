@@ -659,7 +659,7 @@ impl LiveState {
 
     pub fn cycle_merged_role_filter(&mut self) {
         let mut choices: Vec<Option<String>> = vec![None];
-        for role in ["planner", "executor", "reviewer", "solo"] {
+        for role in ["planner", "executor", "reviewer", "tracker", "solo"] {
             if self.roles.iter().any(|r| r.role == role) {
                 choices.push(Some(role.to_string()));
             }
@@ -806,11 +806,16 @@ impl LiveState {
             let is_active_task = active_task_id == Some(tid.as_str());
 
             let mut role_names: Vec<String> = Vec::new();
-            for std_role in ["planner", "executor", "reviewer", "solo"] {
+            for std_role in ["planner", "executor", "reviewer", "tracker", "solo"] {
                 let has_seat = task_sessions.iter().any(|s| s.role == std_role);
                 let has_runs = runs_by_role.contains_key(std_role);
                 if has_seat || has_runs {
                     role_names.push(std_role.to_string());
+                }
+            }
+            for s in &task_sessions {
+                if !role_names.iter().any(|r| r == &s.role) {
+                    role_names.push(s.role.clone());
                 }
             }
             for extra in runs_by_role.keys() {
@@ -1987,12 +1992,26 @@ fn short_seat_label(session_id: &str, role: &str) -> String {
 }
 
 fn role_accent_color(role: &str, theme: &Theme) -> Color {
-    match role {
+    let base = role.split(':').next().unwrap_or(role);
+    match base {
         "planner" => theme.accent,
         "executor" => theme.success,
         "reviewer" => theme.warning,
+        "tracker" => theme.badge_protected,
         "solo" => theme.info,
-        _ => theme.fg,
+        _ => {
+            let palette = [
+                theme.accent,
+                theme.success,
+                theme.warning,
+                theme.info,
+                theme.badge_protected,
+            ];
+            let hash = base.bytes().fold(0u32, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(u32::from(b))
+            });
+            palette[(hash as usize) % palette.len()]
+        }
     }
 }
 

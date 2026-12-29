@@ -388,7 +388,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             selected_idx,
             summary,
         } => {
-            let popup = centered_rect(68, 13, area);
+            let popup = centered_rect(68, (roles.len() as u16 + 8).clamp(11, 22), area);
             frame.render_widget(Clear, popup);
             let mut lines = vec![
                 Line::styled(
@@ -404,7 +404,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 let seat_desc = state
                     .selected_task_sessions
                     .iter()
-                    .find(|s| &s.role == role)
+                    .find(|s| s.seat_key() == *role || s.role == *role)
                     .map(|s| {
                         format!(
                             "{} [{}] ({})",
@@ -420,7 +420,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     Style::default().fg(theme.fg)
                 };
                 lines.push(Line::styled(
-                    format!("  {marker} {role:<10} {seat_desc}"),
+                    format!("  {marker} {role:<20} {seat_desc}"),
                     style,
                 ));
             }

@@ -5,9 +5,13 @@ use std::path::{Path, PathBuf};
 
 use orbit_core::storage::{JsonlDirStorage, OpenMode};
 use orbit_core::v5::acp_catalog::find_acp_harness;
+use orbit_core::v5::roles::{RoleRegistry, SeatKey};
 use orbit_core::v5::schema::LivenessState;
-use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, UnbindRoleRequest, list_sessions};
+use orbit_core::v5::sessions::{
+    BindRoleRequest, SessionRecord, TransportKind, UnbindRoleRequest, list_sessions,
+};
 use orbit_core::{OrbitError, resolve_root};
+use serde_json::json;
 
 use orbit_core::storage::Storage;
 
@@ -158,6 +162,7 @@ pub(crate) fn run_bind_command(
     root: &std::path::Path,
     task: Option<String>,
     role: Option<String>,
+    slot: Option<String>,
     session: Option<String>,
     harness: Option<String>,
     transport: Option<String>,
@@ -440,7 +445,8 @@ pub(crate) fn run_bind_command(
             pid: resolved_pid,
             replace,
             liveness_override: None,
-        },
+        }
+        .with_slot(slot.as_deref())?,
         lock_timeout,
     )?;
     if matches!(
@@ -461,7 +467,142 @@ pub(crate) fn run_bind_command(
     }
     match resolve_output_format(format) {
         OutputFormat::Json => print_json(&record)?,
-        OutputFormat::Text => println!("{}", format_bind_text(&record)),
+        OutputFormat::Text => {
+            println!("{}", format_bind_text(&record));
+            if let Ok(registry) = RoleRegistry::load(&root, Some(&record.task_id))
+                && let Some(spec) = registry.get(&record.role)
+            {
+                println!("Role '{}': {}", spec.id, spec.description);
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// Resolve a bound seat by explicit `<role>:<slot>` / `seat_key` first, then by an unambiguous
+/// bare role; bare roles with >=2 bound seats fail loudly listing all seat keys.
+pub(crate) fn resolve_target_seat(
+    root: &Path,
+    task: &str,
+    role: Option<&str>,
+    seat: Option<&str>,
+) -> Result<SessionRecord, OrbitError> {
+    let seats = list_sessions(root, Some(task))?;
+    let available = || {
+        seats
+            .iter()
+            .map(|s| s.seat_key())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if seats.is_empty() {
+        return Err(OrbitError::invalid(format!(
+            "no bound seats on task '{task}'; run `orbit seats --task {task}`"
+        )));
+    }
+    if let Some(seat_raw) = seat.map(str::trim).filter(|s| !s.is_empty()) {
+        let key = SeatKey::parse(seat_raw)?.as_key();
+        if let Some(found) = seats.iter().find(|s| s.seat_key() == key) {
+            return Ok(found.clone());
+        }
+        if let Some(found) = seats.iter().find(|s| s.session_id == seat_raw) {
+            return Ok(found.clone());
+        }
+        return Err(OrbitError::invalid(format!(
+            "seat '{key}' is not bound on task '{task}' (bound: {})",
+            available()
+        )));
+    }
+    let role_raw = role
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OrbitError::invalid("pass --role <role> or --seat <role>:<slot>"))?;
+    let lower = role_raw.to_ascii_lowercase();
+    if lower.contains(':') {
+        let key = SeatKey::parse(&lower)?.as_key();
+        if let Some(found) = seats.iter().find(|s| s.seat_key() == key) {
+            return Ok(found.clone());
+        }
+        return Err(OrbitError::invalid(format!(
+            "seat '{key}' is not bound on task '{task}' (bound: {})",
+            available()
+        )));
+    }
+    let matching: Vec<&SessionRecord> = seats.iter().filter(|s| s.role == lower).collect();
+    match matching.as_slice() {
+        [] => Err(OrbitError::invalid(format!(
+            "role '{lower}' is not bound on task '{task}'; run `orbit seats --task {task}` (bound: {})",
+            available()
+        ))),
+        [only] => Ok((*only).clone()),
+        many => {
+            let keys = many
+                .iter()
+                .map(|s| s.seat_key())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(OrbitError::invalid(format!(
+                "role '{lower}' is ambiguous on task '{task}' (matches {keys}); pass --seat <seat_key> or --role <role>:<slot>"
+            )))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_seat_retire_command(
+    root: &Path,
+    task: String,
+    seat: String,
+    by: String,
+    next: Option<String>,
+    release_claims: bool,
+    force: bool,
+    format: Option<OutputFormat>,
+    lock_timeout: f64,
+) -> Result<i32, OrbitError> {
+    let outcome = orbit_actions::retire_seat(
+        root,
+        orbit_actions::RetireSeatAction {
+            task_id: task,
+            actor: by,
+            seat,
+            new_next: next,
+            release_claims,
+            force,
+        },
+        lock_timeout,
+    )?;
+    match resolve_output_format(format) {
+        OutputFormat::Json => print_json(&json!({
+            "task": outcome.task_id,
+            "kind": "seat_retired",
+            "seat_key": outcome.seat_key,
+            "session_id": outcome.session_id,
+            "new_next": outcome.new_next,
+            "released_claim_ids": outcome.released_claim_ids,
+            "cancelled_wakes": outcome.cancelled_wakes,
+            "event_id": outcome.event_id,
+            "state": outcome.state.state.as_str(),
+            "next": outcome.state.next,
+        }))?,
+        OutputFormat::Text => {
+            println!(
+                "Retired seat {}/{} (session {})",
+                outcome.task_id, outcome.seat_key, outcome.session_id
+            );
+            if let Some(ref next) = outcome.new_next {
+                println!("  Next: {next}");
+            }
+            if !outcome.released_claim_ids.is_empty() {
+                println!(
+                    "  Released claims: {}",
+                    outcome.released_claim_ids.join(", ")
+                );
+            }
+            if outcome.cancelled_wakes > 0 {
+                println!("  Cancelled queued wakes: {}", outcome.cancelled_wakes);
+            }
+        }
     }
     Ok(0)
 }
@@ -473,6 +614,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
         Commands::Bind {
             task,
             role,
+            slot,
             session,
             harness,
             transport,
@@ -493,6 +635,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 &root,
                 task,
                 role,
+                slot,
                 session,
                 harness,
                 transport,
@@ -514,16 +657,52 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
         Commands::Unbind {
             task,
             role,
+            slot,
+            seat,
             session,
             force,
+            next,
+            release_claims,
+            retire,
             format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
+            let target = match (role, seat) {
+                (Some(_), Some(_)) => {
+                    return Err(OrbitError::invalid(
+                        "pass either --role or --seat, not both",
+                    ));
+                }
+                (None, None) => {
+                    return Err(OrbitError::invalid("--role or --seat is required"));
+                }
+                (Some(role), None) => SeatKey::from_parts(&role, slot.as_deref())?.as_key(),
+                (None, Some(seat)) => {
+                    if slot.is_some() {
+                        return Err(OrbitError::invalid("--slot cannot be combined with --seat"));
+                    }
+                    SeatKey::parse(&seat)?.as_key()
+                }
+            };
+            if retire || next.is_some() || release_claims {
+                let actor = session.clone().unwrap_or_else(|| "human".to_string());
+                return run_seat_retire_command(
+                    &root,
+                    task,
+                    target,
+                    actor,
+                    next,
+                    release_claims,
+                    force,
+                    format,
+                    lock_timeout,
+                );
+            }
             let removed = orbit_actions::unbind_seat(
                 &root,
                 UnbindRoleRequest {
                     task_id: task,
-                    role,
+                    role: target,
                     session_id: session,
                     force,
                 },
@@ -545,10 +724,15 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         println!("(no bound seats)");
                     } else {
                         for s in &seats {
+                            let label = if s.slot.is_some() {
+                                s.seat_key()
+                            } else {
+                                s.role.clone()
+                            };
                             println!(
                                 "{} {}={} [{}] transport={}",
                                 s.task_id,
-                                s.role,
+                                label,
                                 s.session_id,
                                 s.liveness.as_str(),
                                 s.transport.as_str()
@@ -558,6 +742,30 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 }
             }
             Ok(0)
+        }
+        Commands::Seat { action } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            match action {
+                SeatCommands::Retire {
+                    task,
+                    seat,
+                    by,
+                    next,
+                    release_claims,
+                    force,
+                    format,
+                } => run_seat_retire_command(
+                    &root,
+                    task,
+                    seat,
+                    by,
+                    next,
+                    release_claims,
+                    force,
+                    format,
+                    lock_timeout,
+                ),
+            }
         }
         _ => Err(OrbitError::invalid("internal dispatch error")),
     }

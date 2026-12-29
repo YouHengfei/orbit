@@ -132,8 +132,8 @@ pub(crate) enum Commands {
         /// Suppress automatic always-on wake evaluation for this handoff
         #[arg(long = "no-wake", conflicts_with = "wake")]
         no_wake: bool,
-        /// Explicit target role for wake (`planner|executor|reviewer|solo`; inferred from `--next` if omitted)
-        #[arg(long)]
+        /// Explicit target role/seat for wake (`<role>` or `<role>:<slot>`; inferred from `--next` if omitted)
+        #[arg(long, alias = "to")]
         next_role: Option<String>,
         /// Output format (defaults to readable text on a TTY, json when piped)
         #[arg(long, value_enum)]
@@ -324,6 +324,9 @@ pub(crate) enum Commands {
         task: Option<String>,
         #[arg(long)]
         role: Option<String>,
+        /// Optional multi-seat slot name (`<role>:<slot>`); omit for the default slot
+        #[arg(long)]
+        slot: Option<String>,
         #[arg(long)]
         session: Option<String>,
         #[arg(long)]
@@ -360,20 +363,67 @@ pub(crate) enum Commands {
         #[arg(long, value_enum)]
         format: Option<OutputFormat>,
     },
-    /// Unbind a role seat from a v5 task
+    /// Unbind a role seat from a v5 task (or safely retire it with `--retire`/`--next`/`--release-claims`)
     #[command(display_order = 13)]
     Unbind {
         #[arg(long)]
         task: String,
+        #[arg(long, conflicts_with = "seat")]
+        role: Option<String>,
+        /// Optional multi-seat slot name (used with `--role`)
         #[arg(long)]
-        role: String,
+        slot: Option<String>,
+        /// Explicit `<role>:<slot>` seat key (alternative to `--role`)
+        #[arg(long, conflicts_with = "role")]
+        seat: Option<String>,
         #[arg(long)]
         session: Option<String>,
         #[arg(long)]
         force: bool,
+        /// New `Next` target to apply atomically when retiring a seat that owns `Next`
+        #[arg(long)]
+        next: Option<String>,
+        /// Release active claims held by the retiring seat
+        #[arg(long = "release-claims")]
+        release_claims: bool,
+        /// Safely retire the seat (stale-Next/claim guards, cancel queued wakes, emit `retired`)
+        #[arg(long)]
+        retire: bool,
         /// Output format (defaults to readable text on a TTY, json when piped)
         #[arg(long, value_enum)]
         format: Option<OutputFormat>,
+    },
+    /// Send a non-owning coalesced notify ping to a bound `<role>` or `<role>:<slot>` seat
+    #[command(display_order = 14)]
+    Notify {
+        #[arg(long)]
+        task: String,
+        /// Target `<role>` or `<role>:<slot>` seat key
+        #[arg(long = "to")]
+        target: String,
+        #[arg(long)]
+        by: String,
+        #[arg(long)]
+        msg: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        op_id: Option<String>,
+        /// Output format (defaults to readable text on a TTY, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+    /// Manage pluggable 4-layer `ROLE.md` definitions (built-in < global < repo < task)
+    #[command(display_order = 14)]
+    Role {
+        #[command(subcommand)]
+        action: RoleCommands,
+    },
+    /// Safe seat retirement entrypoint (`orbit seat retire`)
+    #[command(display_order = 14)]
+    Seat {
+        #[command(subcommand)]
+        action: SeatCommands,
     },
     /// List bound role seats with freshly evaluated 3-valued liveness
     #[command(display_order = 12)]
@@ -389,8 +439,11 @@ pub(crate) enum Commands {
     Watch {
         #[arg(long)]
         task: String,
-        #[arg(long)]
-        role: String,
+        #[arg(long, required_unless_present = "seat", conflicts_with = "seat")]
+        role: Option<String>,
+        /// Explicit `<role>:<slot>` seat key (alternative to `--role`)
+        #[arg(long, conflicts_with = "role")]
+        seat: Option<String>,
         /// Execute the resolved external attach/focus command directly
         #[arg(long)]
         exec: bool,
@@ -433,8 +486,11 @@ pub(crate) enum Commands {
     Wake {
         #[arg(long)]
         task: String,
-        #[arg(long)]
-        role: String,
+        #[arg(long, required_unless_present = "seat", conflicts_with = "seat")]
+        role: Option<String>,
+        /// Explicit `<role>:<slot>` seat key (alternative to `--role`)
+        #[arg(long, conflicts_with = "role")]
+        seat: Option<String>,
         #[arg(long, default_value = "solo/orbit-cli")]
         by: String,
         #[arg(long, default_value = "Explicit wake requested via orbit wake")]
@@ -818,6 +874,92 @@ pub(crate) enum TrustCommands {
     },
     /// Deprecated no-op (`trust.json` has been sunset)
     Check { path: Option<PathBuf> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RoleListFormat {
+    Json,
+    Text,
+    Compact,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SeatCommands {
+    /// Safely retire a bound seat (refuses stale `Next` / active claims unless overridden; cancels queued wakes)
+    Retire {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        seat: String,
+        #[arg(long)]
+        by: String,
+        #[arg(long)]
+        next: Option<String>,
+        #[arg(long = "release-claims")]
+        release_claims: bool,
+        #[arg(long)]
+        force: bool,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum RoleCommands {
+    /// List roles from the 4-layer registry
+    List {
+        #[arg(long)]
+        task: Option<String>,
+        /// Include retired roles
+        #[arg(long)]
+        all: bool,
+        #[arg(long, value_enum)]
+        format: Option<RoleListFormat>,
+    },
+    /// Show a single role definition
+    Show {
+        id: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+    /// Register or update a role `ROLE.md` in the chosen writable scope (default repo)
+    Register {
+        id: String,
+        #[arg(long = "desc")]
+        desc: String,
+        #[arg(long, conflicts_with = "brief_file")]
+        brief: Option<String>,
+        #[arg(long = "brief-file", conflicts_with = "brief")]
+        brief_file: Option<String>,
+        #[arg(long, default_value = "repo")]
+        scope: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+    /// Soft-retire a role (`status: retired`) in the chosen writable scope
+    Retire {
+        id: String,
+        #[arg(long, default_value = "repo")]
+        scope: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+    /// Restore a retired role (`status: active`) in the chosen writable scope
+    Restore {
+        id: String,
+        #[arg(long, default_value = "repo")]
+        scope: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

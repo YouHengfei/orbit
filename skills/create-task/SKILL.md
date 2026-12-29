@@ -20,7 +20,7 @@ Run only when invoked. Bare `/create-task` or `/create-task <goal>` is **recomme
 2. **Batch remaining choices (one picker call / one numbered message):**
    - **Mode:** `cowork (Recommended)` — Planner + Executor (+ Reviewer); `solo` — single session.
    - **Wake** *(skip in `solo`)*: `auto-wake (Recommended)` — Automatic role wake-up via `orbitd` (works directly without `trust.json`); `manual` — Human triggers roles.
-   - **Bind role** *(defaults to `solo` in `solo`)*: `planner (Recommended)` — Scope/plans/core; `executor` — Slices/tests; `reviewer` — Audit; `Skip binding` — Board only.
+   - **Bind role** *(defaults to `solo` in `solo`)*: `orbit role list` (built-ins + custom); `planner (Recommended)` — Scope/plans/core; `executor` — Slices/tests; `reviewer` — Audit; `tracker` — CI/issues; `Skip binding` — Board only. Add `--slot <name>` for a multi-seat `<role>:<slot>`.
    - **Transport** *(order & `(Recommended)` via `settings.json` `transport.default`/`fallback_order`, else `herdr_pane`>`rex_block`>`tmux_pane`>`acp`>`external_card`)*:
      - List enabled terminal backends (`herdr_pane`, `rex_block`, `tmux_pane`) even if sandbox hides env — Live wake.
      - `acp` *(ACP-capable)* — Headless wake + `orbit tui` Live.

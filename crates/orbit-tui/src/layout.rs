@@ -562,7 +562,7 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         constraints.push(Constraint::Length(1 + pending_cards_count.min(4) as u16));
     }
     if has_roster {
-        let roster_rows = state.displayed_roster_roles().len().clamp(1, 4) as u16;
+        let roster_rows = state.displayed_roster_roles().len().clamp(1, 8) as u16;
         // 1 header line + role rows + 1 clean breathing row
         constraints.push(Constraint::Length(1 + roster_rows + 1));
     }
@@ -870,7 +870,7 @@ pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
         ModalState::LiveGrep { .. } => (80, 20),
         ModalState::Help { .. } => (74, 22),
         ModalState::AnswerCard(_) => (76, 18),
-        ModalState::ConfirmWake { .. } => (68, 13),
+        ModalState::ConfirmWake { roles, .. } => (68, (roles.len() as u16 + 8).clamp(11, 22)),
         ModalState::ConfirmUnbind { .. } => (68, 12),
         ModalState::WorkspaceInit { .. } => (68, 13),
         ModalState::CreateTask { .. } => (74, 15),
