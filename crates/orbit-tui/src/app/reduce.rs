@@ -188,8 +188,13 @@ impl AppState {
                     } else {
                         CasBadge::Ok
                     };
+                    let was_init = outcome.label == "init";
                     self.set_toast(ToastLevel::Info, outcome.message);
-                    return vec![AppAction::FetchStatus];
+                    let mut actions = vec![AppAction::FetchStatus];
+                    if was_init {
+                        actions.extend(self.check_startup_daemon_health());
+                    }
+                    return actions;
                 }
                 match outcome.exit_code {
                     3 => {

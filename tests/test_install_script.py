@@ -613,7 +613,17 @@ class ReleaseContractTests(unittest.TestCase):
             build = jobs["build"]
             self.assertIn("matrix", build.get("strategy", {}))
             matrix = build["strategy"]["matrix"]["include"]
-            targets = {row["target"]: row for row in matrix}
+            targets = {}
+            macos_jobs = 0
+            for row in matrix:
+                if row.get("os") == "macos-latest":
+                    macos_jobs += 1
+                raw_targets = row.get("targets") or row.get("target") or ""
+                for t in str(raw_targets).split(","):
+                    t = t.strip()
+                    if t:
+                        targets[t] = row
+            self.assertEqual(macos_jobs, 1, "macOS release targets should share a single macos-latest runner")
             self.assertEqual(
                 set(targets),
                 {
@@ -836,6 +846,31 @@ class ReleaseContractTests(unittest.TestCase):
         # Smoke check `sh` is available for installer docs on POSIX CI.
         if os.name == "posix":
             self.assertIsNotNone(shutil.which("sh"))
+
+    def test_hidden_pre_flag_contracts(self):
+        install_sh = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+        update_sh = (ROOT / "scripts/update.sh").read_text(encoding="utf-8")
+        install_ps1 = (ROOT / "scripts/install.ps1").read_text(encoding="utf-8")
+
+        # Hidden --pre / -Pre supported across scripts without cluttering default --help.
+        self.assertIn("--pre)", install_sh)
+        self.assertIn("ORBIT_PRE", install_sh)
+        self.assertIn("releases?per_page=10", install_sh)
+        self.assertIn("--pre)", update_sh)
+        self.assertIn("ORBIT_PRE", update_sh)
+        self.assertIn("[switch]$Pre", install_ps1)
+        self.assertIn("ORBIT_PRE", install_ps1)
+        self.assertIn("releases?per_page=10", install_ps1)
+
+        if os.name == "posix":
+            help_out = subprocess.run(
+                ["sh", str(ROOT / "scripts/install.sh"), "--help"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(help_out.returncode, 0, help_out.stderr)
+            self.assertIsNone(re.search(r"--pre\b", help_out.stdout))
 
 
 if __name__ == "__main__":

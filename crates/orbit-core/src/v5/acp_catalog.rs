@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bundle::HARNESSES_JSON;
+use crate::root::strip_windows_verbatim_prefix;
 use crate::v5::local_hostname;
 
 /// Parsed embedded `harnesses.json` (single source of truth for runtime harness metadata).
@@ -263,10 +264,40 @@ pub fn is_local_host(host: Option<&str>) -> bool {
     if trimmed.is_empty() || trimmed == "localhost" || trimmed == "127.0.0.1" || trimmed == "::1" {
         return true;
     }
-    local_hostname().is_some_and(|local| local == trimmed)
+    local_hostname().is_some_and(|local| local.eq_ignore_ascii_case(trimmed))
+}
+
+fn find_program_in_dir(dir: &Path, trimmed: &str, windows_mode: bool) -> Option<PathBuf> {
+    if windows_mode {
+        if Path::new(trimmed).extension().is_none() {
+            // On Windows, Node/npm installs BOTH an extensionless POSIX `/bin/sh` shim
+            // (e.g. `npx`, `pi-acp`) and a runnable `.cmd` wrapper (`npx.cmd`, `pi-acp.cmd`).
+            // Always prefer real Windows executable extensions before bare extensionless files.
+            for ext in ["exe", "cmd", "bat", "com"] {
+                let with_ext = dir.join(format!("{trimmed}.{ext}"));
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
+        let candidate = dir.join(trimmed);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        return None;
+    }
+    let candidate = dir.join(trimmed);
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    None
 }
 
 /// Pure-std `PATH` lookup for an executable name (or explicit path).
+///
+/// On Windows, resolves `.exe` / `.cmd` / `.bat` / `.com` ahead of extensionless POSIX shims
+/// so `npx` and npm-installed ACP adapters (`pi-acp`, `claude-agent-acp`, `codex-acp`, ...)
+/// resolve to their runnable Windows shims.
 pub fn find_executable_in_path(program: &str) -> Option<PathBuf> {
     let trimmed = program.trim();
     if trimmed.is_empty() {
@@ -274,6 +305,15 @@ pub fn find_executable_in_path(program: &str) -> Option<PathBuf> {
     }
     let direct = Path::new(trimmed);
     if direct.components().count() > 1 {
+        #[cfg(windows)]
+        if direct.extension().is_none() {
+            for ext in ["exe", "cmd", "bat", "com"] {
+                let with_ext = direct.with_extension(ext);
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
         return if direct.is_file() {
             Some(direct.to_path_buf())
         } else {
@@ -282,21 +322,24 @@ pub fn find_executable_in_path(program: &str) -> Option<PathBuf> {
     }
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(trimmed);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            for ext in ["exe", "cmd", "bat"] {
-                let with_ext = dir.join(format!("{trimmed}.{ext}"));
-                if with_ext.is_file() {
-                    return Some(with_ext);
-                }
-            }
+        if let Some(found) = find_program_in_dir(&dir, trimmed, cfg!(windows)) {
+            return Some(found);
         }
     }
     None
+}
+
+/// Resolve the concrete binary/shim path to pass to `Command::new(...)` when spawning an ACP
+/// adapter or external CLI. On Windows this ensures `.cmd`/`.bat` shims (such as `npx.cmd` or
+/// `pi-acp.cmd`) are passed with their explicit extension so Rust executes them reliably.
+pub fn resolve_spawn_program(program: &str) -> PathBuf {
+    find_executable_in_path(program).unwrap_or_else(|| PathBuf::from(program.trim()))
+}
+
+/// Normalize a workspace `cwd` for passing to external child processes (`cmd.exe` / Node.js)
+/// and ACP JSON-RPC `"cwd"` payloads by stripping Windows `\\?\` verbatim prefixes.
+pub fn normalize_acp_cwd(cwd: &Path) -> PathBuf {
+    PathBuf::from(strip_windows_verbatim_prefix(&cwd.display().to_string()))
 }
 
 fn global_harnesses_path() -> Option<PathBuf> {
@@ -313,6 +356,11 @@ fn global_harnesses_path() -> Option<PathBuf> {
     env::var("HOME")
         .ok()
         .filter(|h| !h.trim().is_empty())
+        .or_else(|| {
+            env::var("USERPROFILE")
+                .ok()
+                .filter(|h| !h.trim().is_empty())
+        })
         .map(|h| {
             PathBuf::from(h)
                 .join(".config")
@@ -747,6 +795,38 @@ mod tests {
         let custom = find_acp_harness("my-agent", Some(&tmp)).expect("custom agent");
         assert_eq!(custom.bin.as_deref(), Some("my-agent"));
         assert_eq!(custom.args, vec!["--acp"]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn windows_program_lookup_prefers_cmd_over_extensionless_posix_shim() {
+        let tmp = std::env::temp_dir().join(format!("orbit_win_shim_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        // Mimic Node/npm layout on Windows: both extensionless POSIX shim and runnable .cmd wrapper.
+        fs::write(tmp.join("npx"), "#!/bin/sh\necho posix\n").unwrap();
+        fs::write(tmp.join("npx.cmd"), "@echo off\r\necho win\r\n").unwrap();
+        fs::write(tmp.join("pi-acp"), "#!/bin/sh\necho posix\n").unwrap();
+        fs::write(tmp.join("pi-acp.cmd"), "@echo off\r\necho win\r\n").unwrap();
+
+        let win_npx = find_program_in_dir(&tmp, "npx", true).expect("win npx.cmd");
+        assert_eq!(
+            win_npx.file_name().and_then(|s| s.to_str()),
+            Some("npx.cmd")
+        );
+        let win_pi = find_program_in_dir(&tmp, "pi-acp", true).expect("win pi-acp.cmd");
+        assert_eq!(
+            win_pi.file_name().and_then(|s| s.to_str()),
+            Some("pi-acp.cmd")
+        );
+
+        let unix_npx = find_program_in_dir(&tmp, "npx", false).expect("unix npx");
+        assert_eq!(unix_npx.file_name().and_then(|s| s.to_str()), Some("npx"));
+
+        assert_eq!(
+            normalize_acp_cwd(Path::new(r"\\?\C:\Users\dev\repo")),
+            PathBuf::from(r"C:\Users\dev\repo")
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

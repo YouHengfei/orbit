@@ -795,17 +795,31 @@ async fn spawn_acp_stdio(
     if argv.is_empty() {
         return Err(OrbitError::invalid("empty ACP adapter argv"));
     }
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .current_dir(cwd)
+    let program = orbit_core::v5::acp_catalog::resolve_spawn_program(&argv[0]);
+    let spawn_cwd = orbit_core::v5::acp_catalog::normalize_acp_cwd(cwd);
+    let mut cmd = Command::new(&program);
+    cmd.args(&argv[1..])
+        .current_dir(&spawn_cwd)
+        .env("NO_UPDATE_NOTIFIER", "1")
+        .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+        .env("NPM_CONFIG_FUND", "false")
+        .env("NPM_CONFIG_AUDIT", "false")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| {
-            OrbitError::invalid(format!("failed to spawn ACP adapter '{}': {e}", argv[0]))
-        })?;
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        OrbitError::invalid(format!(
+            "failed to spawn ACP adapter '{}' ({}): {e}",
+            argv[0],
+            program.display()
+        ))
+    })?;
     let stdin = child
         .stdin
         .take()
@@ -890,7 +904,7 @@ pub async fn probe_acp_adapter(
             return report;
         }
     };
-    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 120.0));
     let init_req = build_initialize_request(1);
     let resp = send_and_read_response(&mut stdin, &mut reader, &init_req, 1, timeout).await;
     drop(stdin);
@@ -945,7 +959,8 @@ pub async fn list_acp_sessions(
     timeout_secs: f64,
 ) -> Result<Vec<AcpSessionInfo>, OrbitError> {
     let (mut child, mut stdin, mut reader, stderr_task) = spawn_acp_stdio(argv, cwd).await?;
-    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 120.0));
+    let normalized_cwd = orbit_core::v5::acp_catalog::normalize_acp_cwd(cwd);
     let init_val = send_and_read_response(
         &mut stdin,
         &mut reader,
@@ -985,7 +1000,7 @@ pub async fn list_acp_sessions(
         "id": 2,
         "method": "session/list",
         "params": {
-            "cwd": cwd.display().to_string()
+            "cwd": normalized_cwd.display().to_string()
         }
     });
     let list_val = send_and_read_response(&mut stdin, &mut reader, &list_req, 2, timeout).await;
@@ -1056,7 +1071,8 @@ pub async fn create_acp_session(
     timeout_secs: f64,
 ) -> Result<String, OrbitError> {
     let (mut child, mut stdin, mut reader, stderr_task) = spawn_acp_stdio(argv, cwd).await?;
-    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 120.0));
+    let normalized_cwd = orbit_core::v5::acp_catalog::normalize_acp_cwd(cwd);
     let init_val = send_and_read_response(
         &mut stdin,
         &mut reader,
@@ -1089,7 +1105,7 @@ pub async fn create_acp_session(
         "id": 2,
         "method": "session/new",
         "params": {
-            "cwd": cwd.display().to_string(),
+            "cwd": normalized_cwd.display().to_string(),
             "mcpServers": []
         }
     });
@@ -1238,7 +1254,8 @@ pub async fn probe_acp_models(
     timeout_secs: f64,
 ) -> Result<AcpModelsReport, OrbitError> {
     let (mut child, mut stdin, mut reader, stderr_task) = spawn_acp_stdio(argv, cwd).await?;
-    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 120.0));
+    let normalized_cwd = orbit_core::v5::acp_catalog::normalize_acp_cwd(cwd);
     let init_val = send_and_read_response(
         &mut stdin,
         &mut reader,
@@ -1276,7 +1293,7 @@ pub async fn probe_acp_models(
                 "method": "session/resume",
                 "params": {
                     "sessionId": sid,
-                    "cwd": cwd.display().to_string(),
+                    "cwd": normalized_cwd.display().to_string(),
                     "mcpServers": []
                 }
             }),
@@ -1288,7 +1305,7 @@ pub async fn probe_acp_models(
                 "id": 2,
                 "method": "session/new",
                 "params": {
-                    "cwd": cwd.display().to_string(),
+                    "cwd": normalized_cwd.display().to_string(),
                     "mcpServers": []
                 }
             }),

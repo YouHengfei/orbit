@@ -12,6 +12,7 @@ CONFIG_DIR="${ORBIT_CONFIG_DIR:-${HOME}/.config/orbit}"
 DRY_RUN=0
 AUTO_YES=0
 FORCE=0
+PRE="${ORBIT_PRE:-0}"
 
 usage() {
   cat <<'EOF'
@@ -51,6 +52,10 @@ while [ "$#" -gt 0 ]; do
       FORCE=1
       shift
       ;;
+    --pre)
+      PRE=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -77,23 +82,54 @@ detect_installed_version() {
   printf '\n'
 }
 
-resolve_target_version() {
+resolve_target_tag() {
   if [ "$VERSION" != "latest" ]; then
-    printf '%s\n' "${VERSION#v}"
+    printf '%s\n' "$VERSION"
     return
   fi
   if ! command -v curl >/dev/null 2>&1; then
     printf '\n'
     return
   fi
+  if [ "$PRE" = "1" ] || [ "$PRE" = "true" ]; then
+    releases_json="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=10" 2>/dev/null || true)"
+    if command -v python3 >/dev/null 2>&1; then
+      printf '%s' "$releases_json" | python3 -c 'import json,sys
+try:
+    for r in json.load(sys.stdin):
+        if not r.get("draft") and r.get("tag_name"):
+            print(r["tag_name"].strip())
+            break
+except Exception:
+    pass'
+      return
+    fi
+    printf '%s\n' "$releases_json" | awk '
+      /"tag_name"[[:space:]]*:/ {
+        line=$0; sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", line); sub(/".*/, "", line); tag=line
+      }
+      /"draft"[[:space:]]*:[[:space:]]*false/ {
+        if (tag != "") { print tag; exit }
+      }
+    '
+    return
+  fi
   eff="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
   case "$eff" in
     */releases/tag/*)
-      tag="${eff##*/releases/tag/}"
-      printf '%s\n' "${tag#v}"
+      printf '%s\n' "${eff##*/releases/tag/}"
       return
       ;;
   esac
+  printf '\n'
+}
+
+resolve_target_version() {
+  tag="$(resolve_target_tag)"
+  if [ -n "$tag" ]; then
+    printf '%s\n' "${tag#v}"
+    return
+  fi
   printf '\n'
 }
 
@@ -115,7 +151,15 @@ if [ -n "$ORBIT_BIN" ]; then
     fi
   fi
 
-  set -- update --repo "$REPO" --version "$VERSION" --bin-dir "$PREFIX" --format text
+  EFFECTIVE_VERSION="$VERSION"
+  if [ "$EFFECTIVE_VERSION" = "latest" ] && { [ "$PRE" = "1" ] || [ "$PRE" = "true" ]; }; then
+    RESOLVED_PRE_TAG="$(resolve_target_tag)"
+    if [ -n "$RESOLVED_PRE_TAG" ]; then
+      EFFECTIVE_VERSION="$RESOLVED_PRE_TAG"
+    fi
+  fi
+
+  set -- update --repo "$REPO" --version "$EFFECTIVE_VERSION" --bin-dir "$PREFIX" --format text
   [ "$DRY_RUN" -eq 1 ] && set -- "$@" --dry-run
   [ "$AUTO_YES" -eq 1 ] && set -- "$@" --yes
   if [ "$FORCE" -eq 1 ] && "$ORBIT_BIN" update --help 2>&1 | grep -q -- '--force'; then
@@ -148,10 +192,12 @@ if [ -x "${SCRIPT_DIR}/install.sh" ]; then
   set -- --version "$VERSION" --prefix "$PREFIX" --no-setup
   [ "$DRY_RUN" -eq 1 ] && set -- "$@" --dry-run
   [ "$FORCE" -eq 1 ] && set -- "$@" --force
+  { [ "$PRE" = "1" ] || [ "$PRE" = "true" ]; } && set -- "$@" --pre
   exec sh "${SCRIPT_DIR}/install.sh" "$@"
 fi
 command -v curl >/dev/null 2>&1 || { echo "error: curl is required to update Orbit" >&2; exit 2; }
 set -- --version "$VERSION" --prefix "$PREFIX" --no-setup
 [ "$DRY_RUN" -eq 1 ] && set -- "$@" --dry-run
 [ "$FORCE" -eq 1 ] && set -- "$@" --force
+{ [ "$PRE" = "1" ] || [ "$PRE" = "true" ]; } && set -- "$@" --pre
 curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh" | sh -s -- "$@"

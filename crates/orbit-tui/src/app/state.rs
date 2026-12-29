@@ -194,6 +194,7 @@ pub enum AppAction {
     RunToggleMode(ToggleModeAction),
     RunWakeRole(WakeRoleAction),
     RunUnbindSeat(UnbindSeatAction),
+    InitWorkspace,
     StartDaemon,
     StopDaemon,
     CopyOsc52(String),

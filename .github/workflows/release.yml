@@ -16,31 +16,31 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-musl
+          - label: x86_64-unknown-linux-musl
+            targets: x86_64-unknown-linux-musl
             os: ubuntu-latest
             archive: tar.gz
             bin: orbit
             musl_cc_env: CC_x86_64_unknown_linux_musl
-          - target: aarch64-unknown-linux-musl
+          - label: aarch64-unknown-linux-musl
+            targets: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
             archive: tar.gz
             bin: orbit
             musl_cc_env: CC_aarch64_unknown_linux_musl
-          - target: aarch64-apple-darwin
+          - label: apple-darwin-all
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             os: macos-latest
             archive: tar.gz
             bin: orbit
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            archive: tar.gz
-            bin: orbit
-          - target: x86_64-pc-windows-msvc
+          - label: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             os: windows-latest
             archive: zip
             bin: orbit.exe
@@ -77,10 +77,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.label }}
 
       - name: Install musl toolchain (static Linux builds)
-        if: contains(matrix.target, 'linux-musl')
+        if: contains(matrix.targets, 'linux-musl')
         shell: bash
         run: |
           sudo apt-get update
@@ -89,34 +93,44 @@ jobs:
       - name: Build release binary
         shell: bash
         run: |
-          if [[ "${{ matrix.target }}" == *linux-musl* ]]; then
-            export "${{ matrix.musl_cc_env }}=musl-gcc"
-            export RUSTFLAGS="-C target-feature=+crt-static"
-          elif [[ "${{ matrix.target }}" == "x86_64-apple-darwin" ]]; then
-            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-            export MACOSX_DEPLOYMENT_TARGET="11.0"
-          fi
-          cargo build --release --locked --target ${{ matrix.target }} -p orbit-cli
+          set -euo pipefail
+          IFS=',' read -r -a TARGET_LIST <<< "${{ matrix.targets }}"
+          for TARGET in "${TARGET_LIST[@]}"; do
+            (
+              if [[ "${TARGET}" == *linux-musl* ]]; then
+                export "${{ matrix.musl_cc_env }}=musl-gcc"
+                export RUSTFLAGS="-C target-feature=+crt-static"
+              elif [[ "${TARGET}" == "x86_64-apple-darwin" ]]; then
+                export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+                export MACOSX_DEPLOYMENT_TARGET="11.0"
+              fi
+              cargo build --release --locked --target "${TARGET}" -p orbit-cli
+            )
+          done
 
       - name: Package Unix tarball
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist
-          ASSET="orbit-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.tar.gz"
-          tar -C "target/${{ matrix.target }}/release" -czf "dist/${ASSET}" "${{ matrix.bin }}"
+          IFS=',' read -r -a TARGET_LIST <<< "${{ matrix.targets }}"
+          for TARGET in "${TARGET_LIST[@]}"; do
+            ASSET="orbit-${{ steps.meta.outputs.tag }}-${TARGET}.tar.gz"
+            tar -C "target/${TARGET}/release" -czf "dist/${ASSET}" "${{ matrix.bin }}"
+          done
 
       - name: Package Windows zip
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $Asset = "orbit-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.zip"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "dist/$Asset" -Force
+          $Asset = "orbit-${{ steps.meta.outputs.tag }}-${{ matrix.targets }}.zip"
+          Compress-Archive -Path "target/${{ matrix.targets }}/release/${{ matrix.bin }}" -DestinationPath "dist/$Asset" -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: orbit-${{ matrix.target }}
+          name: orbit-${{ matrix.label }}
           path: dist/*
 
   release:

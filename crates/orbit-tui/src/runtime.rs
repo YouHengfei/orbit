@@ -13,9 +13,9 @@ use crate::symbols::detect_ascii_mode;
 use crate::terminal::{TerminalGuard, write_osc52};
 use crate::theme::{resolve_border_mode, resolve_theme_kind};
 use crate::v5_adapter::{
-    compute_watch_signature, execute_answer_card, execute_decide, execute_handoff, execute_release,
-    execute_start_daemon, execute_stop_daemon, execute_toggle_mode, execute_unbind_seat,
-    execute_wake_role, load_status_auto,
+    compute_watch_signature, execute_answer_card, execute_decide, execute_handoff,
+    execute_init_workspace, execute_release, execute_start_daemon, execute_stop_daemon,
+    execute_toggle_mode, execute_unbind_seat, execute_wake_role, load_status_auto,
 };
 use crate::views;
 
@@ -49,7 +49,11 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     state.set_graphics_protocol(gfx_proto);
     state.mouse_capture = !opts.inline;
     state.last_watch_sig = compute_watch_signature(&opts.root);
-    let startup_actions = state.check_startup_daemon_health();
+    let startup_actions = if state.check_startup_workspace_init() {
+        Vec::new()
+    } else {
+        state.check_startup_daemon_health()
+    };
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     for action in startup_actions {
@@ -199,6 +203,14 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     let tx_mut = tx.clone();
                     tokio::task::spawn_blocking(move || {
                         let outcome = execute_unbind_seat(&root, &req);
+                        let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                    });
+                }
+                AppAction::InitWorkspace => {
+                    let root = opts.root.clone();
+                    let tx_mut = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = execute_init_workspace(&root);
                         let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                     });
                 }

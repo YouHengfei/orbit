@@ -1407,3 +1407,131 @@ fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
     // Clean up external linked worktree directory
     let _ = fs::remove_dir_all(&wt_dir);
 }
+
+#[test]
+fn startup_workspace_init_modal_only_opens_for_uninitialized_directories() {
+    let tmp = TempRoot::new("workspace_init_modal");
+    let cfg_dir = tmp.path().join(".test_global_cfg");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    // Create a genuinely uninitialized subdirectory (TempRoot::new pre-creates `.orbit/`).
+    let uninit = tmp.path().join("fresh_project");
+    fs::create_dir_all(&uninit).unwrap();
+    let root = uninit.as_path();
+    let prev_cfg = std::env::var_os("ORBIT_CONFIG_DIR");
+    // SAFETY: scoped test-only env override restored before returning.
+    unsafe {
+        std::env::set_var("ORBIT_CONFIG_DIR", &cfg_dir);
+    }
+
+    // 1. Uninitialized plain directory -> WorkspaceInit popup opens on interactive !readonly startup.
+    let status = load_status_auto(root).unwrap();
+    let mut state = AppState::new(
+        root.to_path_buf(),
+        status.clone(),
+        None,
+        false,
+        false,
+        (140, 34),
+    );
+    assert!(
+        state.check_startup_workspace_init(),
+        "uninitialized workspace must open WorkspaceInit modal"
+    );
+    assert!(matches!(
+        state.modal,
+        Some(orbit_tui::app::ModalState::WorkspaceInit { .. })
+    ));
+    let screen = buf_text(&render_buf(&state, 140, 34));
+    assert!(
+        screen.contains("Initialize Orbit Workspace")
+            && screen.contains("[1] Initialize Orbit here")
+            && screen.contains("[2] Quit without initializing"),
+        "WorkspaceInit modal must render both options cleanly: {screen}"
+    );
+
+    // Pressing Esc quits cleanly without writing ORBIT.md or .orbit/.
+    let esc_actions = state.reduce(key(KeyCode::Esc));
+    assert_eq!(esc_actions, vec![AppAction::Quit]);
+    assert!(state.should_quit);
+    assert!(!root.join("ORBIT.md").exists() && !root.join(".orbit").exists());
+
+    // Clicking outside the WorkspaceInit modal also quits cleanly (never drops into uninitialized board).
+    let mut state_outside = AppState::new(
+        root.to_path_buf(),
+        status.clone(),
+        None,
+        false,
+        false,
+        (140, 34),
+    );
+    assert!(state_outside.check_startup_workspace_init());
+    let outside_actions = state_outside.reduce(click(0, 0));
+    assert_eq!(outside_actions, vec![AppAction::Quit]);
+    assert!(state_outside.should_quit);
+
+    // 2. Pressing Enter dispatches AppAction::InitWorkspace.
+    let mut state_confirm = AppState::new(
+        root.to_path_buf(),
+        status.clone(),
+        None,
+        false,
+        false,
+        (140, 34),
+    );
+    assert!(state_confirm.check_startup_workspace_init());
+    let init_actions = state_confirm.reduce(key(KeyCode::Enter));
+    assert_eq!(init_actions, vec![AppAction::InitWorkspace]);
+
+    // 3. --readonly never opens WorkspaceInit.
+    let mut state_ro = AppState::new(root.to_path_buf(), status, None, true, false, (140, 34));
+    assert!(
+        !state_ro.check_startup_workspace_init(),
+        "--readonly must never open WorkspaceInit modal"
+    );
+    assert!(state_ro.modal.is_none());
+
+    // 4. After initialization (ORBIT.md / .orbit/ exists): WorkspaceInit MUST NOT pop up,
+    //    and MutationDone(init ok) chains into DaemonHealthCheck when orbitd is stopped.
+    fs::write(root.join("ORBIT.md"), "# ORBIT — project entry point\n").unwrap();
+    fs::create_dir_all(root.join(".orbit/tasks")).unwrap();
+    let post_init_actions =
+        state_confirm.reduce(AppEvent::MutationDone(orbit_tui::app::MutationOutcome {
+            ok: true,
+            exit_code: 0,
+            label: "init".to_string(),
+            message: "Initialized Orbit workspace".to_string(),
+        }));
+    assert!(post_init_actions.contains(&AppAction::FetchStatus));
+    assert!(
+        matches!(
+            state_confirm.modal,
+            Some(orbit_tui::app::ModalState::DaemonHealthCheck { .. })
+        ),
+        "successful init must chain cleanly into DaemonHealthCheck when orbitd is stopped"
+    );
+
+    // Re-opening TUI on the now-initialized workspace must NOT show WorkspaceInit!
+    let status_inited = load_status_auto(root).unwrap();
+    let mut state_inited = AppState::new(
+        root.to_path_buf(),
+        status_inited,
+        None,
+        false,
+        false,
+        (140, 34),
+    );
+    assert!(
+        !state_inited.check_startup_workspace_init(),
+        "already-initialized workspace must NEVER open WorkspaceInit modal"
+    );
+    assert!(state_inited.modal.is_none());
+
+    // SAFETY: restore previous env value.
+    unsafe {
+        if let Some(v) = prev_cfg {
+            std::env::set_var("ORBIT_CONFIG_DIR", v);
+        } else {
+            std::env::remove_var("ORBIT_CONFIG_DIR");
+        }
+    }
+}

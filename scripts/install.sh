@@ -15,6 +15,7 @@ DRY_RUN=0
 NO_SETUP=0
 AUTO_YES=0
 FORCE=0
+PRE="${ORBIT_PRE:-0}"
 
 IS_TTY=0
 if [ -t 1 ]; then
@@ -107,6 +108,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --force)
       FORCE=1
+      shift
+      ;;
+    --pre)
+      PRE=1
       shift
       ;;
     -h|--help)
@@ -210,23 +215,51 @@ if [ -n "$SOURCE_DIR" ]; then
 else
   if [ "$VERSION" = "latest" ]; then
     command -v curl >/dev/null 2>&1 || { echo "error: curl is required to download releases" >&2; exit 2; }
-    # Prefer the rate-limit-free GitHub /releases/latest redirect before falling back to the REST API.
-    EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
-    case "$EFFECTIVE_URL" in
-      */releases/tag/*)
-        VERSION="${EFFECTIVE_URL##*/releases/tag/}"
-        ;;
-      *)
-        VERSION=""
-        ;;
-    esac
-    if [ -z "$VERSION" ]; then
-      VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
-    fi
-    if [ -z "$VERSION" ]; then
-      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag> (e.g. --version v0.3.6)" >&2
-      exit 2
+    if [ "$PRE" = "1" ] || [ "$PRE" = "true" ]; then
+      RELEASES_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=10" 2>/dev/null || true)"
+      if command -v python3 >/dev/null 2>&1; then
+        VERSION="$(printf '%s' "$RELEASES_JSON" | python3 -c 'import json,sys
+try:
+    items = json.load(sys.stdin)
+    for r in items:
+        if not r.get("draft") and r.get("tag_name"):
+            print(r["tag_name"].strip())
+            break
+except Exception:
+    pass' || true)"
+      else
+        VERSION="$(printf '%s\n' "$RELEASES_JSON" | awk '
+          /"tag_name"[[:space:]]*:/ {
+            line=$0; sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", line); sub(/".*/, "", line); tag=line
+          }
+          /"draft"[[:space:]]*:[[:space:]]*false/ {
+            if (tag != "") { print tag; exit }
+          }
+        ' || true)"
+      fi
+      if [ -z "$VERSION" ]; then
+        echo "error: could not resolve latest pre-release tag for ${REPO}; pass --version <tag>" >&2
+        exit 2
+      fi
+    else
+      # Prefer the rate-limit-free GitHub /releases/latest redirect before falling back to the REST API.
+      EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+      case "$EFFECTIVE_URL" in
+        */releases/tag/*)
+          VERSION="${EFFECTIVE_URL##*/releases/tag/}"
+          ;;
+        *)
+          VERSION=""
+          ;;
+      esac
+      if [ -z "$VERSION" ]; then
+        VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+          | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+      fi
+      if [ -z "$VERSION" ]; then
+        echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag> (e.g. --version v0.3.6)" >&2
+        exit 2
+      fi
     fi
   fi
   ASSET="orbit-${VERSION}-${TARGET}.tar.gz"
