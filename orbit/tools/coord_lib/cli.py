@@ -10,7 +10,6 @@ from .errors import (
     HANDOFF_WARN_LIMIT,
     MAX_BYTES,
     MODES,
-    ROLES,
     STATES,
     TERMINAL_STATES,
     CoordinationError,
@@ -59,7 +58,7 @@ def main(argv=None, store_cls=None):
     p_status.add_argument("--all", dest="include_closed", action="store_true",
                           help="include closed (done/cancelled) tasks in output")
     p_status.add_argument("--task", default=None, help="scoped single-task status (reads zero sibling boards)")
-    p_status.add_argument("--role", choices=ROLES, default=None, help="role perspective for --task pickup guidance")
+    p_status.add_argument("--role", default=None, help="role or <role>:<slot> perspective for --task pickup guidance")
     p_status.add_argument("--attention", action="store_true",
                           help="filter global status to blocked/review/unassigned/stale/unreadable tasks")
     p_init = commands.add_parser("init-task")
