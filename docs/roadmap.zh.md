@@ -4,7 +4,7 @@
 
 Orbit `v0.3.6` 已交付纯 Rust 共享任务板（`orbit-core`）、统一同步动作层（`orbit-actions`）、二进制多客户端传输协议（`orbit-protocol`）、终端实时同会话唤醒（`rex_block`、`herdr_pane`、`tmux_pane` 及 14 个 ACP v1 Harness）与 4 标签伴随式 `orbit tui` 驾驶舱。
 
-本页概览 **v0.4 → v0.6+ 优化演进路线**。完整技术规范请参阅 [RFC 0005（v0.4+ 优化路线图）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md)、[RFC 0003（Orbit-ADE 与多客户端架构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md)、[RFC 0004（原生传输协议与 `termd`）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md) 与 [RFC 0006（Crate 布局与代码结构重构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md)（[#37](https://github.com/orbit-harness/orbit/issues/37)），总览追踪见 [#17](https://github.com/orbit-harness/orbit/issues/17)。
+本页概览 **v0.4 → v0.6+ 优化演进路线**。完整技术规范请参阅 [RFC 0005（v0.4+ 优化路线图）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md)、[RFC 0003（Orbit-ADE 与多客户端架构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md)、[RFC 0004（原生传输协议与 `termd`）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md)、[RFC 0006（Crate 布局与代码结构重构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md)（[#37](https://github.com/orbit-harness/orbit/issues/37)）与 [RFC 0007（可插拔角色注册表与多席位协同）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0007-pluggable-role-registry-and-multi-seat.md)（[#28](https://github.com/orbit-harness/orbit/issues/28)），总览追踪见 [#17](https://github.com/orbit-harness/orbit/issues/17)。
 
 ---
 
@@ -38,11 +38,11 @@ Orbit `v0.3.6` 已交付纯 Rust 共享任务板（`orbit-core`）、统一同�
 
 ### Wave 2（`P1` · `v0.4.0`）— 多角色驾驶舱、`termd` 实时观察与 Worktree 编排
 
-- **可扩展角色（`Tracker`）、多席位与项目级 `Reviewer` 规则：**
-  - 突破固定 4 角色 / 单席位上限，升级为数据驱动的角色注册表与 `<role>:<slot>` 多席位绑定（如 `executor:ui`、`executor:backend`、`reviewer:security`）及动态每席位 `orbitd` 通道。
-  - 引入内置只读代码权限的 **`Tracker`** 角色，持续跟踪 Issue / PR / CI 状态、依赖 DAG 与陈旧锁，与 Planner / Executor / Reviewer 协同工作。
-  - 新增可选且受信任闸门保护的项目级 **`.orbit/reviewer.md`** 审查规则/工作流文件（仅 `reviewer` 席位与 `/pre-pr-review` 按需加载，对其他角色零 Token 侵入），并补齐 Reviewer 端到端测试套件。
-  - 在 `/create-task`、并行 `slices[]` 与 `orbit-tui` 中提供一等 linked **Git Worktree** 隔离与生命周期体验。
+- **可扩展角色（`Tracker`）、多席位与项目级 `Reviewer` 规则（[#28](https://github.com/orbit-harness/orbit/issues/28)）：**
+  - 数据驱动的 4 层 `ROLE.md` 角色注册表、`<role>:<slot>` 多席位绑定（如 `executor:ui`、`executor:backend`、`reviewer:security`）、动态每席位 `orbitd` 通道、显式 `handoff --to` 对比合并式 `notify --to`、`## Team`/`roster-seen/` 团队感知与安全退休*（已通过 [RFC 0007](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0007-pluggable-role-registry-and-multi-seat.md) / [PR #42](https://github.com/orbit-harness/orbit/pull/42) 落地；详见[多角色团队与角色注册表](guides/multi-role.md)）*。
+  - 内置 **`Tracker`** 角色，持续跟踪 Issue / PR / CI 状态、依赖 DAG 与陈旧锁，与 Planner / Executor / Reviewer 协同工作*（已通过 [RFC 0007](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0007-pluggable-role-registry-and-multi-seat.md) / [PR #42](https://github.com/orbit-harness/orbit/pull/42) 落地）*。
+  - 可选项目级 **`.orbit/reviewer.md`** 审查规则*（已在 [PR #42](https://github.com/orbit-harness/orbit/pull/42) 中统一为 `reviewer` 角色说明的兼容回退层；后续待补专职 Reviewer 结论卡/对抗 E2E 套件与受信任闸门保护的可执行命令）*。
+  - 在 `/create-task`、并行 `slices[]` 与 `orbit-tui` 中提供一等 linked **Git Worktree** 隔离与生命周期体验*（仍由 [#28](https://github.com/orbit-harness/orbit/issues/28) 跟踪）*。
 - **`termd` 运行时与 `orbit-tui` 原生实时观察（[RFC 0004](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md) / [#20](https://github.com/orbit-harness/orbit/issues/20)）：**
   - 交付最小可用 `termd` + `orbit-pty-holder` + 真实 `NativeTermdTransport`（含断线丢 ACK 防重放门禁）、按 UID 校验的 `orbitd.sock` 以及 `orbit/PROTOCOL.md` v2，并**率先接入 `orbit-tui` `Live`（`Observer`）**。
 - **多 Harness `Orbit-Bench`：**

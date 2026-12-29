@@ -4,7 +4,7 @@
 
 Orbit `v0.3.6` ships the pure-Rust shared board (`orbit-core`), unified synchronous mutations (`orbit-actions`), binary multi-client transport protocol (`orbit-protocol`), live terminal wake-ups (`rex_block`, `herdr_pane`, `tmux_pane`, plus 14 ACP v1 harnesses), and the 4-tab `orbit tui` companion cockpit.
 
-This page summarizes our **v0.4 → v0.6+ optimization roadmap**. Full technical specifications live in [RFC 0005 (v0.4+ Optimization Roadmap)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md), [RFC 0003 (Orbit-ADE & Multi-Client Architecture)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md), [RFC 0004 (Native Transport & `termd`)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md), and [RFC 0006 (Crate Layout & Code Structure Refactor)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md) ([#37](https://github.com/orbit-harness/orbit/issues/37)), tracked under umbrella issue [#17](https://github.com/orbit-harness/orbit/issues/17).
+This page summarizes our **v0.4 → v0.6+ optimization roadmap**. Full technical specifications live in [RFC 0005 (v0.4+ Optimization Roadmap)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md), [RFC 0003 (Orbit-ADE & Multi-Client Architecture)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md), [RFC 0004 (Native Transport & `termd`)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md), [RFC 0006 (Crate Layout & Code Structure Refactor)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md) ([#37](https://github.com/orbit-harness/orbit/issues/37)), and [RFC 0007 (Pluggable Role Registry & Multi-Seat Roster)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0007-pluggable-role-registry-and-multi-seat.md) ([#28](https://github.com/orbit-harness/orbit/issues/28)), tracked under umbrella issue [#17](https://github.com/orbit-harness/orbit/issues/17).
 
 ---
 
@@ -38,11 +38,11 @@ All three Orbit clients share one pure-Rust foundation (`orbit-core`, `orbit-act
 
 ### Wave 2 (`P1` · `v0.4.0`) — Multi-Role Cockpit, `termd` Live Observer & Worktrees
 
-- **Extensible Roles (`Tracker`), Multi-Seat Roster & Project `Reviewer` Rules:**
-  - Upgrade from fixed 4-role / 1-seat limits to a data-driven Role Registry with `<role>:<slot>` multi-seat bindings (e.g., `executor:ui`, `executor:backend`, `reviewer:security`) and dynamic per-seat `orbitd` lanes.
-  - Introduce the built-in read-only **`Tracker`** role for continuous Issue/PR/CI/dependency tracing alongside Planner, Executor, and Reviewer.
-  - Add optional, trust-gated project-specific **`.orbit/reviewer.md`** rules (loaded strictly by `reviewer` seats and `/pre-pr-review` — zero tokens for other roles) plus a full Reviewer E2E test suite.
-  - Make linked **Git worktrees** first-class across `/create-task`, parallel `slices[]`, and `orbit-tui`.
+- **Extensible Roles (`Tracker`), Multi-Seat Roster & Project `Reviewer` Rules ([#28](https://github.com/orbit-harness/orbit/issues/28)):**
+  - Data-driven 4-layer `ROLE.md` Role Registry, `<role>:<slot>` multi-seat bindings (e.g., `executor:ui`, `executor:backend`, `reviewer:security`), dynamic per-seat `orbitd` lanes, explicit `handoff --to` vs. coalesced `notify --to`, `## Team`/`roster-seen/` awareness, and safe seat retirement *(landed via [RFC 0007](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0007-pluggable-role-registry-and-multi-seat.md) / [PR #42](https://github.com/orbit-harness/orbit/pull/42); see [Multi-Role Teams & Role Registry](guides/multi-role.md))*.
+  - Built-in **`Tracker`** role for continuous Issue/PR/CI/dependency tracing alongside Planner, Executor, and Reviewer *(landed via [RFC 0007](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0007-pluggable-role-registry-and-multi-seat.md) / [PR #42](https://github.com/orbit-harness/orbit/pull/42))*.
+  - Optional project-specific **`.orbit/reviewer.md`** rules *(unified as `reviewer` role brief fallback in [PR #42](https://github.com/orbit-harness/orbit/pull/42); remaining: dedicated Reviewer verdict-card/adversarial E2E suite & trust-gated executable commands)*.
+  - Make linked **Git worktrees** first-class across `/create-task`, parallel `slices[]`, and `orbit-tui` *(remaining in [#28](https://github.com/orbit-harness/orbit/issues/28))*.
 - **`termd` Runtime & `orbit-tui` Live `Observer` ([RFC 0004](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md) / [#20](https://github.com/orbit-harness/orbit/issues/20)):**
   - Deliver minimal `termd` + `orbit-pty-holder` + live `NativeTermdTransport` (with lost-ACK reconnect deduplication), peer-UID-verified `orbitd.sock`, and `orbit/PROTOCOL.md` v2 — wired immediately into **`orbit-tui` `Live` (`Observer`)** first.
 - **Multi-Harness `Orbit-Bench`:**

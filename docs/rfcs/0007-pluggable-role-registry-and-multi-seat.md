@@ -1,9 +1,9 @@
 # RFC 0007: Pluggable Role Registry, Multi-Seat Roster, `notify`, and Safe Retirement
 
-- **Status:** Draft (v1 Scope — Ready for Review)
+- **Status:** Implemented (v1 Scope Landed in [PR #42](https://github.com/orbit-harness/orbit/pull/42) @ `7b8acc2`; v2 Items Deferred)
 - **Tracking Issue:** [#28](https://github.com/orbit-harness/orbit/issues/28) (`[RFC] [W2 · Roles] Extensible Roles (Tracker), Multi-Seat Roster, Reviewer Rules & Worktrees`)
-- **Base Release:** `v0.3.7-rc.1` (`802ea5f`)
-- **Created:** 2026-12-29
+- **Base Release:** `v0.3.7-rc.2` (`fa7c497`; originally drafted against `v0.3.7-rc.1` `802ea5f`)
+- **Created:** 2026-12-29 · **Implemented:** 2026-12-29 ([PR #42](https://github.com/orbit-harness/orbit/pull/42))
 - **Related:** [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3 Architecture) · [RFC 0004](0004-native-transport-protocol.md) (Native Transport & `termd`, [#20](https://github.com/orbit-harness/orbit/issues/20)) · [RFC 0005](0005-orbit-v04-optimization-roadmap.md) (v0.4+ Optimization Roadmap, Pillar 4, [#17](https://github.com/orbit-harness/orbit/issues/17)) · [RFC 0006](0006-crate-layout-refactor.md) (Crate Layout Refactor, [#37](https://github.com/orbit-harness/orbit/issues/37))
 
 ---
@@ -18,6 +18,9 @@ This RFC replaces Orbit's hardcoded 4-role allowlists (`planner`, `executor`, `r
 4. **Safe seat and role retirement:** Retiring a seat cancels queued wakes for that seat, guards against active claims, refuses to strand `Next` pointing at the retired seat (never silently auto-reassigning), and records intentional `retired` events distinct from unexpected process crashes (`exited`). Retiring a role definition (`status: retired`) hides it from new bindings while keeping historical boards and `events.jsonl` 100% readable.
 
 Deliberately **deferred to v2** (preserving clean additive seams): declarative `wake_on` event subscriptions, `kind`, `max_seats`, `can_handoff_to`, `source_access` schema enforcement, and autonomous `auto-spawn`.
+
+> [!NOTE]
+> **Implementation note ([PR #42](https://github.com/orbit-harness/orbit/pull/42), `7b8acc2`):** All four v1 deliverables shipped in `v0.3.7-rc.2` alongside dogfooding refinements: an auto-projected `## Team` table in `state.md` (omitted on 1-seat `solo`, deduplicated in `orbit tui` Board), non-revisioned per-seat `roster-seen/<seat>.json` delta snapshots (using collision-free `.` slot separators, read-only `orbit status`, locked `state.md` refresh on `ROLE.md` edits, and post-`Delivered` commit in `orbitd`), opt-in `orbit bind --notify`, `/bind-task` retirement support, `wake`-over-`notify` coalescing that preserves merged notices across `Deferred` retries and stale `wake`s, and the bilingual [Multi-Role Teams & Role Registry guide](../guides/multi-role.md). Remaining `#28` items (dedicated Reviewer verdict-card/adversarial E2E & trust-gated commands, plus Supplement S3 first-class worktree orchestration) stay tracked under `#28`.
 
 ---
 
