@@ -2,16 +2,16 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.zh-CN.md) | [安装手册](INSTALL.md) | [TUI 指南](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [实战示例](examples/README.md)
 
-5 分钟跑通 **Orbit v0.3.6**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同，以及基于 **Herdr / Rex / tmux**（实时同会话）或 **ACP v1**（无头后台）的 **`auto-wake`** 自动唤醒。
+5 分钟跑通 **Orbit**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同与可扩展角色注册表，以及基于 **Herdr / Rex / tmux**（实时同会话）或 **ACP v1**（无头后台）的 **`auto-wake`** 自动唤醒。
 
 ---
 
-## 第 1 步 — 安装并初始化仓库（1 分钟）
+## 第 1 步 — 安装并直接启动 `orbit tui`（1 分钟）
 
 **macOS / Linux：**
 
 ```bash
-# 1. 安装单二进制 orbit CLI（校验 SHA256SUMS）并自动启动中英文引导安装向导：
+# 1. 安装单二进制 orbit CLI（校验 SHA256SUMS）并一键确认推荐配置向导：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 # 或：brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
 ```
@@ -26,12 +26,15 @@ irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.p
 ```bash
 # 之后随时可重跑向导：orbit install --global
 
-# 2. 在目标目录 1 秒初始化（Git 仓库、worktree 或普通文件夹均可）：
+# 2. 进入任意 Git 仓库、worktree 或普通文件夹直接运行 `orbit tui`：
 cd /path/to/your-repo
-orbit init                           # 如需纯 Python 兜底，可附加 --vendor
+orbit tui
+# -> 未初始化时会弹出 Workspace Init 对话框（按 Enter 自动执行 `orbit init`）。
+# -> 按 Enter 确认 `orbitd` 健康检测弹窗；空看板按 `n` 即可创建第一个任务。
+# （纯 CLI / 无头场景可直接运行 `orbit init`；如需纯 Python 兜底可加 --vendor）
 ```
 
-按 Harness 重载技能（**Pi：** `/reload` + `/trust`；**Antigravity：** `/skills reload`；**Codex CLI / Claude Code：** 新开会话），然后**新开一个会话**用 **`/create-task`** / **`/bind-task`** 一键冷启动。
+按 Harness 重载技能（**Pi：** `/reload` + `/trust`；**Antigravity：** `/skills reload`；**Codex CLI / Claude Code：** 新开会话），然后**新开一个会话**用 **`/create-task`** / **`/bind-task`**（或在任意终端直接运行无参数 **`orbit init-task`** / **`orbit bind`**）一键冷启动。
 
 > **唤醒传输协议（默认 `auto-wake`）：** 推荐优先选择 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 在已打开的交互终端内同会话实时唤醒——打开 `orbit tui` 时会自动扫描 `orbitd` 健康状态并提示按 `Enter` 一键启动。**`acp`** 唤醒在后台无头运行（在 `orbit tui` `Live` 监控），**不支持热加载到已打开的交互式 Agent 会话**，如需后续对话请重新进入该 Agent 自身会话。
 
@@ -76,8 +79,8 @@ Orbit 用本地纯 Markdown / JSONL 持久化项目状态，每次只加载**你
 上下文快满或切换模型/工具时，两行接续：
 
 ```bash
-orbit status --format text
-# （独立 Python 兜底：python3 .orbit/tools/coord.py status --format text）
+orbit status
+# （交互终端默认输出易读文本，管道自动输出 JSON；独立 Python 兜底：python3 .orbit/tools/coord.py status --format text）
 ```
 
 ```text

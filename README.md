@@ -21,20 +21,40 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](docs/assets/tui-board-annotated.svg)
 
-## Try Orbit in 4 steps
+## Try Orbit in 3 steps
 
-Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongside your coding-agent CLIs** (Antigravity / Pi / Codex / Claude Code) — it does **not** replace their native TUIs. Full walkthrough, TUI guide, wake transports, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
+Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongside your coding-agent CLIs** (Antigravity / Pi / Codex / Claude Code) — it does **not** replace their native TUIs. Full walkthrough, TUI guide, CLI workflow guide, multi-role teams, wake transports, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
+
+**1. Install `orbit`** *(verifies `SHA256SUMS`, detects your OS language, and opens a 1-confirm Recommended Setup wizard; re-run anytime via `orbit install --global`)*:
 
 ```bash
-# macOS / Linux (installs binary + launches guided EN/ZH setup; re-run anytime via `orbit install --global`):
+# macOS / Linux:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-# Windows PowerShell (also adds %LOCALAPPDATA%\orbit\bin to your User PATH):
-#   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+```
 
-cd /path/to/your-repo && orbit init                         # 2. Creates ORBIT.md & .orbit/ (Git repo, worktree, or plain folder)
-# 3. Create & bind your first task inside your agent chat via `/create-task` (or CLI board-only fallback):
-orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit tui                                                   # 4. Open companion cockpit (checks `orbitd` health & offers 1-key start)
+```powershell
+# Windows (PowerShell — also adds %LOCALAPPDATA%\orbit\bin to your User PATH):
+irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+```
+
+**2. Open any project with `orbit tui`** *(no manual `orbit init` or `orbit daemon start` needed)*:
+
+```bash
+cd /path/to/your-repo && orbit tui
+```
+
+`orbit tui` pops up a native **Workspace Init** dialog if the folder is not initialized yet (`Enter` runs `orbit init`), checks `orbitd` health (`Enter` starts it in the background), and on an empty board lets you press **`n`** to create your first task.
+
+**3. Create or bind tasks from your Agent CLI or shell:**
+
+```bash
+# Inside your agent chat (Antigravity / Pi / Codex / Claude Code):
+#   /create-task   (create a task & bind this session)
+#   /bind-task     (attach another role seat to an existing task)
+
+# Or from any interactive terminal (no flags to memorize — guided pickers):
+orbit init-task    # guided goal -> task ID -> cowork/solo -> auto-wake -> optional bind
+orbit bind         # auto-discovers live Rex / Herdr / tmux panes, ACP, or manual seats
 ```
 
 > **Wake transports & safety model:** Explicitly choosing `auto-wake` is your automation consent (`trust.json` has been sunset), while executable/socket path overrides stay global-only in `~/.config/orbit/settings.json` (never read from repo checkouts; Orbit is **not an OS kernel sandbox** — see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Rex (`rex_block`), Herdr (`herdr_pane`), or tmux (`tmux_pane`)** with **real-time watching** in your open panes, or headlessly via **ACP v1** *(ACP does not currently support real-time terminal pane watching — observe turns in `orbit tui` `Live` and resume the agent CLI to chat directly)*.

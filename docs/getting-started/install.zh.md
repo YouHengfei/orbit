@@ -58,21 +58,19 @@ orbit --version
 orbit install --global
 ```
 
-在交互终端中，Orbit 会**优先检测本机是否已安装配置**：
+在交互终端中，Orbit 会**优先检测本机是否已安装配置**，并自动识别**操作系统语言**（`LC_ALL` / `LC_MESSAGES` / `LANG` 与 Windows 系统区域设置：`zh*` 自动默认中文，否则英文）：
 
-- 若 `~/.config/orbit/settings.json` 已存在，会先弹出 1 步选项：**保留现有配置并快速刷新**（推荐，按一次回车即可完成）或 **重新配置（进入完整 6 步向导）**。同理，`install.sh` 检测到同版本已安装且已配置时会自动跳过重复下载与向导（传 `--force` 可强制重装，或运行 `orbit install --global --refresh` 静默刷新）。
-- 若是首次安装，则直接进入**单选 / 多选向导**（支持 `--ascii` 与非 TTY 管道降级）：
-
-1. **语言（单选）：** `English` 或 `中文 (Chinese)` —— 后续提示与 `orbit tui` 界面 chrome 自动切换，并将 `language` 持久化至 `~/.config/orbit/settings.json`（`state.md` 协议键保持英文以兼容跨语言 Agent）。
-2. **安装档位（单选）：**
-   - **`Full`** *（推荐）* —— CLI + 原生 `orbit tui` + 全部技能。
-   - **`Core`** —— CLI + 4 个核心生命周期技能（`create-task`、`bind-task`、`fork-task`、`task-cleaner`）。
-   - **`Minimal`** —— 仅 CLI 与路由。
-   - **`Custom`** —— 进入**多选技能清单**，逐项展示简介供自由勾选。
-3. **目标 Harness（多选）：** 自动检测本机已装工具（`antigravity`、`pi`、`codex`、`claude-code`），安装技能/提示词适配器，并将其保存为 `orbit acp doctor` 默认检测列表。
-4. **唤醒传输协议（单选）：** 自动探测本机已装终端复用器（`herdr`、`rex`、`tmux`），可选 `Auto` *（推荐）*、`herdr_pane`、`rex_block`、`tmux_pane`（实时同会话唤醒）、`acp`（后台无头 JSON-RPC）或 `external_card`（手动）。之后随时可用 `orbit transport use <backend>` 修改。
-5. **UI / TUI（单选）：** `原生 orbit tui` *（推荐）*、`原生 orbit tui + tmux 弹窗快捷键` 或 `仅 CLI`。
-6. **确认：** `安装`、`预演（Dry-run）`、`返回` 或 `取消`。
+- 若 `~/.config/orbit/settings.json` 已存在，会先弹出 1 步选项：**保留现有配置并快速刷新**（推荐，按一次回车即可完成）或 **重新配置**。同理，`install.sh` 检测到同版本已安装且已配置时会自动跳过重复下载与向导（传 `--force` 可强制重装，或运行 `orbit install --global --refresh` 静默刷新）。
+- 若是首次安装（或选择了 **重新配置**），Orbit 会先以检测到的语言呈现 **一键确认推荐配置（Recommended Setup）** 页面（包含 `core` 核心技能、已检出 Harness、`orbit tui`、`auto` 唤醒传输与默认 `auto-wake`）：
+  - **`[1] 安装推荐配置`** *（直接按 `Enter` —— 一次确认即完成安装！）*
+  - **`[2] 逐步自定义`** —— 进入完整 6 步 TTY 向导（支持 `--ascii` 与非 TTY 管道降级）微调以下选项：
+    1. **语言（单选）：** `English` 或 `中文 (Chinese)` —— 后续提示与 `orbit tui` 界面 chrome 自动切换，并将 `language` 持久化至 `~/.config/orbit/settings.json`（`state.md` 协议键保持英文以兼容跨语言 Agent）。
+    2. **安装档位（单选）：** `Full`（CLI + `orbit tui` + 全部技能）、`Core`（4 个核心生命周期技能）、`Minimal`（仅 CLI 与路由）或 `Custom`（多选技能清单）。
+    3. **目标 Harness（多选）：** 自动检测本机已装工具（`antigravity`、`pi`、`codex`、`claude-code`），安装技能/提示词适配器，并将其保存为 `orbit acp doctor` 默认检测列表。
+    4. **唤醒传输协议（单选）：** 自动探测本机已装终端复用器（`herdr`、`rex`、`tmux`），可选 `Auto` *（推荐）*、`herdr_pane`、`rex_block`、`tmux_pane`、`acp` 或 `external_card`。之后随时可用 `orbit transport use <backend>` 修改。
+    5. **UI / TUI（单选）：** `原生 orbit tui` *（推荐）*、`原生 orbit tui + tmux 弹窗快捷键` 或 `仅 CLI`。
+    6. **确认：** `安装`、`预演（Dry-run）`、`返回` 或 `取消`。
+  - **`[3] 取消`**
 
 ### 无人值守安装示例
 
@@ -98,9 +96,19 @@ orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-c
 
 ---
 
-## 3. 初始化工作区（`orbit init`）
+## 3. 进入项目直接启动（`orbit tui` 或 `orbit init`）
 
-`orbit init` 对**任意目录**生效——普通 Git 仓库、Git linked worktree、或**不含 `.git` 的普通文件夹**均可：
+安装完成后，直接 `cd` 到**任意目录**（普通 Git 仓库、Git linked worktree 或普通文件夹）并运行 **`orbit tui`** 即可开始：
+
+```bash
+cd /path/to/your-repo
+orbit tui
+```
+
+- 若目录尚未初始化，`orbit tui` 会自动弹出原生 **Workspace Init** 弹窗——按 **`Enter`** 自动执行 `orbit init`（按 `Esc` 零写入退出）。
+- 紧接着自动检查 `orbitd` 健康状态（按 `Enter` 一键启动），空看板上按 **`n`** 即可创建第一个任务。
+
+**纯 CLI 或无头环境**也可直接运行 `orbit init`：
 
 ```bash
 cd /path/to/your-repo
@@ -112,10 +120,10 @@ orbit init
 - 1 秒内生成 `ORBIT.md`（项目索引）与 `.orbit/`（跨 linked worktree 共享的唯一状态根目录）。
 - 在 Git 仓库中自动配置本地忽略规则，保证 `ORBIT.md` 与 `.orbit/` 保持未追踪状态。
 - 传入 `--vendor` 可额外内置零依赖 Python `.orbit/tools/coord.py` + `coord_lib/`。
-- 随时运行 `orbit doctor --format text` 执行严格只读的健康体检。
+- 随时运行 `orbit doctor` 执行严格只读的健康体检（交互终端自动输出易读文本，脚本可传 `--format json`）。
 
-!!! warning "在普通非 Git 目录中请先执行 `orbit init`"
-    若直接在一个未初始化的空目录（如 `~/orbit-test`）运行 `orbit init-task`，Orbit 会报错 `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`。先执行一次 `orbit init` 即可。
+!!! warning "纯 CLI 场景在普通非 Git 目录中请先初始化"
+    如果跳过 `orbit tui` 直接在未初始化的普通空目录（如 `~/orbit-test`）运行 `orbit init-task`，Orbit 会报错 `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`。直接运行 `orbit tui`（自动弹窗初始化）或先执行一次 `orbit init` 即可。
 
 ---
 

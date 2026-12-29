@@ -12,13 +12,16 @@
 ## Launching `orbit tui`
 
 ```bash
-orbit tui                        # default: matches your terminal colors (`--theme terminal`)
-orbit tui --theme dark           # themes: terminal | gray | dark | light
-orbit tui --ascii                # pure ASCII borders & symbols (also ORBIT_ASCII=1)
-orbit tui --task orbit_opt       # jump straight to a specific task
-orbit tui --readonly             # browse boards, files & diffs with all mutations disabled
-ORBIT_LANG=zh orbit tui          # Chinese UI chrome (or set permanently via `orbit install --global`)
+cd /path/to/your-project && orbit tui   # works even before `orbit init` (offers native Workspace Init popup)
+orbit tui --theme dark                  # themes: terminal | gray | dark | light
+orbit tui --ascii                       # pure ASCII borders & symbols (also ORBIT_ASCII=1)
+orbit tui --task orbit_opt              # jump straight to a specific task
+orbit tui --readonly                    # browse boards, files & diffs with all mutations disabled
+ORBIT_LANG=zh orbit tui                 # Chinese UI chrome (or set permanently via `orbit install --global`)
 ```
+
+- **Native Workspace Init popup:** Running `orbit tui` inside an uninitialized Git repo or plain folder opens a clean **Workspace Init** modal — press **`Enter`** to run `orbit init` (then seamlessly checks `orbitd` health), or **`Esc`** to quit with zero files written. Never appears once `ORBIT.md` or `.orbit/` exists (or under `--readonly`).
+- **Empty-board 1-key Create Task:** When a workspace has no active tasks, the Board shows **`Press n to create your first task`** (or open **`Ctrl-P` → New task** anytime) to create a task with goal, auto-slugged editable ID, `cowork`/`solo`, and `auto-wake`/`manual`.
 
 ### Environment & settings overrides
 
@@ -132,11 +135,12 @@ Press **`?`** inside `orbit tui` at any time to open the scrollable in-app keyma
 
 | Key | Action |
 |---|---|
+| `n` | Open floating **Create Task** modal (also on empty board & `Ctrl-P` → `New task`) |
 | `h` | Open floating **Handoff** modal |
 | `D` | Open floating **Decide** modal |
 | `S` | Open floating **Set-State** modal |
 | `a` | Answer pending **Decision Card** (Live: choose `[PERM]` option) |
-| `M` | Toggle `manual` ↔ `always-on` execution mode |
+| `M` | Toggle `manual` ↔ `auto-wake` execution mode |
 | `W` | Open **Confirm & Wake** modal for a bound role (never auto-spawns) |
 | `U` | Unbind selected role seat |
 | `x` | Confirm release of selected claim |

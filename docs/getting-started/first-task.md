@@ -67,7 +67,7 @@ Run the one-command installer — it verifies `SHA256SUMS`, installs `orbit`, an
 
     *Note:* Installs `orbit.exe` to `%LOCALAPPDATA%\orbit\bin` and adds it to your User `PATH` automatically (open a new PowerShell window if `orbit` is not recognized yet).
 
-*What you should see:* `✓ Orbit global install complete (v0.3.6)` listing your configured harnesses, transports, and skills.
+*What you should see:* `✓ Orbit global install complete` (via the 1-confirm Recommended Setup wizard with auto-detected OS language) listing your configured harnesses, transports, and skills.
 
 Now reload skills in your coding-agent harness so **`/create-task`** and **`/bind-task`** are available:
 
@@ -89,19 +89,26 @@ Now reload skills in your coding-agent harness so **`/create-task`** and **`/bin
 
 ---
 
-## Step 2 — Initialize your workspace (`orbit init`)
+## Step 2 — Enter your project & launch `orbit tui` (or `orbit init`)
 
-Enter any Git repository **or** plain empty directory and run:
+Right after installing, just `cd` into any Git repository **or** plain empty directory and start **`orbit tui`**:
 
 ```bash
 cd /path/to/your-project
-orbit init
+orbit tui
 ```
 
-*What you should see:* `✓ Orbit workspace initialized (/path/to/your-project)` with `ORBIT.md` and `.orbit/` created (automatically excluded from Git).
+- If the folder is not initialized yet, `orbit tui` pops up a native **Workspace Init** dialog — press **`Enter`** to create `ORBIT.md` and `.orbit/` (automatically excluded from Git) in ~1 second.
+- Next, `orbit tui` checks `orbitd` health (1-key `Enter` to start in the background), and on an empty board you can press **`n`** to create your first task directly.
+
+*Prefer CLI-only without opening `orbit tui` yet?* Run `orbit init` directly:
+
+```bash
+cd /path/to/your-project && orbit init
+```
 
 !!! note "Works with or without Git"
-    You don't need `git init` to try Orbit, but you **must** run `orbit init` once in a non-Git directory before creating tasks (otherwise Orbit refuses to guess a workspace root).
+    You don't need `git init` to try Orbit. In a non-Git directory, either launch `orbit tui` (which offers to run `orbit init` for you) or run `orbit init` once before calling `orbit init-task`.
 
 ---
 
@@ -128,9 +135,15 @@ Open your coding agent inside **Herdr, Rex, or tmux** (recommended) and run **`/
         - **Transport:** lists your enabled terminal transports (`herdr_pane`, `rex_block`, `tmux_pane`) first, followed by `acp` and `external_card`
     4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md` and runs `orbit bind` for the role you chose (verifying the seat is bound via `orbit seats`).
 
-=== "Direct CLI (deterministic — board only)"
+=== "Interactive CLI (no skills needed)"
 
-    Create a task board directly from your shell (defaults to `auto-wake`; pass `--execution manual` to opt out). Note that `orbit init-task` creates the board only — bind a session in Step 4 with `orbit bind` or `/bind-task`:
+    Run bare `orbit init-task` in an interactive terminal to step through goal → editable task ID → `cowork`/`solo` → `auto-wake`/`manual` → optional immediate seat bind (or press **`n`** on an empty board in `orbit tui`):
+
+    ```bash
+    orbit init-task
+    ```
+
+    For deterministic scripting or non-TTY pipelines, pass explicit flags:
 
     ```bash
     orbit init-task --task hello --goal "Make a small one-line improvement and verify it" --by planner --mode solo
@@ -156,10 +169,13 @@ Whenever you open a **second terminal** (for an Executor), a **fresh chat** (aft
     2. **One choice screen:** Pick the active task, role (built-ins + custom from `orbit role list`, optional `--slot <name>` for multi-seat), and transport (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`).
     3. **Selective load:** Binds the seat and reads **only** `ORBIT.md`, `.orbit/tasks/<id>/state.md`, the active stage file, and the bound role's `ROLE.md` brief.
 
-=== "Direct CLI"
+=== "Interactive / Direct CLI"
 
     ```bash
-    # Inside Herdr / Rex / tmux, the pane handle auto-fills from environment variables:
+    # Guided picker: auto-discovers live Rex / Herdr / tmux panes, ACP adapters, or manual seats:
+    orbit bind
+
+    # Deterministic explicit form (pane handle auto-fills from env inside Herdr / Rex / tmux):
     orbit bind --task hello --role solo --session solo/agent-1 --harness pi --transport rex_block
     ```
 
@@ -182,7 +198,7 @@ On startup, `orbit tui` runs an instant `<1ms` **`orbitd`** health scan. If `orb
 - **Right Pane:** Live Role Seat Roster, `state.md`, stage plans, and 6-layer Git `Diff` (`Tab 4`).
 - **Bottom-Left Status Bar:** Permanent **`● orbitd · auto-wake 0/10`** (or `manual` / `⚠ orbitd off` / `⚠ orbitd stale`) control bar across all 4 tabs — click either chip to start `orbitd` or toggle `auto-wake` / `manual`. Press `q` to quit anytime.
 
-*(Prefer CLI-only without `orbit tui`? Start `orbit daemon start --background --root .` and check status with `orbit status --format text`.)*
+*(Prefer CLI-only without `orbit tui`? Start `orbit daemon start --background --root .` and check status with `orbit status` — prints readable text automatically on a TTY, or JSON when piped.)*
 
 ---
 

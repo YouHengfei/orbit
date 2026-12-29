@@ -4,15 +4,15 @@
 
 Orbit is a lightweight local-first coordination layer that runs **alongside** your existing coding-agent CLIs (**Antigravity, Pi, Codex CLI, Claude Code**) — letting multiple roles inside one task share state, hand off work cleanly, and automatically wake each other without replacing your agent's native TUI.
 
-Run these 4 steps to create your first task, start automatic wake-ups, and see it live in `orbit tui` — works in any Git repository **or** plain empty folder.
+Run these 3 steps to launch `orbit tui`, create your first task, and enable automatic wake-ups — works in any Git repository **or** plain empty folder.
 
 ---
 
-## Try Orbit in 4 steps
+## Try Orbit in 3 steps
 
-### 1. Install `orbit` & run guided setup
+### 1. Install `orbit` & confirm 1-click recommended setup
 
-Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the companion `orbit tui` cockpit, the `orbitd` wake daemon, and agent skills) and launches the interactive EN/ZH setup wizard so you can pick your harnesses and wake transport.
+Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the companion `orbit tui` cockpit, the `orbitd` wake daemon, and agent skills), auto-detects your system language and installed harnesses, and opens a **1-confirmation Recommended Setup** screen (choose **Customize step-by-step** if you want to tweak language, skills, or wake transport).
 
 === "macOS / Linux"
 
@@ -28,64 +28,64 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
 
     *Note:* Installs `orbit.exe` to `%LOCALAPPDATA%\orbit\bin` and adds it to your User `PATH` automatically (open a new PowerShell window if `orbit` is not recognized yet).
 
-*What you should see:* `✓ Installed orbit (...)`, followed by the interactive setup wizard and `✓ Orbit global install complete (v0.3.6)`.
+*What you should see:* `✓ Installed orbit (...)`, followed by the 1-confirm Recommended Setup wizard and `✓ Orbit global install complete`.
 
 *Upgrading or removing Orbit later?* See [Update & Uninstall](getting-started/update-uninstall.md) (`orbit update` / `orbit uninstall` or `scripts/update.sh` / `scripts/uninstall.sh`).
 
-### 2. Initialize a workspace (`orbit init`)
+### 2. Enter any folder and start `orbit tui` (auto-inits workspace & checks `orbitd`)
 
-**Why:** Orbit needs a canonical root folder to store shared task boards so all roles (and any linked Git worktrees) read and write the exact same source of truth.
-**What happens:** Creates `ORBIT.md` (project index) and `.orbit/` (task storage, automatically excluded from Git) in ~1 second — works in a Git repo, linked worktree, **or** plain non-Git directory.
-
-```bash
-cd /path/to/your-repo && orbit init
-```
-
-*What you should see:* `✓ Orbit workspace initialized (/path/to/your-repo)` with `ORBIT.md` and `.orbit/` created.
-
-### 3. Create & bind your first `task`
-
-**Why:** A **`task`** (`.orbit/tasks/<id>/`) is Orbit's working unit — one isolated folder that holds the task's `state.md` board, decisions, and handoffs so one agent (`solo`) or multiple roles (`cowork`: Planner / Executor / Reviewer) collaborate without polluting sibling tasks.
-**What happens:** Creates `.orbit/tasks/<task_id>/state.md` (defaulting to **`auto-wake`** mode) and binds your current agent session to a role **seat** (`planner`, `executor`, or `solo`).
-
-Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and run **`/create-task`**:
-
-=== "Agent skills (Recommended)"
-
-    ```text
-    # Create a new task & bind this session interactively (mode, role, auto-wake, transport):
-    /create-task
-
-    # Attach another session (e.g. Executor) to an existing task:
-    /bind-task
-    ```
-
-    *What you should see:* A guided 1-screen picker (or single-reply prompt on Pi/Codex) that creates `.orbit/tasks/<task_id>/state.md`, binds your role seat, and prints the board path.
-
-=== "CLI only (no agent needed)"
-
-    ```bash
-    orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-    ```
-
-    *What you should see:* Confirmation that task `hello` was created with `state: ready` and `execution_mode: always_on` (`auto-wake`).
-
-### 4. Open the companion cockpit (`orbit tui`) — automatically checks `orbitd`
-
-**Why:** **`orbit tui`** is a pure-Rust mission-control cockpit that runs in a side terminal pane **alongside** your coding-agent CLIs — it does **not** replace Antigravity, Pi, Codex, or Claude Code's own interactive TUI. Keep chatting and coding directly in your agent CLI while `orbit tui` gives you one shared live view of all tasks, role seats, files, and diffs.
-**What happens:** Opens the 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) synced live with `.orbit/`, and runs an instant `<1ms` **`orbitd`** health scan on startup. Because new tasks default to **`auto-wake`**, if `orbitd` is not running yet, `orbit tui` shows a 1-key **`orbitd Health Check`** dialog — press **`Enter`** to start `orbitd` in the background *(no need to run `orbit daemon start` manually; headless/CLI-only setups can still use `orbit daemon start --background --root .`)*.
+**Why:** **`orbit tui`** is a pure-Rust mission-control cockpit that runs in a side terminal pane **alongside** your coding-agent CLIs — it does **not** replace Antigravity, Pi, Codex, or Claude Code's own interactive TUI. You no longer need to run `orbit init` or `orbit daemon start` manually first.
+**What happens:**
+1. **Native Workspace Init popup:** If the directory does not have `ORBIT.md` / `.orbit/` yet, `orbit tui` asks to initialize it — press **`Enter`** to run `orbit init` (works in any Git repo, linked worktree, or plain folder; `Esc` exits with zero files written).
+2. **Instant `orbitd` Health Check (`<1ms`):** If `orbitd` is stopped or stale, `orbit tui` prompts to start it in the background with one **`Enter`** *(headless/CLI-only setups can still run `orbit init` and `orbit daemon start --background --root .`)*.
+3. **1-key task creation:** On an empty board, press **`n`** to open the native **Create Task** modal right inside `orbit tui`.
 
 ```bash
-orbit tui
+cd /path/to/your-repo && orbit tui
 ```
 
-*What you should see:* Your task listed on the left rail (`NEEDS YOU` / `ACTIVE`), its **Role Seat Roster**, live **State**, and **Next** action on the right, and a permanent bottom-left **`● orbitd · auto-wake 0/10`** control bar (click either chip to start `orbitd` or toggle `auto-wake` / `manual`):
+*What you should see:* On first run, the **Workspace Init** popup → **`orbitd Health Check`** → your live 4-tab cockpit (`Board`, `Live`, `Files`, `Diff`) with a permanent bottom-left **`● orbitd · auto-wake 0/10`** control bar (click either chip to start `orbitd` or toggle `auto-wake` / `manual`):
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](assets/tui-board-annotated.svg)
 
 Press `q` to quit `orbit tui` anytime.
 
-**Next:** Follow [First Task](getting-started/first-task.md) for the 60-second Orbit glossary and wake transport guide, or [Cowork (Multi-Agent)](getting-started/cowork.md) to pair a Planner and Executor with `/bind-task`.
+### 3. Create & bind your first `task` (Agent skills, TUI `n`, or interactive CLI)
+
+**Why:** A **`task`** (`.orbit/tasks/<id>/`) is Orbit's working unit — one isolated folder holding the task's `state.md` board, decisions, and handoffs so one agent (`solo`) or multiple roles (`cowork`: Planner / Executor / Reviewer / custom `ROLE.md` roles) collaborate without polluting sibling tasks.
+**What happens:** Creates `.orbit/tasks/<task_id>/state.md` (defaulting to **`auto-wake`** mode) and binds your agent session to a role **seat**.
+
+=== "Agent skills (Recommended)"
+
+    Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and run:
+
+    ```text
+    # Create a new task & bind this session interactively (mode, role, auto-wake, transport):
+    /create-task
+
+    # Attach another session (e.g. Executor or Reviewer) to an existing task:
+    /bind-task
+    ```
+
+    *What you should see:* A guided 1-screen picker (or single-reply prompt on Pi/Codex) that creates `.orbit/tasks/<task_id>/state.md`, binds your role seat, and prints the board path.
+
+=== "Interactive CLI (no skills needed)"
+
+    ```bash
+    # Guided TTY prompts (goal -> auto-slugged ID -> mode -> auto-wake -> optional bind):
+    orbit init-task
+
+    # Auto-discovers live Rex / Herdr / tmux panes, ACP adapters, or manual seats:
+    orbit bind
+    ```
+
+    *What you should see:* Human-readable confirmation on a TTY (piped commands default to JSON, and explicit `--format json` always wins). See [CLI Workflow Guide](guides/cli-workflow.md) for scripted/non-TTY examples.
+
+=== "Inside `orbit tui`"
+
+    Press **`n`** on an empty board (or `Ctrl-P` → **New task** anytime) to create a task with goal, auto-slugged ID, `cowork`/`solo`, and `auto-wake`/`manual` directly inside the cockpit.
+
+**Next:** Follow [First Task](getting-started/first-task.md) for the 60-second Orbit glossary and wake transport guide, [Cowork (Multi-Agent)](getting-started/cowork.md) to pair a Planner and Executor, or [Multi-Role Teams & Role Registry](guides/multi-role.md) for custom roles and multi-seat teams.
 
 ---
 
@@ -138,6 +138,8 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 | Install channels, interactive wizard & `orbit init` | [Install](getting-started/install.md) |
 | Upgrade globally (`orbit update` / `update.sh`) & safe uninstall (`orbit uninstall` / `uninstall.sh`) | [Update & Uninstall](getting-started/update-uninstall.md) |
 | Multi-agent `auto-wake` Cowork (Herdr / Rex / tmux & ACP) | [Cowork (Multi-Agent)](getting-started/cowork.md) |
+| Custom roles (`ROLE.md`), multi-seat `<role>:<slot>` & notify | [Multi-Role Teams & Role Registry](guides/multi-role.md) |
+| Shell-first interactive CLI & scripting workflow | [CLI Workflow Guide](guides/cli-workflow.md) |
 | Real-world workflows & recipes | [Use Cases & Recipes](guides/use-cases.md) |
 | 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |
 | Headless ACP v1 wake-ups (`orbitd`) | [ACP Always-On](guides/acp-always-on.md) |

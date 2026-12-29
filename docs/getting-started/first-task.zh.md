@@ -67,7 +67,7 @@
 
     *提示：* 自动将 `orbit.exe` 安装到 `%LOCALAPPDATA%\orbit\bin` 并写入用户 `PATH`（若当前终端未识别 `orbit`，重开一个 PowerShell 窗口即可）。
 
-*你应该看到：* `✓ Orbit 全局安装完成（v0.3.6）`，并列出已配置的 Harness、传输协议与技能。
+*你应该看到：* `✓ Orbit 全局安装完成`（自动识别系统语言并通过一键确认推荐配置向导完成），并列出已配置的 Harness、传输协议与技能。
 
 按你使用的 Harness 重载技能，使 **`/create-task`** 与 **`/bind-task`** 生效：
 
@@ -89,19 +89,26 @@
 
 ---
 
-## 第 2 步 — 初始化工作区（`orbit init`）
+## 第 2 步 — 进入项目直接启动 `orbit tui`（或运行 `orbit init`）
 
-进入任意 Git 仓库**或**普通空目录，运行：
+安装完成后，直接进入任意 Git 仓库**或**普通空目录启动 **`orbit tui`** 即可：
 
 ```bash
 cd /path/to/your-project
-orbit init
+orbit tui
 ```
 
-*你应该看到：* `✓ Orbit 仓库初始化完成`，生成 `ORBIT.md` 与 `.orbit/`（在 Git 仓库中会自动忽略，不污染 `git status`）。
+- 若目录尚未初始化，`orbit tui` 会自动弹出原生 **Workspace Init** 对话框——按 **`Enter`** 即可在 1 秒内生成 `ORBIT.md` 与 `.orbit/`（在 Git 仓库中会自动忽略，不污染 `git status`）。
+- 紧接着自动检查 `orbitd` 健康状态（按 `Enter` 一键后台启动），在空看板上按 **`n`** 即可直接创建第一个任务。
+
+*纯命令行不打开 `orbit tui`？* 也可以直接执行 `orbit init`：
+
+```bash
+cd /path/to/your-project && orbit init
+```
 
 !!! note "有无 Git 都可使用"
-    不需要先 `git init` 就能体验 Orbit，但在普通目录里**必须先运行一次 `orbit init`**，再创建任务（否则 Orbit 会拒绝猜测工作区根目录）。
+    不需要先 `git init` 就能体验 Orbit。在普通目录里，直接打开 `orbit tui`（会弹窗代为执行 `orbit init`）或在调用 `orbit init-task` 前运行一次 `orbit init` 即可。
 
 ---
 
@@ -128,9 +135,15 @@ orbit init
         - **传输协议：** 优先列出已启用的实时终端传输（`herdr_pane`、`rex_block`、`tmux_pane`），其次为 `acp` 与 `external_card`
     4. **原子落盘：** 自动生成 `.orbit/tasks/<id>/state.md`，并为所选角色执行 `orbit bind`（并通过 `orbit seats` 确认绑定成功）。
 
-=== "直接用 CLI（确定性路径 — 仅建任务板）"
+=== "交互式 CLI（无需技能）"
 
-    也可以直接从终端创建任务板（默认 `auto-wake`；传入 `--execution manual` 可切回手动）。注意：`orbit init-task` 只创建任务板，不会自动绑定会话——如需绑定席位请在下一步运行 `orbit bind` 或 `/bind-task`：
+    在交互终端直接运行不带参数的 `orbit init-task`，按引导选择目标 → 可编辑任务 ID → `cowork`/`solo` → `auto-wake`/`manual` → 可选立即绑定席位（或在 `orbit tui` 空看板直接按 **`n`**）：
+
+    ```bash
+    orbit init-task
+    ```
+
+    脚本或非交互管道中可显式传入参数：
 
     ```bash
     orbit init-task --task hello --goal "完成一处小改动并验证" --by planner --mode solo
@@ -156,10 +169,13 @@ orbit init
     2. **单屏选择：** 选定活跃任务、角色（来自 `orbit role list` 的内置与自定义角色，可选 `--slot <name>` 绑定多席位）与传输协议（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`）。
     3. **按需轻加载：** 完成绑定并**只读取** `ORBIT.md`、`.orbit/tasks/<id>/state.md`、当前阶段文件与当前角色的 `ROLE.md` 简介。
 
-=== "直接用 CLI"
+=== "交互式 / 直接 CLI"
 
     ```bash
-    # 在 Herdr / Rex / tmux 内运行时，句柄会从环境变量自动填充：
+    # 交互选择器：自动发现本机 Rex / Herdr / tmux 实时窗格、ACP 适配器或手动席位：
+    orbit bind
+
+    # 显式参数写法（在 Herdr / Rex / tmux 内运行时句柄会自动从环境变量填充）：
     orbit bind --task hello --role solo --session solo/agent-1 --harness pi --transport rex_block
     ```
 
@@ -182,7 +198,7 @@ orbit tui
 - **右侧主区：** 实时角色席位表、`state.md`、阶段计划以及 6 层 Git `差异`（标签 `4`）。
 - **左下角状态栏：** 跨 4 个标签页永久展示 **`● orbitd · auto-wake 0/10`**（或 `manual` / `⚠ orbitd off` / `⚠ orbitd stale`）——点击即可启动 `orbitd` 或切换 `auto-wake` / `manual`。随时按 `q` 退出。
 
-*（仅用纯命令行不打开 `orbit tui`？可手动执行 `orbit daemon start --background --root .` 并用 `orbit status --format text` 查看状态。）*
+*（仅用纯命令行不打开 `orbit tui`？可手动执行 `orbit daemon start --background --root .` 并用 `orbit status` 查看状态——交互终端默认输出易读文本，管道自动输出 JSON。）*
 
 ---
 

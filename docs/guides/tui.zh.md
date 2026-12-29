@@ -12,13 +12,16 @@
 ## 启动命令与常用参数
 
 ```bash
-orbit tui                        # 默认自动适配终端配色（--theme terminal）
-orbit tui --theme dark           # 主题：terminal | gray | dark | light
-orbit tui --ascii                # 纯 ASCII 边框与符号（也可用 ORBIT_ASCII=1）
-orbit tui --task orbit_opt       # 启动后直接聚焦指定任务
-orbit tui --readonly             # 只读模式浏览任务板、文件与 Diff
-ORBIT_LANG=zh orbit tui          # 临时切换中文界面（或在 orbit install --global 永久设置）
+cd /path/to/your-project && orbit tui   # 未初始化目录也可直接运行（自动弹出 Workspace Init）
+orbit tui --theme dark                  # 主题：terminal | gray | dark | light
+orbit tui --ascii                       # 纯 ASCII 边框与符号（也可用 ORBIT_ASCII=1）
+orbit tui --task orbit_opt              # 启动后直接聚焦指定任务
+orbit tui --readonly                    # 只读模式浏览任务板、文件与 Diff
+ORBIT_LANG=zh orbit tui                 # 临时切换中文界面（或在 orbit install --global 永久设置）
 ```
+
+- **内置 Workspace Init 弹窗：** 在尚未初始化的 Git 仓库或普通目录中运行 `orbit tui`，会弹出原生 **Workspace Init** 对话框——按 **`Enter`** 自动执行 `orbit init`（随后顺畅进入 `orbitd` 健康检查），按 **`Esc`** 零写入退出。一旦已存在 `ORBIT.md` 或 `.orbit/`（或启用 `--readonly`）则绝不打扰。
+- **空看板单键建任务：** 当工作区尚无活跃任务时，看板会提示 **`按 n 创建第一个任务`**（随时也可 `Ctrl-P` → `New task`），直接弹窗填写目标、可编辑任务 ID、`cowork`/`solo` 与 `auto-wake`/`manual`。
 
 ### 配置与环境变量
 
@@ -84,7 +87,7 @@ ORBIT_LANG=zh orbit tui          # 临时切换中文界面（或在 orbit insta
 | `Tab` / `Shift-Tab` | 切换焦点面板 / 切换打开的任务标签 |
 | `j` / `k` / `↑` / `↓` / `Home` / `End` | 移动光标或滚动（支持鼠标滚轮与拖拽分隔线） |
 | `b` / `c` / `C` / `l` | 切换侧栏 / `CLOSED` / `CLAIMS` / 底部 `runs/*.log` 实时日志 |
-| `h` / `D` / `S` / `a` | 交接（Handoff）/ 记录决策（Decide）/ 改状态 / 应答决策卡 |
+| `n` / `h` / `D` / `S` / `a` | 创建任务（Create Task）/ 交接（Handoff）/ 记录决策（Decide）/ 改状态 / 应答决策卡 |
 | `Live: m / v / t / f / R / a,y,n` | Single↔Merged / 显隐 `[THOUGHT]` / 折叠工具 / 自动滚底 / 过滤角色 / `[PERM]` 审批 |
 | `Files/Diff: f / F / r / v / ]c,[c / V+h` | 模糊搜 / 全文搜 / Markdown 源码切换 / 并排切换 / 跳 hunk / 引用行到交接 |
 | `T` / `p` / `e` / `Ctrl-P` / `?` / `q` | 切主题 / 复制接力提示词 / `$EDITOR` 打开 / 命令面板 / 帮助 / 退出 |

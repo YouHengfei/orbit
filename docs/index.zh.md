@@ -4,15 +4,15 @@
 
 Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有的编程 Agent CLI（Antigravity、Pi、Codex CLI、Claude Code）一起使用**——不替代 Agent 原生终端界面，而是让同一任务内的多个角色共享任务板、清晰交接并相互自动唤醒。
 
-按下面 4 步创建第一个任务、启动自动唤醒，并在 `orbit tui` 中实时查看看板——无论在 Git 仓库**还是**普通空目录都可以运行。
+按下面 3 步打开 `orbit tui`、创建第一个任务并启用自动唤醒——无论在 Git 仓库**还是**普通空目录都可以运行。
 
 ---
 
-## 4 步跑通 Orbit
+## 3 步跑通 Orbit
 
-### 1. 安装 `orbit` 并完成全局引导配置
+### 1. 安装 `orbit` 并一键确认推荐配置
 
-下载并校验 SHA-256 后安装单一 `orbit` 二进制（内置 CLI、伴随式 `orbit tui` 驾驶舱、`orbitd` 唤醒守护进程与技能集），并自动启动中英文交互式安装向导，帮助你选择已装 Harness 与唤醒传输协议。
+下载并校验 SHA-256 后安装单一 `orbit` 二进制（内置 CLI、伴随式 `orbit tui` 驾驶舱、`orbitd` 唤醒守护进程与技能集），自动检测系统语言与已装 Harness，并直接呈现 **一键确认推荐配置（Recommended Setup）** 页面（如需微调语言、技能或传输协议，选择 **逐步自定义** 即可）。
 
 === "macOS / Linux"
 
@@ -28,64 +28,64 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有�
 
     *提示：* 自动将 `orbit.exe` 安装到 `%LOCALAPPDATA%\orbit\bin` 并写入用户 `PATH`（若当前终端未识别 `orbit`，重开一个 PowerShell 窗口即可）。
 
-*你应该看到：* `✓ Installed orbit (...)`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.6）`。
+*你应该看到：* `✓ Installed orbit (...)`，随后进入一键确认推荐向导并输出 `✓ Orbit 全局安装完成`。
 
 *需要升级或卸载？* 直接查看 [更新与卸载](getting-started/update-uninstall.md)（`orbit update` / `orbit uninstall` 或 `scripts/update.sh` / `scripts/uninstall.sh`）。
 
-### 2. 初始化当前工作区（`orbit init`）
+### 2. 进入任意目录直接启动 `orbit tui`（自动初始化工作区并检测 `orbitd`）
 
-**为什么需要：** Orbit 需要一个唯一的共享任务板根目录，确保同一仓库（及所有 linked Git worktree）下的各个角色读写同一份状态真相。
-**运行后会发生什么：** 1 秒内生成 `ORBIT.md`（项目索引）与 `.orbit/`（任务存储目录，在 Git 仓库中自动配置本地忽略）——支持普通 Git 仓库、Git worktree **或**普通非 Git 目录。
-
-```bash
-cd /path/to/your-repo && orbit init
-```
-
-*你应该看到：* `✓ Orbit 仓库初始化完成`，同时生成 `ORBIT.md` 与 `.orbit/`。
-
-### 3. 创建并绑定第一个 `task`（任务）
-
-**为什么需要：** **`task`**（`.orbit/tasks/<id>/`）是 Orbit 的基本工作单元——每个任务拥有独立的 `state.md` 任务板、决策和交接记录，既可由单 Agent 独立推进（`solo`），也可由多角色协同（`cowork`：Planner / Executor / Reviewer），且绝不串读兄弟任务。
-**运行后会发生什么：** 生成 `.orbit/tasks/<task_id>/state.md`（默认启用 **`auto-wake`** 自动唤醒模式），并将你当前的 Agent 会话绑定为一个角色**席位（seat）**。
-
-打开一个新的编程 Agent CLI 对话（**Antigravity、Pi、Codex CLI 或 Claude Code**；如已打开先重载技能：Antigravity `/skills reload`、Pi `/reload`），运行 **`/create-task`**：
-
-=== "通过 Agent 技能（推荐）"
-
-    ```text
-    # 交互式创建新任务并自动绑定当前会话（协作模式、角色、auto-wake 与传输协议）：
-    /create-task
-
-    # 将另一个会话（如 Executor）绑定到已有任务：
-    /bind-task
-    ```
-
-    *你应该看到：* 单屏交互选择器（Pi/Codex 为单次回复清单），确认后自动生成 `.orbit/tasks/<task_id>/state.md`、绑定你的角色席位并输出任务板路径。
-
-=== "纯 CLI（无需 Agent）"
-
-    ```bash
-    orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-    ```
-
-    *你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`，默认执行模式为 `always_on`（`auto-wake`）。
-
-### 4. 打开伴随式终端驾驶舱（`orbit tui`）——自动检测并拉起 `orbitd`
-
-**为什么需要：** **`orbit tui`** 是纯 Rust 伴随式任务控制面板，放在你的编程 Agent CLI 旁边的侧栏窗格里一起使用——它**不会替代** Antigravity、Pi、Codex 或 Claude Code 原生的对话 TUI。你依然在自己熟悉的 Agent CLI 里对话和编码，`orbit tui` 负责集中展示所有任务、角色席位、文件与差异。
-**运行后会发生什么：** 启动 4 标签终端驾驶舱（`看板`、`实时`、`文件`、`差异`），并在启动时自动执行 `<1ms` 的 **`orbitd`** 健康检测。由于新任务默认处于 **`auto-wake`** 模式，若 `orbitd` 尚未运行，`orbit tui` 会直接弹出单键 **`orbitd Health Check`** 对话框——按 **`Enter`** 即可一键后台启动*（无需再手动执行 `orbit daemon start`；仅在无 TUI 的纯命令行场景才需手动运行 `orbit daemon start --background --root .`）*。
+**为什么需要：** **`orbit tui`** 是纯 Rust 伴随式任务控制面板，放在你的编程 Agent CLI 旁边的侧栏窗格里一起使用——它**不会替代** Antigravity、Pi、Codex 或 Claude Code 原生的对话 TUI。现在无需先手动运行 `orbit init` 或 `orbit daemon start`。
+**运行后会发生什么：**
+1. **内置工作区初始化弹窗（Workspace Init）：** 若目录尚无 `ORBIT.md` / `.orbit/`，`orbit tui` 会弹窗询问——按 **`Enter`** 自动执行 `orbit init`（支持 Git 仓库、linked worktree 或普通目录；按 `Esc` 零写入退出）。
+2. **`<1ms` 自动检测 `orbitd` 健康状态：** 若 `orbitd` 未启动或失效，直接弹出 **`orbitd Health Check`**，按 **`Enter`** 一键后台启动*（无 TUI 的纯命令行场景仍可手动运行 `orbit init` 与 `orbit daemon start --background --root .`）*。
+3. **空看板单键建任务：** 尚无活跃任务时，按 **`n`** 即可在 `orbit tui` 内直接弹出 **创建任务** 对话框。
 
 ```bash
-orbit tui
+cd /path/to/your-repo && orbit tui
 ```
 
-*你应该看到：* 左侧栏按 `NEEDS YOU` / `ACTIVE` 列出任务，右侧展示 **Role Seat Roster（角色席位）**、实时 **State** 与 **Next** 下一步动作，左下角常驻显示 **`● orbitd · auto-wake 0/10`**（点击即可启动 `orbitd` 或切换 `auto-wake` / `manual`）：
+*你应该看到：* 首次进入依次确认 **Workspace Init** → **`orbitd Health Check`**，随后进入 4 标签实时驾驶舱（`看板`、`实时`、`文件`、`差异`），左下角常驻显示 **`● orbitd · auto-wake 0/10`**（点击即可启动 `orbitd` 或切换 `auto-wake` / `manual`）：
 
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](assets/tui-board-annotated.svg)
 
 随时按 `q` 退出 `orbit tui`。
 
-**下一步：** 继续阅读 [第一个任务](getting-started/first-task.md)（60 秒核心术语与传输协议说明），或查看 [多 Agent 协同（Cowork）](getting-started/cowork.md) 用 `/bind-task` 组合 Planner 与 Executor。
+### 3. 创建并绑定第一个 `task`（Agent 技能、TUI 按 `n` 或交互式 CLI）
+
+**为什么需要：** **`task`**（`.orbit/tasks/<id>/`）是 Orbit 的基本工作单元——每个任务拥有独立的 `state.md` 任务板、决策和交接记录，既可由单 Agent 独立推进（`solo`），也可由多角色协同（`cowork`：Planner / Executor / Reviewer / 自定义 `ROLE.md` 角色），且绝不串读兄弟任务。
+**运行后会发生什么：** 生成 `.orbit/tasks/<task_id>/state.md`（默认启用 **`auto-wake`** 自动唤醒模式），并将你的 Agent 会话绑定为一个角色**席位（seat）**。
+
+=== "通过 Agent 技能（推荐）"
+
+    打开一个新的编程 Agent CLI 对话（**Antigravity、Pi、Codex CLI 或 Claude Code**；如已打开先重载技能：Antigravity `/skills reload`、Pi `/reload`），运行：
+
+    ```text
+    # 交互式创建新任务并自动绑定当前会话（协作模式、角色、auto-wake 与传输协议）：
+    /create-task
+
+    # 将另一个会话（如 Executor 或 Reviewer）绑定到已有任务：
+    /bind-task
+    ```
+
+    *你应该看到：* 单屏交互选择器（Pi/Codex 为单次回复清单），确认后自动生成 `.orbit/tasks/<task_id>/state.md`、绑定你的角色席位并输出任务板路径。
+
+=== "交互式 CLI（无需技能）"
+
+    ```bash
+    # 交互式引导（目标 -> 自动生成 ID -> 协作模式 -> auto-wake -> 可选立即绑定）：
+    orbit init-task
+
+    # 自动发现本机 Rex / Herdr / tmux 实时窗格、ACP 适配器或手动席位：
+    orbit bind
+    ```
+
+    *你应该看到：* 交互终端默认输出简洁可读文本（管道输出自动切换为 JSON，显式 `--format json` 始终优先）。脚本化用法见 [CLI 工作流指南](guides/cli-workflow.md)。
+
+=== "在 `orbit tui` 内直接创建"
+
+    空看板上按 **`n`**（或随时按 `Ctrl-P` → **New task**）即可在驾驶舱内填写目标、可编辑任务 ID、`cowork`/`solo` 与 `auto-wake`/`manual` 并立即落盘。
+
+**下一步：** 继续阅读 [第一个任务](getting-started/first-task.md)（60 秒核心术语与传输协议说明）、[多 Agent 协同（Cowork）](getting-started/cowork.md) 组合 Planner 与 Executor，或 [多角色团队与角色注册表](guides/multi-role.md) 了解自定义角色与多席位协同。
 
 ---
 
@@ -138,6 +138,8 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 | 安装方式、交互向导与 `orbit init` | [安装指南](getting-started/install.md) |
 | 全局升级（`orbit update` / `update.sh`）与安全卸载（`orbit uninstall` / `uninstall.sh`） | [更新与卸载](getting-started/update-uninstall.md) |
 | 多 Agent `auto-wake` 协同（Herdr / Rex / tmux 与 ACP） | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
+| 自定义角色（`ROLE.md`）、多席位 `<role>:<slot>` 与静默提醒 | [多角色团队与角色注册表](guides/multi-role.md) |
+| 命令行交互与脚本自动化流程 | [CLI 工作流指南](guides/cli-workflow.md) |
 | 真实工作流与典型配方 | [典型用例](guides/use-cases.md) |
 | 4 标签终端驾驶舱（`看板` / `实时` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
 | 无头 ACP v1 自动唤醒（`orbitd`） | [ACP Always-On 自动唤醒](guides/acp-always-on.md) |

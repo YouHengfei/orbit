@@ -2,16 +2,16 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.md) | [Install](INSTALL.md) | [TUI Guide](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [Worked Examples](examples/README.md)
 
-A 5-minute walkthrough to go from zero to running **Orbit v0.3.6** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and **`auto-wake`** wake-ups over **Herdr / Rex / tmux** (live same-session) or **ACP v1** (headless).
+A 5-minute walkthrough to go from zero to running **Orbit** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork & pluggable role registry, and **`auto-wake`** wake-ups over **Herdr / Rex / tmux** (live same-session) or **ACP v1** (headless).
 
 ---
 
-## Step 1 — Install & Initialize (1 minute)
+## Step 1 — Install & Launch `orbit tui` (1 minute)
 
 **macOS / Linux:**
 
 ```bash
-# 1. Install the SHA256SUMS-verified binary AND launch the guided EN/ZH setup wizard:
+# 1. Install the SHA256SUMS-verified binary AND confirm the 1-click Recommended Setup wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 # Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
 ```
@@ -26,12 +26,15 @@ irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.p
 ```bash
 # Re-run setup anytime: orbit install --global
 
-# 2. Initialize your project repository (~1 second, Git repo, worktree, or plain folder):
+# 2. Enter any Git repo, worktree, or plain folder and launch `orbit tui`:
 cd /path/to/your-repo
-orbit init                           # add --vendor if you also want standalone Python coord.py
+orbit tui
+# -> If uninitialized, press Enter on the Workspace Init popup (runs `orbit init` automatically).
+# -> Press Enter on the `orbitd` Health Check popup, then press `n` on an empty board to create your first task.
+# (CLI-only / headless: run `orbit init` directly; add --vendor for standalone Python coord.py)
 ```
 
-Reload skills in your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** start a **fresh session**), then open a **fresh session** and use **`/create-task`** / **`/bind-task`** to cold-start.
+Reload skills in your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** start a **fresh session**), then open a **fresh session** and use **`/create-task`** / **`/bind-task`** (or bare interactive **`orbit init-task`** / **`orbit bind`** in any terminal) to cold-start.
 
 > **Wake transports (`auto-wake` is default):** Choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (Recommended) for live same-session wakes inside your open terminal panes — opening `orbit tui` automatically scans `orbitd` health and offers a 1-key `[Enter]` start. **`acp`** wakes run headlessly in `orbit tui` `Live` and **do not hot-load into an already-open interactive agent session** (resume the agent session to chat directly afterwards).
 
@@ -76,8 +79,9 @@ Start a solo task `fix_retry_timeout` to cap HTTP retries at 3s and add a regres
 Context full or switching harnesses? Check status and rebind in two lines:
 
 ```bash
-orbit status --format text
-# (Vendored Python fallback: python3 .orbit/tools/coord.py status --format text)
+orbit status
+# (Piped commands default to JSON; pass --format json explicitly when scripting.
+#  Vendored Python fallback: python3 .orbit/tools/coord.py status --format text)
 ```
 
 ```text

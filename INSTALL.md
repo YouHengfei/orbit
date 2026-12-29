@@ -7,14 +7,14 @@ human-reviewed merges.
 
 - **Module maps:** [orbit/README.md](orbit/README.md) (`core-only` guide: [orbit/INSTALL.md](orbit/INSTALL.md)) · [skills/README.md](skills/README.md) · [orbit/PROTOCOL.md](orbit/PROTOCOL.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
 
-## One-command Rust CLI & guided global install (v0.3.6)
+## One-command Rust CLI & guided global install
 
 For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embedded skills/templates, ACP v1 diagnostics, and optional `orbitd`):
 
 **macOS / Linux:**
 
 ```bash
-# 1. Install the binary (SHA256SUMS-verified) AND launch the bilingual EN/ZH guided wizard:
+# 1. Install the binary (SHA256SUMS-verified) AND confirm the 1-click Recommended Setup wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
 ```
@@ -27,14 +27,16 @@ irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.p
 ```
 
 ```bash
-# Re-run wizard anytime: orbit install --global (non-interactive: --yes --profile full --lang en)
+# Re-run wizard anytime: orbit install --global (auto-detects OS locale; non-interactive: --yes --profile full --lang en)
 
-# 2. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
+# 2. Enter any repository or plain folder and launch `orbit tui` directly:
+cd /path/to/your-repo && orbit tui  # pops up Workspace Init (`orbit init`) + `orbitd` check + `n` Create Task
+# Or CLI-only / headless:
 orbit init                          # add --vendor to also drop standalone .orbit/tools/coord.py
 
-# 3. Enable auto-wake handoffs (live via herdr_pane/rex_block/tmux_pane, or headless via acp):
-orbit transport doctor --format text
-orbit tui                           # scans orbitd health on startup (1-key Enter start); headless: orbit daemon start --background --root .
+# 3. Inspect wake transports or run headless daemon without `orbit tui`:
+orbit transport doctor
+orbit daemon start --background --root .
 
 # 4. Update or uninstall safely (macOS, Linux & Windows):
 orbit update --dry-run && orbit update --apply

@@ -59,21 +59,19 @@ orbit --version
 orbit install --global
 ```
 
-On an interactive terminal, Orbit first **scans for an existing installation**:
+On an interactive terminal, Orbit first **scans for an existing installation** and auto-detects your **OS locale** (`LC_ALL` / `LC_MESSAGES` / `LANG`, or Windows locale — `zh*` defaults to Chinese, otherwise English):
 
-- If `~/.config/orbit/settings.json` already exists, you get a 1-step prompt to **Keep existing config & refresh** (fast, 1 keypress) or **Reconfigure** via the full 6-step wizard. Likewise, `install.sh` automatically skips redundant re-downloads if the exact release version is already installed (pass `--force` to reinstall, or `orbit install --global --refresh` to refresh skills non-interactively).
-- On a fresh machine, Orbit launches the **single-choice / multi-choice TTY wizard** (supports `--ascii` and piped non-TTY fallback):
-
-1. **Language *(single-choice)*:** `English` or `中文 (Chinese)` — sets the language for the rest of the wizard and persists `language` in `~/.config/orbit/settings.json` so `orbit tui` displays English or Chinese UI chrome (while keeping machine-parsed `state.md` keys English for cross-language compatibility).
-2. **Profile *(single-choice)*:**
-   - **`Full`** *(recommended)* — CLI + native `orbit tui` + all skills.
-   - **`Core`** — CLI + 4 core-lifecycle skills (`create-task`, `bind-task`, `fork-task`, `task-cleaner`).
-   - **`Minimal`** — CLI + router only.
-   - **`Custom`** — opens a **multi-choice skill picker** showing a concise description of every skill.
-3. **Harnesses *(multi-choice)*:** auto-detects installed harnesses (`antigravity`, `pi`, `codex`, `claude-code`), installs their skill/prompt adapters, and saves selected harnesses as your default `orbit acp doctor` allowlist.
-4. **Wake Transport *(single-choice)*:** auto-detects installed terminal multiplexers (`herdr`, `rex`, `tmux`) and lets you choose `Auto` *(recommended)*, `herdr_pane`, `rex_block`, `tmux_pane` (live same-session wake), `acp` (headless JSON-RPC), or `external_card` (manual). Change anytime via `orbit transport use <backend>` or `orbit install --global --transport <backend>`.
-5. **UI / TUI *(single-choice)*:** `Native orbit tui` *(recommended)*, `Native orbit tui + tmux popup shortcut`, or `CLI only`.
-6. **Confirm:** `Install`, `Dry-run` preview, `Back`, or `Cancel`.
+- If `~/.config/orbit/settings.json` already exists, you get a 1-step prompt to **Keep existing config & refresh** (fast, 1 keypress) or **Reconfigure**. Likewise, `install.sh` automatically skips redundant re-downloads if the exact release version is already installed (pass `--force` to reinstall, or `orbit install --global --refresh` to refresh skills non-interactively).
+- On a fresh machine (or when you pick **Reconfigure**), Orbit leads with a **1-confirmation Recommended Setup** screen in your detected language (`core` skills, detected harnesses, `orbit tui`, `auto` wake transport, and `auto-wake` default):
+  - **`[1] Install recommended setup`** *(press `Enter` — 1 confirmation and you're done!)*
+  - **`[2] Customize step-by-step`** — opens the full 6-step TTY wizard (`--ascii` & piped non-TTY fallback supported) to customize:
+    1. **Language *(single-choice)*:** `English` or `中文 (Chinese)` — sets the language for the rest of the wizard and persists `language` in `~/.config/orbit/settings.json` so `orbit tui` displays English or Chinese UI chrome (while keeping machine-parsed `state.md` keys English for cross-language compatibility).
+    2. **Profile *(single-choice)*:** `Full` (CLI + `orbit tui` + all skills), `Core` (4 core-lifecycle skills), `Minimal` (CLI + router only), or `Custom` (multi-choice skill picker).
+    3. **Harnesses *(multi-choice)*:** auto-detects installed harnesses (`antigravity`, `pi`, `codex`, `claude-code`), installs their skill/prompt adapters, and saves selected harnesses as your default `orbit acp doctor` allowlist.
+    4. **Wake Transport *(single-choice)*:** auto-detects installed terminal multiplexers (`herdr`, `rex`, `tmux`) and lets you choose `Auto` *(recommended)*, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, or `external_card`. Change anytime via `orbit transport use <backend>`.
+    5. **UI / TUI *(single-choice)*:** `Native orbit tui` *(recommended)*, `Native orbit tui + tmux popup shortcut`, or `CLI only`.
+    6. **Confirm:** `Install`, `Dry-run` preview, `Back`, or `Cancel`.
+  - **`[3] Cancel`**
 
 ### Non-interactive install examples
 
@@ -99,9 +97,19 @@ For a complete breakdown of every global and per-repo config file (`settings.jso
 
 ---
 
-## 3. Initialize a repository (`orbit init`)
+## 3. Start right away in any project (`orbit tui` or `orbit init`)
 
-`orbit init` works in **any** directory — a regular Git repository, a linked Git worktree, or a plain non-Git folder:
+Right after installing, just `cd` into **any** directory — a regular Git repository, a linked Git worktree, or a plain non-Git folder — and launch **`orbit tui`**:
+
+```bash
+cd /path/to/your-repo
+orbit tui
+```
+
+- If the directory is not initialized yet, `orbit tui` shows a native **Workspace Init** popup — press **`Enter`** to run `orbit init` automatically (or `Esc` to exit with zero files written).
+- Immediately after, `orbit tui` checks `orbitd` health (1-key `Enter` to start) and on an empty board lets you press **`n`** to create your first task.
+
+**CLI-only or headless setups** can initialize directly with `orbit init`:
 
 ```bash
 cd /path/to/your-repo
@@ -113,10 +121,10 @@ orbit init
 - Creates `ORBIT.md` (project index) and `.orbit/` (canonical task storage shared across linked Git worktrees) in ~1 second.
 - Adds local Git exclude rules when inside a Git repo so `.orbit/` and `ORBIT.md` stay untracked by default.
 - Pass `--vendor` if you also want standalone Python `.orbit/tools/coord.py` + `coord_lib/` bundled inside the repo.
-- Run `orbit doctor --format text` anytime for a strictly read-only health check.
+- Run `orbit doctor` anytime for a strictly read-only health check (prints readable text on a TTY; pass `--format json` for scripts).
 
-!!! warning "Run `orbit init` before `orbit init-task` in non-Git folders"
-    If you run `orbit init-task` inside a plain empty directory (like `~/orbit-test`) before running `orbit init`, Orbit will stop with `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`. Run `orbit init` once in that folder and retry.
+!!! warning "Using CLI commands directly in non-Git folders"
+    If you skip `orbit tui` and run `orbit init-task` directly inside an uninitialized plain directory (like `~/orbit-test`), Orbit stops with `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`. Either open `orbit tui` (which offers to run `orbit init` for you) or run `orbit init` once first.
 
 !!! tip "Open a fresh agent session"
     After installing or updating skills/routers, reload your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex / Claude Code:** start a new session) and open a **fresh session** for real project work.
