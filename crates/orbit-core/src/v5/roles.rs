@@ -487,6 +487,7 @@ fn format_yaml_scalar(val: &str) -> String {
         ])
         || val.contains(": ")
         || val.contains(" #")
+        || val.contains("\t#")
         || val.contains('"');
     if needs_quotes {
         let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
@@ -520,6 +521,12 @@ pub fn render_role_markdown(
     if !body.is_empty() {
         out.push_str(body);
         out.push('\n');
+    }
+    if out.len() as u64 > MAX_ROLE_FILE_BYTES {
+        return Err(OrbitError::invalid(format!(
+            "rendered ROLE.md exceeds {MAX_ROLE_FILE_BYTES} bytes ({} bytes); keep role brief concise",
+            out.len()
+        )));
     }
     Ok(out)
 }
@@ -1059,6 +1066,47 @@ mod tests {
         .unwrap();
         let reg2 = RoleRegistry::load_with_global_dir(&root, None, Some(&global_dir)).unwrap();
         assert!(reg2.resolve_bindable("scout:1").is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oversized_role_brief_rejected_before_writing_and_tab_hash_round_trips() {
+        let root = tmp_root("bounds");
+        let global_dir = root.join("global-roles");
+
+        // Tab + '#' in description must survive YAML scalar round-trip losslessly.
+        let desc = "Audit PRs\t#security checks";
+        let spec = register_role_file(
+            &root,
+            RoleScope::Repo,
+            None,
+            Some(&global_dir),
+            "sec_audit",
+            desc,
+            "Verify boundaries.",
+        )
+        .unwrap();
+        assert_eq!(spec.description, desc);
+        let reg = RoleRegistry::load_with_global_dir(&root, None, Some(&global_dir)).unwrap();
+        assert_eq!(reg.get("sec_audit").unwrap().description, desc);
+
+        // Oversized >32 KiB brief must fail BEFORE writing an unreadable ROLE.md.
+        let huge_brief = "x".repeat((MAX_ROLE_FILE_BYTES as usize) + 64);
+        let err = register_role_file(
+            &root,
+            RoleScope::Repo,
+            None,
+            Some(&global_dir),
+            "oversized_role",
+            "Too big",
+            &huge_brief,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("exceeds"));
+        assert!(!root.join(".orbit/roles/oversized_role/ROLE.md").exists());
+        // Registry remains readable afterwards.
+        assert!(RoleRegistry::load_with_global_dir(&root, None, Some(&global_dir)).is_ok());
 
         let _ = fs::remove_dir_all(&root);
     }

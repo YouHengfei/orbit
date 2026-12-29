@@ -44,6 +44,7 @@ pub struct DeferredWakeInfo {
     pub ticket_id: String,
     pub task_id: String,
     pub target_role: String,
+    pub target_seat: Option<String>,
     pub reason: String,
     pub detail: String,
     pub deferred_since_ms: Option<u64>,
@@ -258,6 +259,7 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
                     ticket_id: rec.ticket_id.clone(),
                     task_id: rec.task_id.clone(),
                     target_role: rec.target_role.clone(),
+                    target_seat: rec.session_id.clone(),
                     reason,
                     detail,
                     deferred_since_ms: rec.deferred_since_ms,
@@ -399,12 +401,22 @@ pub fn compute_task_live_runtime(
             rt.all_deferred_wakes.insert(all_key, dw.clone());
         }
         if task_id.is_none_or(|t| t == dw.task_id) {
+            let defer_key = dw
+                .target_seat
+                .as_deref()
+                .and_then(|ts| {
+                    sessions
+                        .iter()
+                        .find(|s| s.session_id == ts || s.seat_key() == ts)
+                        .map(SessionRecord::seat_key)
+                })
+                .unwrap_or_else(|| dw.target_role.clone());
             let replace = rt
                 .deferred_wakes
-                .get(&dw.target_role)
+                .get(&defer_key)
                 .is_none_or(|cur| dw.sort_key() >= cur.sort_key());
             if replace {
-                rt.deferred_wakes.insert(dw.target_role.clone(), dw.clone());
+                rt.deferred_wakes.insert(defer_key, dw.clone());
             }
         }
     }

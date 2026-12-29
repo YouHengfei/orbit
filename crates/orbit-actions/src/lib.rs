@@ -763,7 +763,7 @@ fn retire_pending_wakes_as_superseded(
         .read_inbox(role)?
         .into_iter()
         .filter(|m| {
-            m.kind == "wake"
+            (m.kind == "wake" || (task_is_terminal && m.kind == "notify"))
                 && m.task_id == task_id
                 && (task_is_terminal || !m.force)
                 && (task_is_terminal

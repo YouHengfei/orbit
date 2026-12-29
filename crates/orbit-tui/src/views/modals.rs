@@ -404,7 +404,18 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 let seat_desc = state
                     .selected_task_sessions
                     .iter()
-                    .find(|s| s.seat_key() == *role || s.role == *role)
+                    .find(|s| s.seat_key() == *role)
+                    .or_else(|| {
+                        if role.contains(':') {
+                            return None;
+                        }
+                        let mut matches = state
+                            .selected_task_sessions
+                            .iter()
+                            .filter(|s| s.role == *role);
+                        let first = matches.next()?;
+                        matches.next().is_none().then_some(first)
+                    })
                     .map(|s| {
                         format!(
                             "{} [{}] ({})",
