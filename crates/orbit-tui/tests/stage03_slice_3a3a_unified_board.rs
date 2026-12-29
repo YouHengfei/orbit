@@ -25,6 +25,8 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 
+mod common;
+
 struct TempRoot {
     dir: PathBuf,
 }
@@ -245,6 +247,7 @@ fn new_state(root: &Path, task_id: &str, ascii: bool, w: u16, h: u16) -> AppStat
 
 #[test]
 fn top_bar_adaptive_two_row_underline_and_border_mode_auto() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("topbar_border");
     seed_v5_task(tmp.path(), "modern_task");
     let mut state = new_state(tmp.path(), "modern_task", false, 120, 30);
@@ -303,6 +306,7 @@ fn top_bar_adaptive_two_row_underline_and_border_mode_auto() {
 
 #[test]
 fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_diff() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("rail_single_sidebar");
     seed_v5_task(tmp.path(), "explore_task");
     fs::write(tmp.path().join("lib.rs"), "pub fn hi() {}\n").unwrap();
@@ -376,6 +380,7 @@ fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_di
 
 #[test]
 fn unified_board_dedupes_state_md_reverses_handoffs_and_toggles_done_slices() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("dedupe");
     seed_v5_task(tmp.path(), "dedupe_task");
 
@@ -420,6 +425,7 @@ fn unified_board_dedupes_state_md_reverses_handoffs_and_toggles_done_slices() {
 
 #[test]
 fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("live_runtime");
     let root = tmp.path();
     // Create a clean `ready` task (no running slices) so effects/inbox/PID drive activity cleanly.
@@ -757,11 +763,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     let cfg_dir = root.join(".test_global_cfg");
     fs::create_dir_all(&cfg_dir).unwrap();
     // Isolate global settings so test never reads/writes the developer's ~/.config/orbit.
-    let prev_cfg = std::env::var_os("ORBIT_CONFIG_DIR");
-    // SAFETY: scoped test-only env override restored before returning.
-    unsafe {
-        std::env::set_var("ORBIT_CONFIG_DIR", &cfg_dir);
-    }
+    let _cfg_env = common::EnvGuard::set("ORBIT_CONFIG_DIR", &cfg_dir);
 
     // 0. Brand-new `orbit init` workspace with 0 tasks -> `v5_active` is false before first task,
     //    yet default wake mode is `auto-wake`, so startup check MUST prompt (never auto-start).
@@ -941,18 +943,11 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     let mut after_never = new_state(root, "ao_task", false, 140, 34);
     assert!(after_never.check_startup_daemon_health().is_empty());
     assert!(after_never.modal.is_none());
-
-    // Restore env.
-    unsafe {
-        match prev_cfg {
-            Some(v) => std::env::set_var("ORBIT_CONFIG_DIR", v),
-            None => std::env::remove_var("ORBIT_CONFIG_DIR"),
-        }
-    }
 }
 
 #[test]
 fn board_scroll_clamps_to_max_and_status_bar_chips_are_clickable() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("scroll_chips");
     seed_v5_task(tmp.path(), "scroll_task");
     // Write a long stage file so scrolling has a clear Top -> % -> Bot range.
@@ -1009,6 +1004,7 @@ fn board_scroll_clamps_to_max_and_status_bar_chips_are_clickable() {
 
 #[test]
 fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("state_highlights");
     seed_v5_task(tmp.path(), "color_task");
 
@@ -1077,6 +1073,7 @@ fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
 
 #[test]
 fn board_rail_fold_icon_updates_live_and_spacing_skips_spacers() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("rail_fold");
     seed_v5_task(tmp.path(), "fold_task");
 
@@ -1164,6 +1161,7 @@ fn board_rail_fold_icon_updates_live_and_spacing_skips_spacers() {
 
 #[test]
 fn multi_task_rail_keeps_stage_badges_header_ratios_and_assets_count() {
+    let _env = common::read_env();
     let tmp = TempRoot::new("multi_task_rail");
     let root = tmp.path();
     seed_v5_task(root, "task_a");
@@ -1238,6 +1236,7 @@ fn multi_task_rail_keeps_stage_badges_header_ratios_and_assets_count() {
 
 #[test]
 fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
+    let _env = common::read_env();
     use std::process::Command;
 
     let tmp = TempRoot::new("tui_worktree_vis");
@@ -1417,11 +1416,7 @@ fn startup_workspace_init_modal_only_opens_for_uninitialized_directories() {
     let uninit = tmp.path().join("fresh_project");
     fs::create_dir_all(&uninit).unwrap();
     let root = uninit.as_path();
-    let prev_cfg = std::env::var_os("ORBIT_CONFIG_DIR");
-    // SAFETY: scoped test-only env override restored before returning.
-    unsafe {
-        std::env::set_var("ORBIT_CONFIG_DIR", &cfg_dir);
-    }
+    let _cfg_env = common::EnvGuard::set("ORBIT_CONFIG_DIR", &cfg_dir);
 
     // 1. Uninitialized plain directory -> WorkspaceInit popup opens on interactive !readonly startup.
     let status = load_status_auto(root).unwrap();
@@ -1525,13 +1520,4 @@ fn startup_workspace_init_modal_only_opens_for_uninitialized_directories() {
         "already-initialized workspace must NEVER open WorkspaceInit modal"
     );
     assert!(state_inited.modal.is_none());
-
-    // SAFETY: restore previous env value.
-    unsafe {
-        if let Some(v) = prev_cfg {
-            std::env::set_var("ORBIT_CONFIG_DIR", v);
-        } else {
-            std::env::remove_var("ORBIT_CONFIG_DIR");
-        }
-    }
 }
