@@ -531,16 +531,17 @@ pub fn build_ticket_prompt_with_suffix(
         format!(" (rev {rev_short})")
     };
     let clean_suffix = team_suffix
-        .map(str::trim_end)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| {
+        .and_then(|s| {
             let single = s.split_whitespace().collect::<Vec<_>>().join(" ");
-            let normalized = if single.starts_with('|') {
-                format!(" {single}")
+            let body = single.trim_start_matches('|').trim();
+            if body.is_empty() {
+                None
             } else {
-                format!(" | {single}")
-            };
-            truncate_single_line(&normalized, 65)
+                // Keep leading " | " outside truncate_single_line, which strips leading whitespace.
+                Some(format!(" | {}", truncate_single_line(body, 62)))
+            }
         });
     let suffix_len = clean_suffix
         .as_deref()
@@ -783,6 +784,40 @@ mod tests {
         assert_eq!(
             build_wake_prompt("demo", "planner", "executor/pi-1", "Ping", ""),
             "[Orbit wake task=demo role=planner from=executor/pi-1] Read .orbit/tasks/demo/state.md — Ping"
+        );
+    }
+
+    #[test]
+    fn team_suffix_preserves_leading_space_and_240_char_cap() {
+        let prompt = build_ticket_prompt_with_suffix(
+            "notify",
+            "dogfood_auth",
+            "planner",
+            "tracker/t1",
+            "Joined task as tracker (tracker/t1)",
+            "1c149a87e20f3325",
+            Some(" | Team: +tracker (see ## Team)"),
+        );
+        assert!(
+            prompt.ends_with("Joined task as tracker (tracker/t1) | Team: +tracker (see ## Team)"),
+            "expected preserved space before | Team suffix, got: {prompt}"
+        );
+        assert!(prompt.chars().count() <= 240);
+
+        let long_summary = "Detailed summary ".repeat(20);
+        let bounded = build_ticket_prompt_with_suffix(
+            "wake",
+            "dogfood_auth",
+            "planner",
+            "executor/b1",
+            &long_summary,
+            "1c149a87e20f3325",
+            Some(" | Team: +reviewer:security (see ## Team)"),
+        );
+        assert!(bounded.chars().count() <= 240);
+        assert!(
+            bounded.ends_with(" | Team: +reviewer:security (see ## Team)"),
+            "expected suffix preserved with space on truncation, got: {bounded}"
         );
     }
 }

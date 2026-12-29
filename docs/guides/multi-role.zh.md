@@ -106,7 +106,7 @@ orbit slice upsert --task auth_v2 --slice web \
 
 ## 3. 显式调度：`orbit handoff --to` 对比 `orbit notify --to`
 
-Orbit 将**移交归属**与**并行提醒**彻底分离——两者均显式指定目标（不做自动事件订阅，避免唤醒风暴）：
+Orbit 将**移交归属**与**并行提醒**彻底分离——两者均采用显式路由（不做自动事件订阅，避免唤醒风暴）；`handoff` 可从 `--next` 推导目标（`--to` 可选），而 `notify` 始终要求显式 `--to`：
 
 | 原语 | 是否改变 `State` / `Next`？ | 适用场景 |
 |---|---|---|
@@ -144,9 +144,9 @@ orbit notify --task auth_v2 --by planner/p1 --to reviewer:security \
    | planner | Scope, design, plans, core code, task splits, or final acceptance |
    | reviewer:security | Auth, permissions, token handling, or security-sensitive diffs |
    ```
-2. **本地已读快照 `roster-seen/<seat>.json`（不污染修订号）：** 仅哈希同伴的 `seat_key`、`role` 与 `ROLE.md` 的 `description`，忽略上下线抖动、PID 或换模型噪声。
+2. **本地已读快照 `roster-seen/<seat>.json`（不污染修订号，slot 使用 `.` 分隔，如 `roster-seen/executor.ui.json`）：** 仅哈希同伴的 `seat_key`、`role` 与 `ROLE.md` 的 `description`，忽略上下线抖动、PID 或换模型噪声。
    - `orbitd` 下次向该席位投递唤醒/通知时，会在 240 字符上限内完整保留 `| Team: +reviewer:security (see ## Team)` 后缀，且**只在确认 `EffectStatus::Delivered` 后**更新快照（被 defer 时不丢失提醒）。
-   - 执行 `handoff`、`notify`、`slice upsert` 等写命令时，CLI 会在输出末尾附带 `Team changed: ...`（JSON 附带 `team_delta`）并落盘快照。
+   - 执行 `handoff`、`notify` 时，CLI 会在文本末尾附带 `Team changed: ...`（JSON 同时附带 `team_delta`）；`slice upsert` 在其 JSON 输出中返回 `team_delta`；三者均会落盘快照。
    - 只读命令 `orbit status --task <id> --role <r>` 仅展示 `Team note: ...`，**绝不写磁盘或拿写锁**。
 3. **按需即时通知：** `orbit bind` 默认静默，避免连续绑定多个窗格时白跑轮次；需要立刻让在线 Planner 重新分工时，传入 **`--notify`**（或在无参交互式 `orbit bind` 向导中确认 `y`）。
 

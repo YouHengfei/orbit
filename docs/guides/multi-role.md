@@ -106,7 +106,7 @@ orbit slice upsert --task auth_v2 --slice web \
 
 ## 3. Explicit routing: `orbit handoff --to` vs. `orbit notify --to`
 
-Orbit separates **ownership transfer** from **parallel pings** — both require explicit targets (no autonomous event-subscription storms):
+Orbit separates **ownership transfer** from **parallel pings** — both use explicit routing (no autonomous event-subscription storms); `handoff` can infer the target from `--next` (optional `--to`), while `notify` always requires `--to`:
 
 | Primitive | Mutates `State` / `Next`? | When to use |
 |---|---|---|
@@ -144,9 +144,9 @@ When a specialist binds mid-task, Orbit keeps Planner and peers aware **without*
    | planner | Scope, design, plans, core code, task splits, or final acceptance |
    | reviewer:security | Auth, permissions, token handling, or security-sensitive diffs |
    ```
-2. **Per-seat `roster-seen/<seat>.json` snapshots (non-revisioned):** Tracks which peer seats and `ROLE.md` descriptions each seat last saw (ignoring liveness/PID/model noise).
+2. **Per-seat `roster-seen/<seat>.json` snapshots (non-revisioned, dot slot separator e.g. `roster-seen/executor.ui.json`):** Tracks which peer seats and `ROLE.md` descriptions each seat last saw (ignoring liveness/PID/model noise).
    - When `orbitd` delivers the seat's next wake/notify, it appends a compact suffix (`| Team: +reviewer:security (see ## Team)`) within the 240-char prompt limit and commits the snapshot **only after `EffectStatus::Delivered`**.
-   - On CLI write commands (`handoff`, `notify`, `slice upsert`), Orbit prints a 1-line `Team changed: ...` notice (and optional `team_delta` in JSON) and commits the snapshot.
+   - On `handoff` and `notify`, Orbit prints a 1-line `Team changed: ...` notice (and optional `team_delta` in JSON); `slice upsert` includes `team_delta` in its JSON output; all commit the snapshot.
    - Read-only `orbit status --task <id> --role <r>` reports `Team note: ...` **without** modifying disk or acquiring write locks.
 3. **Opt-in immediate ping:** `orbit bind` stays silent by default (zero wasted turns while setting up panes). Pass **`--notify`** on `orbit bind` (or answer `y` in the interactive bare `orbit bind` wizard) to ping a live `planner` immediately.
 
