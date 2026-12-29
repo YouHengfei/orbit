@@ -217,7 +217,7 @@ jobs:
               if ($LASTEXITCODE -ne 0 -or $SessDirect.Count -lt 1 -or $SessDirect[0].session_id -ne "win_sess_existing") {
                 throw "orbit acp sessions (pi-acp.cmd) failed: $($SessDirect | ConvertTo-Json -Compress)"
               }
-              $BindNew = (& $InstalledBin bind --task win_smoke --role executor --transport acp --harness pi --new-session | Out-String) | ConvertFrom-Json
+              $BindNew = (& $InstalledBin bind --task win_smoke --role executor --session executor/pi-acp --transport acp --harness pi --new-session | Out-String) | ConvertFrom-Json
               if ($LASTEXITCODE -ne 0 -or $BindNew.acp_session_id -ne "win_sess_new") {
                 throw "orbit bind --transport acp --new-session failed: $($BindNew | ConvertTo-Json -Compress)"
               }
