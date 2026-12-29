@@ -27,7 +27,7 @@
 
 ```bash
 # macOS / Linux（下载二进制并启动中英文向导；之后随时可用 `orbit install --global` 重配）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
 # Windows PowerShell（自动将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH）：
 #   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 

@@ -4,6 +4,37 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.6] - 2026-12-29
+
+Windows compatibility & CI hardening (PR #34), `trust.json` gate sunset, wake coalescing & superseding hardening, permanent `orbitd · auto-wake` TUI control bar with startup health check modal, TUI visual declutter, and simplified 4-step onboarding:
+
+### Added
+- **Permanent Bottom `orbitd · auto-wake` Status Bar & Startup Health Check Modal (`orbit-tui`):**
+  - Pinned project-level daemon health (`● orbitd` / `⚠ orbitd off` / `⚠ orbitd stale`) and focused task wake mode (`auto-wake X/Y` / `manual`) permanently side-by-side in the bottom-left status bar across all 4 tabs (`Board`, `Live`, `Files`, `Diff`), both directly clickable (`Ctrl-P` also exposes `Start/Stop orbitd daemon`).
+  - Added `<1ms` startup `orbitd` health scan on `orbit tui` launch that opens a 1-key **`orbitd Health Check`** modal (`[Enter]` Start background / `[Esc]` Keep stopped) when active `auto-wake` tasks, stale PIDs, or queued wakes exist (never nags in `--readonly` or pure `manual` repos).
+  - Upgraded all TUI modals with a full-screen dimmed backdrop scrim, double-line bold borders, filled title badges, and elevated interior surface contrast (`theme.modal_surface_style()`).
+- **`auto-wake` Primary Naming & Optional `orbit mode --by` (`orbit-core`, `orbit-cli`, `orbit-tui`, `skills`, `docs`):**
+  - Adopted **`auto-wake`** as the user-facing name for automatic wake mode (keeping `always-on` / `always_on` as full backward-compatible CLI flags, serde aliases, and wire JSON values).
+  - Made `orbit mode --by` optional (defaulting to `human`) so switching modes is simply `orbit mode --task <id> --execution auto-wake|manual`.
+- **Wake Coalescing, Pre-Injection Superseding, `--force` Wake & Deferred Visibility (`orbit-actions`, `orbitd`, `orbit-cli`, `orbit-tui`, `docs`):**
+  - Scoped wake coalescing and per-seat lanes by `(task_id, target_role, target_seat)` so stale queued wakes retire as `Superseded` with zero tokens spent, added `orbit wake --force` to bypass soft draft/busy deferrals while preserving fail-closed guards, surfaced deferred wake status on Board & Live, and added EN/ZH `Wake-Up Mechanics` docs (`docs/transport/wake-up.{md,zh.md}`).
+- **Windows CI & Installer PATH Support (`.github/workflows/ci.yml`, `scripts/install.ps1`, `crates/orbit-cli/build.rs`):**
+  - Added `windows-smoke` CI job (`windows-latest`), 8 MiB Windows MSVC main-thread stack (`build.rs`) preventing debug stack overflows, automatic `%LOCALAPPDATA%\orbit\bin` User `PATH` registration in `scripts/install.ps1`, and bind verification in `/create-task` & `/bind-task`.
+- **Simplified 4-Step EN/ZH Onboarding (`README*`, `QUICKSTART*`, `docs/`):**
+  - Streamlined quick-start guides to 4 steps (`orbit tui` startup check replaces manual `orbit daemon start`), synced all annotated TUI SVGs, and unified EN/ZH terminology across all onboarding and reference pages.
+
+### Changed
+- **Sunset `trust.json` Execution Gate (`orbit-core`, `orbit-cli`, `orbitd`, `orbit-tui`, `skills`, `docs`):**
+  - Removed `~/.config/orbit/trust.json` as an automation blocker (`orbit trust` kept as a hidden deprecated no-op); explicitly running a task in `auto-wake` mode IS your automation consent, while executable/socket path overrides (`backends.*.bin`, `backends.*.socket`) remain strictly global-only in `~/.config/orbit/settings.json`.
+- **Decluttered `orbit tui` Chrome & 2-Level `WORKTREES` Rail (`orbit-tui`):**
+  - Simplified the Top Bar to only the high-contrast focused task pill (`[ ◐ task ]`, plus red `⚠ missing ws` if broken), removed redundant `Board · state · ✓ CAS OK` from the bottom bar (retaining non-OK badges like `READONLY`/`CAS STALE`), removed `M mode · W wake · U unbind` from the `Role Seat Roster` header, and trimmed `state.md` Board header clutter (`protected`/`Top`/`[main]`/`shared`/path).
+  - Upgraded the `WORKTREES` rail section to a 2-level indented tree (branch + right-aligned count on Level 1, clickable per-task rows on Level 2) so long task IDs never truncate on a single line.
+
+### Fixed
+- **Windows Verbatim Canonical Root Normalization (`orbit-core` — PR #34):** Accepted equivalent Windows `\\?\` verbatim and standard root prefixes cleanly across storage, sessions, and `RUNNER~1` short-path temp dirs.
+- **ACP Permission `working → review` Triage & Board Polish (`orbit-tui`):**
+  - Pending `acp_permission` Decision Cards now flip paused ACP roles from `working`/`running` to amber **`review`** under `NEEDS YOU`, stay scoped cleanly inside Tab `2` (`Live`) with a compact `[PERM · 2 Live]` badge on the paused seat row, highlight seat transport protocols (`acp`, `rex_block`, `herdr_pane`, `tmux_pane`, `pi_rpc`), fix `Active Slices (active_count)` header counts, and display **both `## Decisions` and `## Handoffs` newest-first** in the TUI Board overview (keeping on-disk `state.md` append-only).
+
 ## [0.3.5] - 2026-12-27
 
 Parallel task worktree isolation & collision safety (PR #24), self-update skill-refresh hardening, and revamped onboarding & roadmap documentation:

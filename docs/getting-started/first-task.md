@@ -56,7 +56,7 @@ Run the one-command installer — it verifies `SHA256SUMS`, installs `orbit`, an
 === "macOS / Linux"
 
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
     ```
 
 === "Windows (PowerShell)"
@@ -67,7 +67,7 @@ Run the one-command installer — it verifies `SHA256SUMS`, installs `orbit`, an
 
     *Note:* Installs `orbit.exe` to `%LOCALAPPDATA%\orbit\bin` and adds it to your User `PATH` automatically (open a new PowerShell window if `orbit` is not recognized yet).
 
-*What you should see:* `✓ Orbit global install complete (v0.3.5)` listing your configured harnesses, transports, and skills.
+*What you should see:* `✓ Orbit global install complete (v0.3.6)` listing your configured harnesses, transports, and skills.
 
 Now reload skills in your coding-agent harness so **`/create-task`** and **`/bind-task`** are available:
 

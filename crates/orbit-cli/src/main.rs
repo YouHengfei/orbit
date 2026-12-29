@@ -565,7 +565,7 @@ enum Commands {
         /// Force re-download and reinstall even if already on the target version
         #[arg(long)]
         force: bool,
-        /// Release tag to fetch online (e.g. v0.3.5; defaults to latest when --source-dir is omitted)
+        /// Release tag to fetch online (e.g. v0.3.6; defaults to latest when --source-dir is omitted)
         #[arg(long)]
         version: Option<String>,
         /// GitHub repository for online release downloads (defaults to ORBIT_RELEASE_REPO or orbit-harness/orbit)

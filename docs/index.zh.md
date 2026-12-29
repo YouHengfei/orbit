@@ -17,7 +17,7 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有�
 === "macOS / Linux"
 
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
     ```
 
 === "Windows（PowerShell）"
@@ -28,7 +28,7 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有�
 
     *提示：* 自动将 `orbit.exe` 安装到 `%LOCALAPPDATA%\orbit\bin` 并写入用户 `PATH`（若当前终端未识别 `orbit`，重开一个 PowerShell 窗口即可）。
 
-*你应该看到：* `✓ Installed orbit (...)`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.5）`。
+*你应该看到：* `✓ Installed orbit (...)`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.6）`。
 
 *需要升级或卸载？* 直接查看 [更新与卸载](getting-started/update-uninstall.md)（`orbit update` / `orbit uninstall` 或 `scripts/update.sh` / `scripts/uninstall.sh`）。
 

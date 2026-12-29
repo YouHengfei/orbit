@@ -56,7 +56,7 @@
 === "macOS / Linux"
 
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
     ```
 
 === "Windows（PowerShell）"
@@ -67,7 +67,7 @@
 
     *提示：* 自动将 `orbit.exe` 安装到 `%LOCALAPPDATA%\orbit\bin` 并写入用户 `PATH`（若当前终端未识别 `orbit`，重开一个 PowerShell 窗口即可）。
 
-*你应该看到：* `✓ Orbit 全局安装完成（v0.3.5）`，并列出已配置的 Harness、传输协议与技能。
+*你应该看到：* `✓ Orbit 全局安装完成（v0.3.6）`，并列出已配置的 Harness、传输协议与技能。
 
 按你使用的 Harness 重载技能，使 **`/create-task`** 与 **`/bind-task`** 生效：
 

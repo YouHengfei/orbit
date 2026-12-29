@@ -17,7 +17,7 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
 === "macOS / Linux"
 
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
     ```
 
 === "Windows (PowerShell)"
@@ -28,7 +28,7 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
 
     *Note:* Installs `orbit.exe` to `%LOCALAPPDATA%\orbit\bin` and adds it to your User `PATH` automatically (open a new PowerShell window if `orbit` is not recognized yet).
 
-*What you should see:* `✓ Installed orbit (...)`, followed by the interactive setup wizard and `✓ Orbit global install complete (v0.3.5)`.
+*What you should see:* `✓ Installed orbit (...)`, followed by the interactive setup wizard and `✓ Orbit global install complete (v0.3.6)`.
 
 *Upgrading or removing Orbit later?* See [Update & Uninstall](getting-started/update-uninstall.md) (`orbit update` / `orbit uninstall` or `scripts/update.sh` / `scripts/uninstall.sh`).
 

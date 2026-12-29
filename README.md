@@ -27,7 +27,7 @@ Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongs
 
 ```bash
 # macOS / Linux (installs binary + launches guided EN/ZH setup; re-run anytime via `orbit install --global`):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.5
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.6
 # Windows PowerShell (also adds %LOCALAPPDATA%\orbit\bin to your User PATH):
 #   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
