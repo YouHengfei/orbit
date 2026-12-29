@@ -15,8 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use orbit_actions::{
     ClaimAction, HandoffAction, NotifyAction, NotifyOutcome, RegisterRoleAction, RetireSeatAction,
-    RoleStatusAction, WakeTriggerPolicy, bind_seat, claim, handoff, list_roles, notify_seat,
-    register_role, restore_role, retire_role, retire_seat, show_role,
+    RoleStatusAction, WakeOutcome, WakeTriggerPolicy, bind_seat, claim, handoff, list_roles,
+    notify_seat, register_role, restore_role, retire_role, retire_seat, show_role,
 };
 use orbit_core::effects::EffectJournal;
 use orbit_core::storage::{CreateTaskRequest, EventQuery, JsonlDirStorage, OpenMode, Storage};
@@ -551,4 +551,67 @@ fn role_registry_wrappers_register_list_show_retire_and_restore() {
         missing.details.get("code").and_then(|v| v.as_str()),
         Some("role_not_registered")
     );
+}
+
+#[test]
+fn sibling_seat_handoff_wakes_and_retire_ignores_non_owner_session_mention() {
+    let fixture = Fixture::new("sibling_handoff_retire");
+    fixture.seed_task("demo");
+    fixture.bind_seat("demo", "executor:backend", "executor:backend/pi-1");
+    fixture.bind_seat("demo", "executor:ui", "executor:ui/pi-2");
+
+    // 1. Sibling seat `executor:backend` handing off to `executor:ui` must auto-wake `executor:ui`.
+    let out = handoff(
+        &fixture.root,
+        HandoffAction {
+            task_id: "demo".to_string(),
+            actor: "executor:backend/pi-1".to_string(),
+            msg: "Backend API ready for UI wiring".to_string(),
+            expected_revision: None,
+            state: Some(WorkState::Ready),
+            stage: None,
+            next: Some("executor:ui — wire frontend".to_string()),
+            blocked_by: None,
+            decisions: Vec::new(),
+            op_id: None,
+            inbox_target_role: None,
+            wake_policy: WakeTriggerPolicy::AutoAlwaysOn,
+            next_role: None,
+            trust_file: None,
+        },
+        2.0,
+    )
+    .expect("sibling handoff succeeds");
+    assert!(matches!(
+        out.wake,
+        WakeOutcome::Enqueued {
+            ref target_role,
+            ref session_id,
+            ..
+        } if target_role == "executor" && session_id == "executor:ui/pi-2"
+    ));
+
+    // 2. When `Next` is owned by `planner` and merely mentions `executor:backend/pi-1` in prose,
+    //    retiring `executor:backend` must succeed without false `seat_owns_next`.
+    fixture.set_next(
+        "demo",
+        "executor:ui/pi-2",
+        "planner — review work from executor:backend/pi-1",
+    );
+
+    let retired = retire_seat(
+        &fixture.root,
+        RetireSeatAction {
+            task_id: "demo".to_string(),
+            actor: "planner/p1".to_string(),
+            seat: "executor:backend".to_string(),
+            new_next: None,
+            release_claims: false,
+            force: false,
+        },
+        2.0,
+    )
+    .expect("planner-owned Next mentioning retired seat in prose must not block retirement");
+    assert_eq!(retired.seat_key, "executor:backend");
+    assert_eq!(retired.new_next, None);
 }

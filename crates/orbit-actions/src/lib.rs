@@ -301,11 +301,9 @@ pub fn handoff(
 
     let inferred_target =
         next_seat_norm.or_else(|| infer_seat_from_next(&cur.next).map(|seat| seat.as_key()));
-    let inferred_base_role = inferred_target
-        .as_deref()
-        .and_then(|t| SeatKey::parse(t).ok())
-        .map(|seat| seat.role);
-    let caller_role = infer_role_from_next(&req.actor);
+    let caller_seat = infer_seat_from_next(&req.actor);
+    let caller_role = caller_seat.as_ref().map(|seat| seat.role.clone());
+    let caller_seat_key = caller_seat.as_ref().map(|seat| seat.as_key());
 
     // Pre-injection race guard: when `caller_role` closes the task or hands ownership away
     // from itself (explicit `--next`/`--next-role` or CAS `--expected`), immediately retire
@@ -313,7 +311,7 @@ pub fn handoff(
     // BEFORE this turn finishes so `orbitd` never delivers a ghost wake after the role goes idle.
     // Preserves `force: true` wakes unless the task is closed, and never touches `in_flight` tickets.
     if let Some(ref role) = caller_role {
-        let moved_ownership_away = inferred_base_role.as_deref() != Some(role.as_str())
+        let moved_ownership_away = inferred_target.as_deref() != caller_seat_key.as_deref()
             && (explicit_next || expected_rev_provided);
         if (cur.state.is_terminal() || moved_ownership_away)
             && let Err(e) = retire_pending_wakes_as_superseded(
@@ -346,8 +344,10 @@ pub fn handoff(
             };
             let auto_target = if cur.execution_mode == ExecutionMode::AlwaysOn && state_allows {
                 inferred_target.filter(|target| {
-                    let target_base = SeatKey::parse(target).ok().map(|seat| seat.role);
-                    caller_role != target_base
+                    let same_seat = caller_seat_key.as_deref() == Some(target.as_str());
+                    let same_bare_role =
+                        !target.contains(':') && caller_role.as_deref() == Some(target.as_str());
+                    !same_seat && !same_bare_role
                 })
             } else {
                 None
@@ -860,31 +860,31 @@ pub fn notify_seat(
     req.msg = clean_summary;
 
     let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
-    let mut task = ro.get_task(&req.task_id)?;
-    if task.state.is_terminal() {
+    let initial_task = ro.get_task(&req.task_id)?;
+    if initial_task.state.is_terminal() {
         return Err(OrbitError::conflict(format!(
             "cannot notify target '{}' on closed task '{}' (state={})",
             req.target,
-            task.task_id,
-            task.state.as_str()
+            initial_task.task_id,
+            initial_task.state.as_str()
         )));
     }
     let sessions = list_sessions(root, Some(&req.task_id))?;
-    // Sync freshest liveness from `.orbit/sessions.json` into the policy snapshot without
-    // overwriting sibling seats (`<role>:<slot>` keyed entries stay distinct).
-    for s in sessions {
-        task.seats.insert(s.seat_key(), s.to_role_seat());
-    }
 
     let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
-    let head_before = task.head_event_id.clone();
-    let (task, event) = rw.apply_notify(NotifyV5Request {
+    let head_before = initial_task.head_event_id.clone();
+    let (mut task, event) = rw.apply_notify(NotifyV5Request {
         task_id: req.task_id.clone(),
         actor: req.actor.clone(),
         target: req.target.clone(),
         msg: req.msg.clone(),
         op_id: req.op_id.clone(),
     })?;
+    // Sync freshest liveness from `.orbit/sessions.json` into the post-notify policy snapshot
+    // without overwriting sibling seats (`<role>:<slot>` keyed entries stay distinct).
+    for s in sessions {
+        task.seats.insert(s.seat_key(), s.to_role_seat());
+    }
     // `op_id` replay returned the original Notify event without mutating state; never enqueue
     // a duplicate inbox ticket.
     if req.op_id.is_some() && task.head_event_id == head_before {
@@ -1032,10 +1032,7 @@ fn next_points_to_retiring_seat(
         .to_ascii_lowercase();
     let first_cleaned =
         first.trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '(' | ')' | '[' | ']'));
-    if first_cleaned == seat_key_str
-        || first_cleaned == session_lower
-        || next.to_ascii_lowercase().contains(&session_lower)
-    {
+    if first_cleaned == seat_key_str || first_cleaned == session_lower {
         return true;
     }
     let Some(token) = infer_seat_from_next(next) else {
