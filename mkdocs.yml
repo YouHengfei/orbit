@@ -77,6 +77,7 @@ plugins:
             Update & Uninstall: 更新与卸载
             Cowork (Multi-Agent): 多 Agent 协同（Cowork）
             Guides: 使用指南
+            Multi-Role Teams & Role Registry: 多角色团队与角色注册表
             Use Cases & Recipes: 典型用例
             Terminal Cockpit (orbit tui): 终端驾驶舱（orbit tui）
             ACP Always-On Wake-Ups: ACP Always-On 自动唤醒
@@ -113,6 +114,7 @@ nav:
       - Update & Uninstall: getting-started/update-uninstall.md
       - Cowork (Multi-Agent): getting-started/cowork.md
   - Guides:
+      - Multi-Role Teams & Role Registry: guides/multi-role.md
       - Use Cases & Recipes: guides/use-cases.md
       - Terminal Cockpit (orbit tui): guides/tui.md
       - ACP Always-On Wake-Ups: guides/acp-always-on.md
