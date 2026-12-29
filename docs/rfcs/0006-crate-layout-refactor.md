@@ -10,9 +10,9 @@
 
 This RFC reorganizes Orbit's Rust workspace into clearer crate and module boundaries without changing user-visible behavior. The agreed refactor adds only one crate, `crates/orbit-termd`, and organizes everything else into folders within existing crates. Orbit stays a single repository containing both `orbitd` and `termd`.
 
-The main workspace currently has 7 crates. Optional PR A (removing SQLite / `orbit-index`) has been **accepted** for the pre-`v0.3.7` refactor, bringing the workspace to 6 crates; adding `orbit-termd` post-`v0.3.7` (PR 6) brings it to 7. These counts exclude the independent desktop workspace and the planned mobile client.
+The main workspace now has 6 crates after Optional PR A removed SQLite / `orbit-index`. Adding `orbit-termd` post-`v0.3.7` (PR 6) brings it to 7. These counts exclude the independent desktop workspace and the planned mobile client.
 
-Removing SQLite (`orbit-index` / `rusqlite`) is **accepted** as Optional PR A before `v0.3.7`. Archiving growing JSONL files (Optional PR B) and creating `orbit-termd` (PR 6) remain **deferred** to post-`v0.3.7` work under [Open Decisions](#11-open-decisions) (with a low-risk pre-`v0.3.7` fix in PR 2 to stop silently swallowing oversized-inbox read errors).
+Removing SQLite (`orbit-index` / `rusqlite`) **landed** as Optional PR A in [PR #39](https://github.com/orbit-harness/orbit/pull/39). Archiving growing JSONL files (Optional PR B) and creating `orbit-termd` (PR 6) remain **deferred** to post-`v0.3.7` work under [Open Decisions](#11-open-decisions). PR 2 also landed the low-risk fix that stopped silently swallowing oversized-inbox read errors.
 
 ## 2. Goals and Non-Goals
 
@@ -36,7 +36,7 @@ Removing SQLite (`orbit-index` / `rusqlite`) is **accepted** as Optional PR A be
 
 ## 3. Current State at v0.3.6
 
-Line counts below are measured at `a9784ef`. Crate totals count Rust files under each crate's `src/`.
+This section records the pre-refactor baseline at `v0.3.6`. The landed layout after [PR #39](https://github.com/orbit-harness/orbit/pull/39) is described in section 4. Line counts below are measured at `a9784ef`. Crate totals count Rust files under each crate's `src/`.
 
 | Crate | Current responsibility | Measured size and observations |
 |---|---|---|
@@ -100,13 +100,13 @@ crates/
     v5/
   orbit-actions/src/lib.rs
   orbit-protocol/src/  no longer depends on orbit-core
-  orbit-index/src/lib.rs   retained unless SQLite removal is accepted
   orbit-cli/src/
     main.rs            argument parsing and dispatch only
     cli.rs             argument definitions
     commands/          one file per command or related group
-                       if SQLite is removed: index becomes search (direct scan)
-    output/            text and JSON output
+    search.rs          direct `.orbit/` scan; replaced the removed SQLite index
+    commands/search.rs search command dispatch
+    output.rs          text and JSON output
     setup/             install, init, update, uninstall, guide
     format.rs  power.rs  v5_detect.rs
   orbit-tui/src/
@@ -130,15 +130,15 @@ ui/
 | `orbit-actions` | Write operations shared by CLI, TUI, and future desktop: `handoff`, `decide`, `claim`, `release`, `answer_card`, `toggle_mode`, `wake_role`, `bind_seat`, `unbind_seat`; deciding whether to queue a wake | UI, background loops, and directly sending wakes | `orbit-core` |
 | `orbit-protocol` | Messages between clients and `termd`, frame encoding, handshake, version checks, capabilities, and multi-client arbitration | Connections, PTYs, storage, and UI; it is not a process | No other Orbit module |
 | `orbitd` | Scheduling, wakes, crash recovery, hooks, remote handshake, and transport adapters | UI, and `termd`'s PTY and screen state | `orbit-core`; planned addition of `orbit-protocol`. Its existing dependency on `orbit-actions` is development-only. |
-| `orbit-cli` | Argument parsing, command dispatch, output, installation, initialization, update, and uninstall | Duplicating write operations | `orbit-core`, `orbit-actions`; optional `orbit-tui`, `orbitd`, and `orbit-index` |
+| `orbit-cli` | Argument parsing, command dispatch, output, installation, initialization, update, uninstall, and direct `orbit search` | Duplicating write operations | `orbit-core`, `orbit-actions`; optional `orbit-tui` and `orbitd` |
 | `orbit-tui` | Board and Live display, keyboard and mouse input, dialogs, installation wizard, selection menus, and localization | Depending on the `orbitd` crate; directly driving tmux, Herdr, Rex, or ACP to send wakes | `orbit-core`, `orbit-actions`; planned addition of `orbit-protocol` |
-| `orbit-index` | Disposable SQLite query cache | Being a source of truth | `orbit-core`. Unchanged by the agreed refactor; removal is proposed but not accepted. |
+| `orbit-index` (removed) | Disposable SQLite query cache at the `v0.3.6` baseline | Being a source of truth | Removed by Optional PR A in PR #39. `orbit search` now scans `.orbit/` directly. |
 | `orbit-termd` (new) | Terminal sessions, PTYs, and multi-client connections | Tasks, `.orbit/` task data, and wake policy | Only `orbit-protocol` |
 | `ui/orbit-app` (planned) | Desktop client combining the `termd` terminal and Orbit task layers | Depending on the `orbitd` crate or running a second scheduler | `orbit-core`, `orbit-actions`, `orbit-protocol`; independent Cargo workspace per RFC 0003 |
 
 ### 4.3 Compile-Time Dependencies
 
-Arrows point from the user to the dependency. Solid arrows are existing dependencies in `v0.3.6`, and dashed arrows are planned dependencies. The dotted style marks the proposed removal of `orbit-index`, which is still an open decision.
+Arrows point from the user to the dependency. Solid arrows are landed dependencies after PR #39, and dashed arrows are planned dependencies. `orbit-index` is omitted because Optional PR A removed it.
 
 ```mermaid
 flowchart TB
@@ -146,7 +146,6 @@ flowchart TB
     TUI["orbit-tui<br/>board, Live, wizard, i18n"]
     ACT["orbit-actions<br/>shared writes; queues wakes"]
     D["orbitd<br/>scheduling, wakes, transport/"]
-    IDX["orbit-index<br/>SQLite cache; removal proposed, not accepted"]
     CORE["orbit-core<br/>task data, locks, settings, wake journal"]
     PROTO["orbit-protocol<br/>messages and handshake"]
     TERM["orbit-termd (planned)<br/>no knowledge of tasks"]
@@ -157,12 +156,10 @@ flowchart TB
     CLI --> ACT
     CLI --> D
     CLI --> CORE
-    CLI -.->|proposed removal| IDX
     TUI --> ACT
     TUI --> CORE
     ACT --> CORE
     D --> CORE
-    IDX -.->|proposed removal| CORE
     TUI -.->|planned| PROTO
     D -.->|planned| PROTO
     TERM -.->|planned| PROTO
@@ -170,12 +167,9 @@ flowchart TB
     APP -.->|planned| CORE
     APP -.->|planned| PROTO
     MOB -.->|planned runtime protocol| PROTO
-
-    classDef proposedRemoval stroke-dasharray: 2 3
-    class IDX proposedRemoval
 ```
 
-Compared with `v0.3.6`, the agreed target removes one dependency: `orbit-protocol` currently depends on `orbit-core` only for `WireCapabilities`. `orbit-cli` depends on `orbit-tui`, `orbitd`, and `orbit-index` through optional features. `orbit-tui` does not depend on the `orbitd` crate; to start or stop `orbitd`, it launches the `orbit` executable. `orbit-cli/src/setup/` is a folder, not a separate crate.
+Compared with `v0.3.6`, the landed target removes two dependencies: `orbit-protocol` no longer depends on `orbit-core` for `WireCapabilities`, and `orbit-cli` no longer depends on `orbit-index`. `orbit-cli` still depends on `orbit-tui` and `orbitd` through optional features. `orbit-tui` does not depend on the `orbitd` crate; to start or stop `orbitd`, it launches the `orbit` executable. `orbit-cli/src/setup/` is a folder, not a separate crate.
 
 ### 4.4 Runtime Relationship
 
@@ -230,7 +224,7 @@ In `v0.3.6`, the default transport fallback order in `orbit-core/src/install.rs`
 - `orbit-actions` depends only on `orbit-core`.
 - `orbit-cli` may depend on `orbitd`, because the daemon, ACP, watch, and bind commands need it. These dependencies are controlled by features.
 - Dependency checks distinguish `normal` vs. `dev` dependencies (`orbitd` keeps `orbit-actions` and `orbit-protocol` in `[dev-dependencies]` for regression/parity tests without violating normal runtime boundaries).
-- Once Optional PR A (SQLite removal) lands, CI also checks that the workspace no longer depends on `orbit-index` or `rusqlite`.
+- After Optional PR A (SQLite removal) landed, CI also checks that the workspace no longer depends on `orbit-index` or `rusqlite`.
 
 PR 1 adds `scripts/check_crate_deps.py` to the existing Rust CI job to read dependencies with `cargo metadata` and enforce these rules. It also builds `orbit-cli` with `--no-default-features` and with individual features enabled, confirming that setup code does not require the `tui` feature.
 
@@ -250,7 +244,7 @@ Moving the bundle anyway would require the CLI to pass lists into the wizard, mo
 
 - **Splitting installation:** `install.rs` also contains settings. `orbit-tui` reads `resolve_live_display_config`, `DEFAULT_LIVE_HISTORY_LINES`, `resolve_ui_language`, `resolve_daemon_startup_policy`, and `resolve_default_execution_mode`, and (as of `v0.3.7-rc.1`) also writes settings via `save_global_daemon_auto_start` and `save_repo_daemon_prompt`; `orbitd` reads `resolve_effective_transport_settings` and `resolve_acp_profile`; `crates/orbit-cli/tests/slice4a_install_init_update.rs` calls `resolve_effective_skills`. Therefore, all settings reads, writes, and `resolve_effective_skills` stay in `orbit-core/src/settings.rs`, and only installation, initialization, update, uninstall, and detection functions move to `orbit-cli/src/setup/`. (`crates/orbit-tui/tests/stage03_slice_3a3a_unified_board.rs` updates its test fixture setup in PR 3 so it does not call `orbit_core::install::init_repo`.)
 - **Embedded file paths:** `bundle.rs` and `guide.rs` use `../../../` to reach the repository root. In `orbit-cli/src/setup/`, `guide.rs` needs `../../../../`. The path in `bundle.rs` stays unchanged.
-- **Feature limits:** `orbit-cli`'s `tui`, `daemon`, and `index` features are optional. The installation guide calls `orbit_tui::wizard` when `tui` is enabled and otherwise uses the text prompts in `main.rs`. `setup/` must preserve these `cfg` conditions and must not reference `orbit_tui` unconditionally.
+- **Feature limits:** `orbit-cli`'s `tui` and `daemon` features are optional. The `index` feature was removed with Optional PR A. The installation guide calls `orbit_tui::wizard` when `tui` is enabled and otherwise uses the text prompts in `setup/`. `setup/` must preserve these `cfg` conditions and must not reference `orbit_tui` unconditionally.
 
 ## 6. File-by-File Moves
 
@@ -281,7 +275,7 @@ Line numbers refer to `v0.3.6`. Paths without a prefix are under `crates/`. "Ret
 | `orbit-cli/src/main.rs` lines 3924–4020 | Text installation prompts used without the TUI feature | `setup/` | 3 |
 | `orbit-cli/src/main.rs` lines 4029–5334 | ACP commands | `commands/acp.rs` | 3 |
 | `orbit-cli/src/main.rs` lines 5335–5571 | Daemon commands and PTY sessions | `commands/daemon.rs` | 3 |
-| `orbit-cli/src/main.rs` lines 5572–5796 | TUI, index, and watch commands | `commands/tui.rs`, `commands/index.rs`, `commands/watch.rs`. If SQLite removal has been accepted, the index portion becomes `commands/search.rs`. | 3 |
+| `orbit-cli/src/main.rs` lines 5572–5796 | TUI, index, and watch commands | `commands/tui.rs`, `commands/search.rs`, and `commands/watch.rs`. Optional PR A replaced the SQLite index commands with direct search. | 3 |
 | `orbit-cli/src/main.rs` lines 5797–6066 | Transport commands | `commands/transport.rs` | 3 |
 | `orbit-core/src/install.rs` lines 90–186 | `detect_harnesses`, `normalize_harnesses`, `migrate_saved_skills`, `normalize_skills` | `orbit-cli/src/setup/install.rs` | 3 |
 | `orbit-core/src/install.rs` (`install_global`, `init_repo`, `update_global`, `uninstall_global`, `uninstall_repo`, checksums, managed marker blocks, and their unit tests) | Installation, initialization, update, and uninstall flows (`resolve_effective_skills` stays in `settings.rs`) | `orbit-cli/src/setup/`; update `crates/orbit-tui/tests/stage03_slice_3a3a_unified_board.rs` test fixture setup so it does not import `init_repo` | 3 |
@@ -330,7 +324,7 @@ Some code is already shared. Screen analysis is mostly centralized in `osc.rs`, 
 
 RFC 0005 listed six hardcoded harness locations at `v0.3.4`: `bundle.rs`, `install.rs`, `tmux.rs`, `v5_adapter.rs`, `wizard.rs`, and `test_assets.py`. At `v0.3.6`, hardcoded lists also exist in `views/live.rs` (line 2007), `transport/acp.rs` (line 1247), and `transport/osc.rs` (line 594), as well as `skills/manifest.json`. PR 5 switches runtime code to the catalog and covers all actual locations, not only the original six.
 
-## 8. Data Growth and SQLite: Current State
+## 8. Data Growth and SQLite: Baseline State
 
 Orbit's log files grow with communication between agents and with the size of tasks. Retaining archived records makes daily reads and writes smaller, but total disk usage still grows if all original records are kept.
 
@@ -348,16 +342,16 @@ The TUI also rereads the complete effects and inbox files whenever it synchroniz
 - Reading a file larger than 32 MiB returns an error. Writes normally read the existing file first, so subsequent writes also fail. Writes do not check the resulting size before appending, so a single append can push a file over the limit.
 - Both polling paths in `orbitd` (`orbitd/src/lanes.rs` lines 342 and 461) use `read_inbox(...).unwrap_or_default()`. If an inbox is oversized, that role's inbox is treated as empty and wakes stop without an error. Daemon status (`orbitd/src/lib.rs` line 121), retirement of old wakes in `orbit-actions` (`lib.rs` line 723), and the TUI (`v5_adapter.rs` line 378) ignore the same error.
 
-SQLite is used only inside `orbit-index`. Its sole caller is `orbit-cli`, for `orbit index rebuild`, `orbit index status`, `orbit index search`, and `orbit search`, plus the index path reported by `doctor`. `doctor` also warns if an `index.sqlite` file is misplaced inside `.orbit/`. The TUI, `orbitd`, and task state do not use SQLite. The index is built on the first search and remains stale afterward until `orbit index rebuild`. It is also rebuilt if it recovers from a corrupted database.
+At the `v0.3.6` / `v0.3.7-rc.1` baseline, SQLite was used only inside `orbit-index`. Its sole caller was `orbit-cli`, for `orbit index rebuild`, `orbit index status`, `orbit index search`, and `orbit search`, plus the index path reported by `doctor`. `doctor` also warned if an `index.sqlite` file was misplaced inside `.orbit/`. The TUI, `orbitd`, and task state did not use SQLite. The index was built on the first search and remained stale afterward until `orbit index rebuild`. It was also rebuilt if it recovered from a corrupted database. Optional PR A later removed that cache: `orbit search` now scans `.orbit/` directly, and `orbit index` remains only as a one-version deprecation shim.
 
 ## 9. Pull Request Sequence
 
-The Windows and first-use fixes landed on `main` at `774cb9d` (`v0.3.7-rc.1`). Steps corresponding to PR 1, Optional PR A (accepted), and PRs 2–5 execute on `refactor/rfc-0006-crate-layout` **before publishing final `v0.3.7`**. PR 6 (`orbit-termd`, Wave 2 / `#20`) and Optional PR B (JSONL archiving) remain deferred to post-`v0.3.7` work, while PR 2 includes the low-risk fix to stop silently swallowing oversized-inbox `read_inbox` errors.
+The Windows and first-use fixes landed on `main` at `774cb9d` (`v0.3.7-rc.1`). PR 1, Optional PR A, and PRs 2–5 then landed on `main` in [PR #39](https://github.com/orbit-harness/orbit/pull/39). PR 6 (`orbit-termd`, Wave 2 / `#20`) and Optional PR B (JSONL archiving) remain deferred to post-`v0.3.7` work. PR 2 included the low-risk fix that stopped silently swallowing oversized-inbox `read_inbox` errors.
 
 | Order | PR | Scope | Depends on | Acceptance checks | Risk |
 |---|---|---|---|---|---|
 | 1 | 1 | Remove `orbit-protocol`'s dependency on `orbit-core`; add CI dependency checks | `v0.3.7` merged | `cargo tree -p orbit-protocol` does not contain `orbit-core`; protocol golden tests pass; serialized output is unchanged | Low. Two definitions of `WireCapabilities` need a test to keep their fields consistent. |
-| 2 | Optional A: remove SQLite (open) | Delete `orbit-index` and `rusqlite`; make `orbit search` scan files directly; deprecate `orbit index` for one version | `v0.3.7` merged. Do early, before PR 3; recommended between PR 1 and PR 2 | For the same data, search returns the same JSON as the original index; old settings files still load; search works with no optional features | Medium. Changes commands and installation options, so it is separate from the PR 3 split. |
+| 2 | Optional A: remove SQLite (landed in PR #39) | Delete `orbit-index` and `rusqlite`; make `orbit search` scan files directly; deprecate `orbit index` for one version | `v0.3.7-rc.1` merged. Done early, before PR 3; between PR 1 and PR 2 | For the same data, search returns the same JSON as the original index; old settings files still load; search works with no optional features | Medium. Changes commands and installation options, so it is separate from the PR 3 split. |
 | 3 | 2 | Move shared `v4` functions to `common.rs`; unify `effects.jsonl` definition and access in `orbit-core`; move hardcoded prompts to separate files without changing text | PR 1 | All existing tests pass; the same `effects.jsonl` content is preserved; prompt text is identical | Medium. Consolidating three readers that handle corrupt lines differently could change behavior. |
 | 4 | Optional B: archive JSONL (open) | First add characterization tests for current storage, replay, and wake behavior. Then archive old events, inbox, and effects records while retaining originals; set size and age limits for ACP logs of closed tasks; show errors for oversized inboxes | PR 2, which puts wake-journal access in `orbit-core/src/effects.rs` | Tests are added and pass before changing storage behavior; every reader in section 11.2 is updated; crash tests show completed wakes are not resent; repeated `op_id` values do not create new events | High. Changes the `.orbit/` layout; older Orbit versions cannot fully read or safely write archived data. |
 | 5 | 3 | Split `orbit-cli`'s `main.rs` by command; move installation code to `setup/`; keep settings in `orbit-core` as `settings.rs` and retain the `orbit_core::install` re-export | PR 2 | Compared with the version before PR 3, `orbit --help` and CLI test output are unchanged; install, update, and uninstall tests pass; builds without the `tui` feature | Medium. `main.rs` is large, and feature conditions are easy to miss while splitting. |
@@ -368,22 +362,22 @@ The Windows and first-use fixes landed on `main` at `774cb9d` (`v0.3.7-rc.1`). S
 
 ## 10. Relationship to Earlier RFCs
 
-This RFC does not rewrite the historical content of RFCs 0002–0005. If accepted, it amends the following specific parts going forward.
+This RFC keeps the historical content of RFCs 0002–0005 readable and annotates the specific parts it amends going forward.
 
 | Earlier RFC | Existing statement | Effect of this RFC |
 |---|---|---|
-| [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md), sections 2.1 and 2.2, and Slice 2 | `orbit-core` owns the embedded `orbit guide`. The workspace includes optional `orbit-index` to isolate SQLite (`rusqlite`), described as a cache for `orbit-tui`, `orbit-cli`, `orbit-app`, and `orbitd`, including cross-repository search and ready-item queries. `events.jsonl` is described as an append-only tree. The layout summary says the desktop workspace shares `orbit-core` and `orbitd`. | Amends ownership of embedded guidance: `guide.rs` moves to `orbit-cli/src/setup/`, while `bundle.rs` stays in `orbit-core`. Also amends the desktop dependency statement to match RFC 0003: `ui/orbit-app` depends on `orbit-core`, `orbit-actions`, and `orbit-protocol`, not the `orbitd` crate. In `v0.3.6`, only `orbit-cli` uses the SQLite index. If optional PR A is accepted, it removes `orbit-index` as a workspace member and replaces the disposable index with direct search. If optional PR B is accepted, normal writes remain append-only, but archiving may replace the active file with a smaller one; complete history remains the union of active and archived records. The single source of truth in `JsonlDir`, read-only viewer rules, and zero-daemon Layer 0 remain unchanged. |
+| [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md), sections 2.1 and 2.2, and Slice 2 | `orbit-core` owns the embedded `orbit guide`. The workspace includes optional `orbit-index` to isolate SQLite (`rusqlite`), described as a cache for `orbit-tui`, `orbit-cli`, `orbit-app`, and `orbitd`, including cross-repository search and ready-item queries. `events.jsonl` is described as an append-only tree. The layout summary says the desktop workspace shares `orbit-core` and `orbitd`. | Amends ownership of embedded guidance: `guide.rs` moves to `orbit-cli/src/setup/`, while `bundle.rs` stays in `orbit-core`. Also amends the desktop dependency statement to match RFC 0003: `ui/orbit-app` depends on `orbit-core`, `orbit-actions`, and `orbit-protocol`, not the `orbitd` crate. In `v0.3.6`, only `orbit-cli` used the SQLite index. Optional PR A removed `orbit-index` as a workspace member and replaced the disposable index with direct search. If optional PR B is accepted, normal writes remain append-only, but archiving may replace the active file with a smaller one; complete history remains the union of active and archived records. The single source of truth in `JsonlDir`, read-only viewer rules, and zero-daemon Layer 0 remain unchanged. |
 | [RFC 0003](0003-orbit-app-gpui-document-review.md), sections 2 and 3.1 | Clients share `orbit-core`, `orbit-actions`, and `orbit-protocol`; `orbitd` and `termd` are separate servers; the desktop client is an isolated workspace; the root workspace and default builds remain pure Rust. | No change to client roles, process separation, or the order TUI → desktop → mobile. It makes the protocol boundary stricter than RFC 0003 states by removing `orbit-protocol`'s dependency on `orbit-core`. The new `crates/orbit-termd` joins the main workspace with a pure-Rust default; any `libghostty-vt` support remains an optional feature as in RFCs 0004 and 0005. |
 | [RFC 0004](0004-native-transport-protocol.md), sections 1, 2, 3, 5, and 7 | `orbit-protocol` reuses `orbit_core::v5::wire`, including `WireCapabilities` and fail-closed handshake behavior. `termd` is a separate runtime, but its crate location is not fixed. Transports live in `orbitd/src/transport/`. The default `fallback_order` places ACP after terminal transports. | Amends the implementation of `WireCapabilities`: `orbit-protocol` defines its own copy, and `orbit-core` keeps its definition, with identical serialized fields and unchanged fail-closed negotiation. Specifies that `termd` lives in `crates/orbit-termd` in the same repository and depends only on `orbit-protocol`. Preserves transports inside `orbitd`, including `native_termd` as a peer of external adapters, and preserves the frozen `WakeTransport` trait and default order. Moves the storage definition of `EffectJournal` from `orbitd` to `orbit-core` without changing `orbitd`'s ownership of wake decisions. |
 | [RFC 0005](0005-orbit-v04-optimization-roadmap.md), Pillars 1–3 | Extract terminal safety checks into `terminal_common.rs`; make harness support data-driven through `harnesses.json`; optimize prompts; preserve 100% lossless history in `events.jsonl` and `history.md`; honor the TUI → desktop → mobile priority. | Carries the terminal-check and harness-catalog work into PR 5 and extends the harness inventory to the locations present in `v0.3.6`. PR 2 only relocates prompt text; it does not implement RFC 0005's prompt optimizations. If optional PR B is accepted, lossless event history is preserved across the active file and its archive segments together, rather than entirely within a single `events.jsonl`. The roadmap priority remains unchanged. |
 
 ## 11. Open Decisions
 
-Neither proposal in this section has been accepted. Each needs a separate decision and a separate pull request.
+Optional PR A (removing SQLite) landed in [PR #39](https://github.com/orbit-harness/orbit/pull/39). Optional PR B (archiving JSONL data) remains deferred and still needs a separate decision and a separate pull request.
 
-### 11.1 Removing SQLite (Optional PR A)
+### 11.1 Removing SQLite (Optional PR A) — Implemented
 
-Delete `crates/orbit-index` and `rusqlite`.
+PR #39 deleted `crates/orbit-index` and `rusqlite`. The original proposal is retained below as the implementation record.
 
 - Keep `orbit search` by scanning `state.json` and events of all tasks, including closed tasks, and reading archive segments if they exist. Search currently covers tasks, events, and the slices stored in `state.json`. Preserve the JSON fields `kind`, `task_id`, `item_id`, `snippet`, and `ts`, the order of tasks, slices, and events, and the result limits. Also preserve case-insensitive matching and the error for an empty query.
 - Direct scans always return current data. This is an intentional behavior change; for the same data, JSON results must match the original index.
@@ -413,7 +407,7 @@ Affected files, relative to the repository root:
 | `CHANGELOG.md` | Record the removal and deprecation; keep historical entries. |
 | `crates/orbit-core/src/lib.rs`, `crates/orbit-core/src/v5/mod.rs` | Comments only mention `rusqlite`; optional cleanup. |
 
-No changes are required in RFC 0002 or RFC 0004 beyond the backlinks added with this RFC. `scripts/uninstall.sh` and `tests/test_install_script.py` can continue to clean the entire cache directory. `project_orbit_index` in `orbit-core` and the corresponding references in `experiments/context-footprint/tier_b_scenarios.py` refer to the Markdown file `ORBIT.md`, which is unrelated to SQLite. Tests that only set `ORBIT_CACHE_DIR` to isolate their environment also need no change.
+RFC 0002 and RFC 0004 keep their historical design text and now carry RFC 0006 backlinks plus superseded-layout notes. `scripts/uninstall.sh` and `tests/test_install_script.py` can continue to clean the entire cache directory. `project_orbit_index` in `orbit-core` and the corresponding references in `experiments/context-footprint/tier_b_scenarios.py` refer to the Markdown file `ORBIT.md`, which is unrelated to SQLite. Tests that only set `ORBIT_CACHE_DIR` to isolate their environment also need no change.
 
 ### 11.2 Archiving JSONL Data (Optional PR B)
 
@@ -445,7 +439,7 @@ The following readers would fail or return incorrect results unless updated. Sha
 | `orbit-tui/src/v5_adapter.rs`: `last_handoff_actor_role` | Reads `events.jsonl` directly. If the last handoff is archived, the TUI cannot identify the sender and may show two roles as working. | Read the last handoff through `orbit-core`. PR 2 unifies effects reads but does not change this function. |
 | `orbit-core/src/v5/projector.rs` | `state.md` shows the latest 20 decisions and the latest 15 handoffs or compaction summaries. These would be incomplete if recent events are of other types. | Keep these recent records in the checkpoint or fill them from archives. |
 | `orbitd`, `orbit-actions`, `orbit-tui`: inbox and effects | If inbox records are removed before effects, wakes are not duplicated. Reversing the order would resend the same wake or show it as pending in the TUI. The effects count in daemon status would decrease. | Enforce the archive order. Decide whether daemon status counts only active records or also includes archived counts. |
-| `orbit-index`, or `orbit search` after optional PR A | Reading only active events misses matches in old events. | Search across archives as well. |
+| `orbit search` | Reading only active events misses matches in old events. | Search across archives as well. |
 | `orbit-core/src/v5/acp_events.rs`: `discover_role_runs`; `orbit-cli` `acp logs`; TUI Live | Look only for fixed names `acp_events.jsonl` and `acp.log`. Moved files appear missing or cause a fallback to `acp.log`; offset-based views do not recognize archives. | Make readers recognize archives or clearly report that logs were archived. |
 | `orbit-cli/src/power.rs`: `doctor` | Checks only the end of the active `events.jsonl` and would miss a damaged archive. | Check archive segments and checkpoints. |
 | `orbit/tools/coord_lib/audit.py` lines 801–813 | Allows only fixed files and subdirectories in a task directory and would warn about new archive files or directories. | Add the archive location to the allowlist. |
@@ -459,7 +453,7 @@ The following readers would fail or return incorrect results unless updated. Sha
 - **Minimal builds:** Building `orbit-cli` without default features continues to work, and the text installation flow remains available without the TUI.
 - **Local-first use:** The stdlib Python helper, manual mode, and CLI and TUI operation without a daemon remain available. Read-only views continue to avoid writes.
 - **Human gates:** This RFC does not change trust checks, decision cards, or who may launch and bind agents. No files or task data are cleaned up by the agreed refactor.
-- **Optional SQLite removal:** `orbit index` is deprecated for one version. Doctor JSON would lose `index_cache_path` and `index_cache_exists`, and install reports would lose `enable_local_index`; these are documented exceptions. Existing settings files remain readable.
+- **SQLite removal:** `orbit index` is deprecated for one version. Doctor JSON lost `index_cache_path` and `index_cache_exists`, and install reports lost `enable_local_index`; these are documented exceptions. Existing settings files remain readable.
 - **Optional archiving:** Files that have never been archived need no migration. Once a file is archived, older binaries do not see archived records and would compute incorrect event sequence numbers if they write. Stop and upgrade running daemons before enabling archiving. Rollback to an older version requires restoring the active files from their archives. Retained archives allow this restoration.
 
 ## 13. Risks
@@ -492,7 +486,7 @@ New checks:
 2. PR 2 compares prompt files byte for byte with the previous strings and verifies identical journal records before and after consolidation, including corrupt and torn lines.
 3. PRs 3 and 4 verify that existing public Rust paths, CLI help, JSON output, and TUI snapshots are unchanged.
 4. PR 6 verifies that `cargo tree -p orbit-termd` contains no Orbit crate other than `orbit-protocol`, and that `orbitd` can deliver a wake through `native_termd`.
-5. If optional PR A is accepted, test search across closed tasks, slices, and archived events; compare JSON with fixtures from the previous index; load old settings containing `enable_local_index`; and verify the deprecation output does not alter JSON on standard output.
+5. Optional PR A tests search across closed tasks, slices, and archived events; compares JSON with fixtures from the previous index; loads old settings containing `enable_local_index`; and verifies the deprecation output does not alter JSON on standard output.
 6. If optional PR B is accepted, add the characterization tests before archiving. Negative cases must cover repeated `op_id` values after archiving, stable event IDs, suppression of stale wakes whose origin was archived, preservation of cold-resume limits, crashes after each archive write, reads by a concurrent reader, missing archive segments, and oversized inboxes producing a visible error. Verify that active tasks and running writers are never cleaned up and that exceeding an ACP retention limit does not delete logs without approval.
 
 Standard commands for every implementation PR:

@@ -30,7 +30,7 @@ All official channels verify `SHA256SUMS` before replacing the binary.
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
     # Pin a specific tag or pre-release via ORBIT_VERSION:
-    # $env:ORBIT_VERSION="v0.3.7-rc.1"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    # $env:ORBIT_VERSION="v0.3.7-rc.2"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     Open a new PowerShell window if `orbit` is not recognized in your current session yet.

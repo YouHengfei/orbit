@@ -4,7 +4,7 @@
 - **Tracking Issue:** [#20](https://github.com/orbit-harness/orbit/issues/20)
 - **Base Release:** `v0.3.3` (`c48bfb9`) · **Last Synced:** 2026-12-27 (`main@e435d65`, CI green)
 - **Created:** 2026-12-26
-- **Related:** [RFC 0005](0005-orbit-v04-optimization-roadmap.md) (v0.4+ Optimization Roadmap: `TUI → ADE → Mobile`, [#17](https://github.com/orbit-harness/orbit/issues/17)) · [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3+ Unified Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` & Multi-Client Architecture, [#19](https://github.com/orbit-harness/orbit/issues/19)) · [orbit/PROTOCOL.md](../../orbit/PROTOCOL.md)
+- **Related:** [RFC 0005](0005-orbit-v04-optimization-roadmap.md) (v0.4+ Optimization Roadmap: `TUI → ADE → Mobile`, [#17](https://github.com/orbit-harness/orbit/issues/17)) · [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3+ Unified Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` & Multi-Client Architecture, [#19](https://github.com/orbit-harness/orbit/issues/19)) · [orbit/PROTOCOL.md](../../orbit/PROTOCOL.md) · [RFC 0006](0006-crate-layout-refactor.md) (Crate Layout and Code Structure Refactor). RFC 0006 updates this document's crate layout: `orbit-protocol` defines its own `WireCapabilities`, pure OSC 7501/7577 parsing and `WatchTarget`/`SeatModel` moved into `orbit-protocol`, and `crates/orbit-termd` remains deferred.
 
 > [!NOTE]
 > **Scope Discipline**
@@ -18,7 +18,7 @@
 
 ## 1. Context & Problem Statement
 
-In `v0.3.3`, Orbit ships a working Rust workspace (`orbit-core`, `orbit-index`, `orbit-cli`, `orbit-tui`, `orbitd`) with v5 `JsonlDir` storage, human-bound role seats (`.orbit/sessions.json`), per-role `EffectWorker` lanes, and a 3-Tier `WakeTransport` ladder. Four structural gaps block the next stage outlined in [#17](https://github.com/orbit-harness/orbit/issues/17):
+In `v0.3.3`, Orbit ships a working Rust workspace (`orbit-core`, `orbit-index`, `orbit-cli`, `orbit-tui`, `orbitd`) with v5 `JsonlDir` storage, human-bound role seats (`.orbit/sessions.json`), per-role `EffectWorker` lanes, and a 3-Tier `WakeTransport` ladder. That `v0.3.3` crate list is historical: [RFC 0006](0006-crate-layout-refactor.md) later removed `orbit-index`. Four structural gaps block the next stage outlined in [#17](https://github.com/orbit-harness/orbit/issues/17):
 
 1. **No shared multi-client terminal transport:** [`crates/orbitd/src/transport/mod.rs`](../../crates/orbitd/src/transport/mod.rs) runs `OrbitPtyTransport` in-process via `portable-pty` without a separate PTY holder or multiplexed client protocol. Meanwhile, `orbit-tui` ([`crates/orbit-tui/src/adapter/mod.rs`](../../crates/orbit-tui/src/adapter/mod.rs)) polls `.orbit/daemon/effects.jsonl`, `acp_events.jsonl`, and local harness transcripts instead of attaching to live terminal streams and structured status events.
 2. **Placeholder OSC 7501 parsing:** `parse_osc_prompt_state()` in [`crates/orbitd/src/transport/osc.rs`](../../crates/orbitd/src/transport/osc.rs) currently matches synthetic semicolon tokens (`7501;idle`, `7501;ready;draft=0`) rather than **OSC 7501 Program Status Protocol rev 0.4** (`key=value:key=value`, base64-encoded `msg`/`title`, and the mandatory `OSC 7501 ; ? ST` capability query reply required by Pi `1.1+` and Claude Code `2.1.295+`).
