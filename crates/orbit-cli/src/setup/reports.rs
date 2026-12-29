@@ -224,13 +224,14 @@ pub(crate) fn print_install_text_report(report: &InstallGlobalReport) {
         );
         println!();
         println!("{bold_cyan}快速上手指南：{reset}");
-        println!("  1. 进入你的代码仓库并初始化：   cd <your-repo> && orbit init");
         println!(
-            "  2. 在 Agent CLI 中重载技能并开新会话（Antigravity: /skills reload · Pi: /reload）"
+            "  1. 进入任意目录并启动驾驶舱：   cd <your-repo> && orbit tui（未初始化会自动弹窗，并自动检测 orbitd）"
         );
-        println!("  3. 在旁边终端打开驾驶舱协同：   orbit tui");
         println!(
-            "  4. 如需自动唤醒：              orbit transport doctor && orbit daemon start --background"
+            "  2. 在 Agent CLI 重载技能并开新会话（Antigravity: /skills reload · Pi: /reload），用 /create-task 或 /bind-task 开始"
+        );
+        println!(
+            "  3. 或纯命令行交互式操作：       orbit init-task · orbit bind（空看板内也可按 n 直接建任务）"
         );
         println!();
         println!("文档与配置说明：https://orbit-harness.github.io/orbit/zh/");
@@ -290,13 +291,14 @@ pub(crate) fn print_install_text_report(report: &InstallGlobalReport) {
         );
         println!();
         println!("{bold_cyan}Quick start:{reset}");
-        println!("  1. Initialize a repository (~1s):   cd <your-repo> && orbit init");
         println!(
-            "  2. Reload skills & open a fresh agent CLI chat (Antigravity: /skills reload · Pi: /reload)"
+            "  1. Enter any repo or folder:    cd <your-repo> && orbit tui (auto-inits workspace & checks orbitd)"
         );
-        println!("  3. Open orbit tui in a side pane:   orbit tui");
         println!(
-            "  4. Optional auto-wake daemon:     orbit transport doctor && orbit daemon start --background"
+            "  2. Reload skills & open a fresh agent CLI chat (Antigravity: /skills reload · Pi: /reload), then run /create-task or /bind-task"
+        );
+        println!(
+            "  3. Or use interactive CLI:      orbit init-task · orbit bind (or press `n` on an empty board in orbit tui)"
         );
         println!();
         println!("Docs & config reference: https://orbit-harness.github.io/orbit/");
@@ -321,9 +323,9 @@ pub(crate) fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         }
         println!();
         println!("下一步：");
-        println!("  1. 打开终端驾驶舱查看任务板：  orbit tui");
-        println!("  2. 新开 Agent 会话创建或绑定任务： /create-task 或 /bind-task");
-        println!("  3. 可选开启 auto-wake 自动唤醒：orbit daemon start --background");
+        println!("  1. 打开终端驾驶舱（自动检测 orbitd）：orbit tui（空看板按 n 建第一个任务）");
+        println!("  2. 新开 Agent 会话创建或绑定任务：   /create-task 或 /bind-task");
+        println!("  3. 或纯命令行交互式建任务/绑席位：   orbit init-task · orbit bind");
         println!(
             "  配置位置：{}（全局）· {}/.orbit/settings.json（仓库级覆盖）",
             global_settings.display(),
@@ -349,9 +351,11 @@ pub(crate) fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         }
         println!();
         println!("Next steps:");
-        println!("  1. Open the 4-tab TUI cockpit:  orbit tui");
+        println!(
+            "  1. Open the 4-tab TUI cockpit:  orbit tui (checks orbitd automatically; press `n` to create a task)"
+        );
         println!("  2. Start a fresh agent chat:    /create-task or /bind-task");
-        println!("  3. Optional auto-wake daemon:   orbit daemon start --background");
+        println!("  3. Or use interactive CLI:      orbit init-task · orbit bind");
         println!(
             "  Config files: {} (global) · {}/.orbit/settings.json (repo override)",
             global_settings.display(),
