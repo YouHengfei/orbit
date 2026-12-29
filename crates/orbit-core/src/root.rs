@@ -114,23 +114,142 @@ pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
 }
 
 #[cfg(windows)]
-fn matches_verbatim_root(canonical: &Path, expanded: &Path) -> bool {
+fn eq_ignore_case_os(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+#[cfg(windows)]
+fn eq_ignore_case_component(a: Component<'_>, b: Component<'_>) -> bool {
+    match (a, b) {
+        (Component::RootDir, Component::RootDir) => true,
+        (Component::Normal(x), Component::Normal(y)) => eq_ignore_case_os(x, y),
+        _ => a == b,
+    }
+}
+
+/// Returns `true` when `short` looks like a Windows 8.3 short filename (e.g. `ADMINI~1`,
+/// `RUNNER~1`, `PROGRA~1`) corresponding to `long` (e.g. `Administrator`, `runneradmin`).
+#[cfg(any(windows, test))]
+fn is_windows_short_name_for(long: &str, short: &str) -> bool {
+    if short.len() > 12 || !short.is_ascii() {
+        return false;
+    }
+    let Some((prefix, rest)) = short.split_once('~') else {
+        return false;
+    };
+    if prefix.is_empty() || rest.is_empty() {
+        return false;
+    }
+    let digits = rest.split('.').next().unwrap_or("");
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let long_stem: String = long
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '.')
+        .collect();
+    let long_lower = long_stem.to_ascii_lowercase();
+    let prefix_lower = prefix.to_ascii_lowercase();
+    long_lower.starts_with(&prefix_lower)
+}
+
+#[cfg(windows)]
+fn same_windows_volume(a: std::path::Prefix<'_>, b: std::path::Prefix<'_>) -> bool {
     use std::path::Prefix;
 
-    // Windows canonicalize adds a verbatim prefix. Only allow that change,
-    // keeping the volume/share and every directory component identical.
+    match (a, b) {
+        (Prefix::VerbatimDisk(x), Prefix::Disk(y))
+        | (Prefix::Disk(x), Prefix::VerbatimDisk(y))
+        | (Prefix::VerbatimDisk(x), Prefix::VerbatimDisk(y))
+        | (Prefix::Disk(x), Prefix::Disk(y)) => x.eq_ignore_ascii_case(&y),
+        (Prefix::VerbatimUNC(s, x), Prefix::UNC(t, y))
+        | (Prefix::UNC(s, x), Prefix::VerbatimUNC(t, y))
+        | (Prefix::VerbatimUNC(s, x), Prefix::VerbatimUNC(t, y))
+        | (Prefix::UNC(s, x), Prefix::UNC(t, y)) => {
+            eq_ignore_case_os(s, t) && eq_ignore_case_os(x, y)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn matches_verbatim_root(canonical: &Path, expanded: &Path) -> bool {
+    // Windows canonicalize adds a verbatim prefix and normalizes NTFS letter casing.
+    // Allow prefix/casing differences while keeping volume/share and every directory
+    // component identical (rejecting symlinks/junctions to different paths).
     let mut actual = canonical.components();
     let mut input = expanded.components();
     let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) = (actual.next(), input.next())
     else {
         return false;
     };
-    let same_volume = match (a.kind(), b.kind()) {
-        (Prefix::VerbatimDisk(x), Prefix::Disk(y)) => x == y,
-        (Prefix::VerbatimUNC(s, x), Prefix::UNC(t, y)) => s == t && x == y,
-        _ => false,
+    if !same_windows_volume(a.kind(), b.kind()) {
+        return false;
+    }
+    let actual_rest: Vec<Component<'_>> = actual.collect();
+    let input_rest: Vec<Component<'_>> = input.collect();
+    actual_rest.len() == input_rest.len()
+        && actual_rest
+            .into_iter()
+            .zip(input_rest)
+            .all(|(x, y)| eq_ignore_case_component(x, y))
+}
+
+#[cfg(windows)]
+fn matches_windows_short_name_root(canonical: &Path, expanded: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let mut actual = canonical.components();
+    let mut input = expanded.components();
+    let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) = (actual.next(), input.next())
+    else {
+        return false;
     };
-    same_volume && actual.eq(input)
+    if !same_windows_volume(a.kind(), b.kind()) {
+        return false;
+    }
+    let actual_rest: Vec<Component<'_>> = actual.collect();
+    let input_rest: Vec<Component<'_>> = input.collect();
+    if actual_rest.len() != input_rest.len() {
+        return false;
+    }
+    let mut saw_short = false;
+    for (x, y) in actual_rest.into_iter().zip(input_rest) {
+        if eq_ignore_case_component(x, y) {
+            continue;
+        }
+        match (x, y) {
+            (Component::Normal(long_os), Component::Normal(short_os)) => {
+                let long_s = long_os.to_string_lossy();
+                let short_s = short_os.to_string_lossy();
+                if !is_windows_short_name_for(&long_s, &short_s) {
+                    return false;
+                }
+                saw_short = true;
+            }
+            _ => return false,
+        }
+    }
+    if !saw_short {
+        return false;
+    }
+    // Verify no ancestor of `expanded` is a symlink, junction, or mount point.
+    for ancestor in expanded.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(ancestor) else {
+            return false;
+        };
+        if meta.file_type().is_symlink()
+            || !meta.is_dir()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Validate that `root` is a real, canonical directory with no symlink segments.
@@ -156,7 +275,9 @@ pub fn validate_canonical_root(root: &Path) -> Result<PathBuf, OrbitError> {
 
     let matches = canonical == expanded;
     #[cfg(windows)]
-    let matches = matches || matches_verbatim_root(&canonical, &expanded);
+    let matches = matches
+        || matches_verbatim_root(&canonical, &expanded)
+        || matches_windows_short_name_root(&canonical, &expanded);
     if !matches {
         return Err(OrbitError::invalid(
             "use the real canonical root, without symlinks or dot segments",
@@ -341,14 +462,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn recognizes_windows_short_names_and_rejects_unrelated_names() {
+        assert!(is_windows_short_name_for("Administrator", "ADMINI~1"));
+        assert!(is_windows_short_name_for("runneradmin", "RUNNER~1"));
+        assert!(is_windows_short_name_for("Program Files", "PROGRA~1"));
+        assert!(!is_windows_short_name_for("real_dir", "link"));
+        assert!(!is_windows_short_name_for("real_dir", "OTHER~1"));
+        assert!(!is_windows_short_name_for("real_dir", "REAL~abc"));
+    }
+
     #[cfg(windows)]
     #[test]
-    fn only_windows_prefix_may_differ() {
-        let disk = Path::new(r"\\?\C:\work\repo");
-        assert!(matches_verbatim_root(disk, Path::new("C:/work/repo")));
-        assert!(!matches_verbatim_root(disk, Path::new(r"D:\work\repo")));
-        assert!(!matches_verbatim_root(disk, Path::new(r"C:\link\repo")));
-        let unc = Path::new(r"\\?\UNC\host\share\repo");
+    fn only_windows_prefix_and_case_may_differ() {
+        let disk = Path::new(r"\\?\C:\Work\Repo");
+        assert!(matches_verbatim_root(disk, Path::new("C:/Work/Repo")));
+        assert!(matches_verbatim_root(disk, Path::new("c:/work/repo")));
+        assert!(matches_verbatim_root(disk, Path::new(r"\\?\c:\work\repo")));
+        assert!(!matches_verbatim_root(disk, Path::new(r"D:\Work\Repo")));
+        assert!(!matches_verbatim_root(disk, Path::new(r"C:\link\Repo")));
+        let unc = Path::new(r"\\?\UNC\Host\Share\Repo");
         assert!(matches_verbatim_root(unc, Path::new(r"\\host\share\repo")));
         assert!(!matches_verbatim_root(unc, Path::new(r"\\host\other\repo")));
     }

@@ -115,17 +115,32 @@ pub(crate) fn resolve_bind_acp_session(
                         cwd.display()
                     ))
                 })?;
-            let effective_cwd = chosen
-                .cwd
-                .clone()
-                .unwrap_or_else(|| cwd.display().to_string());
+            let effective_cwd = chosen.cwd.clone().unwrap_or_else(|| {
+                orbit_core::v5::acp_catalog::normalize_acp_cwd(cwd)
+                    .display()
+                    .to_string()
+            });
             return Ok((Some(chosen.session_id.clone()), Some(effective_cwd)));
         }
         if new_session {
             let id = rt.block_on(orbitd::create_acp_session(&argv, cwd, timeout_secs))?;
-            return Ok((Some(id), Some(cwd.display().to_string())));
+            return Ok((
+                Some(id),
+                Some(
+                    orbit_core::v5::acp_catalog::normalize_acp_cwd(cwd)
+                        .display()
+                        .to_string(),
+                ),
+            ));
         }
-        Ok((None, Some(cwd.display().to_string())))
+        Ok((
+            None,
+            Some(
+                orbit_core::v5::acp_catalog::normalize_acp_cwd(cwd)
+                    .display()
+                    .to_string(),
+            ),
+        ))
     }
     #[cfg(not(feature = "daemon"))]
     {
@@ -331,6 +346,11 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             } else {
                 (acp_session, None)
             };
+            let effective_cwd = effective_cwd.map(|raw| {
+                orbit_core::v5::acp_catalog::normalize_acp_cwd(Path::new(&raw))
+                    .display()
+                    .to_string()
+            });
             if let Some(ref eff_cwd) = effective_cwd {
                 let eff_canon = canonical_path_string(Path::new(eff_cwd));
                 let nonterminal_ids: Vec<String> = ro

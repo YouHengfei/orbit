@@ -1,6 +1,48 @@
 use super::*;
 
 impl AppState {
+    /// Startup `<1ms` read-only workspace initialization check.
+    ///
+    /// Opens `ModalState::WorkspaceInit` ONLY when neither `ORBIT.md` nor `.orbit/` exists
+    /// and `--readonly` is not set. Never pops up for already-initialized projects.
+    pub fn check_startup_workspace_init(&mut self) -> bool {
+        let workspace_initialized =
+            self.root.join("ORBIT.md").exists() || self.root.join(".orbit").is_dir();
+        if workspace_initialized || self.readonly {
+            return false;
+        }
+        let display_dir =
+            orbit_core::root::strip_windows_verbatim_prefix(&self.root.display().to_string());
+        let is_git_repo = self.root.join(".git").exists();
+        self.modal = Some(ModalState::WorkspaceInit {
+            target_dir: display_dir,
+            is_git_repo,
+            selected_idx: 0,
+        });
+        self.dirty = true;
+        true
+    }
+
+    pub(super) fn apply_workspace_init_choice(&mut self, choice: usize) -> Vec<AppAction> {
+        match choice {
+            0 => {
+                if self.readonly {
+                    self.set_toast(
+                        ToastLevel::Warn,
+                        "orbit: --readonly mode blocks initializing workspace",
+                    );
+                    return Vec::new();
+                }
+                self.set_toast(ToastLevel::Info, "Initializing Orbit workspace...");
+                vec![AppAction::InitWorkspace]
+            }
+            _ => {
+                self.should_quit = true;
+                vec![AppAction::Quit]
+            }
+        }
+    }
+
     pub(super) fn apply_daemon_health_choice(&mut self, choice: usize) -> Vec<AppAction> {
         match choice {
             0 => self.trigger_start_daemon(),

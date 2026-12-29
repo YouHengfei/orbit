@@ -1,75 +1,40 @@
 //! `orbit tui` command handler.
 
-use std::io::{self, IsTerminal, Write};
+use std::fs;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
-use orbit_core::install::resolve_ui_language;
-use orbit_core::{OrbitError, resolve_root};
+use orbit_core::{OrbitError, resolve_root, validate_canonical_root};
 
 use crate::cli::*;
-use crate::setup::install::*;
-use crate::setup::reports::*;
 
-/// Resolve an Orbit workspace root for `orbit tui`, offering to run `orbit init`
-/// when invoked interactively (`!readonly`, TTY stdin/stdout) in an uninitialized directory
-/// (either a plain non-Git folder or a Git repo without `ORBIT.md` / `.orbit/`).
-pub(crate) fn resolve_or_offer_init_for_tui(
+/// Resolve the target directory for `orbit tui`.
+///
+/// - Initialized Orbit workspaces (Git or non-Git) resolve immediately.
+/// - Uninitialized Git repos or plain folders resolve on interactive non-readonly terminals
+///   so `orbit-tui` can display its native `WorkspaceInit` popup modal.
+/// - `--readonly` and non-interactive invocations remain fail-closed outside Orbit workspaces.
+pub(crate) fn resolve_root_for_tui(
     cli_root: Option<&Path>,
     readonly: bool,
-) -> Result<Option<PathBuf>, OrbitError> {
-    let is_initialized = |dir: &Path| dir.join("ORBIT.md").exists() || dir.join(".orbit").is_dir();
+) -> Result<PathBuf, OrbitError> {
     let interactive = !readonly && io::stdin().is_terminal() && io::stdout().is_terminal();
 
-    let candidate = match resolve_root(cli_root, None) {
-        Ok(root) if is_initialized(&root) => return Ok(Some(root)),
-        Ok(uninit_git_root) => {
-            if !interactive {
-                return Ok(Some(uninit_git_root));
-            }
-            uninit_git_root
-        }
+    match resolve_root(cli_root, None) {
+        Ok(root) => Ok(root),
         Err(err) => {
             if !interactive {
                 return Err(err);
             }
             match cli_root {
-                Some(p) => p.to_path_buf(),
-                None => std::env::current_dir()?,
+                Some(p) => validate_canonical_root(p),
+                None => {
+                    let cwd = std::env::current_dir()?;
+                    let canon = fs::canonicalize(&cwd).unwrap_or(cwd);
+                    validate_canonical_root(&canon)
+                }
             }
         }
-    };
-
-    let is_zh = resolve_ui_language(None) == "zh";
-    if is_zh {
-        eprintln!("当前目录尚未初始化 Orbit 工作区：{}", candidate.display());
-        eprint!("是否立即运行 `orbit init` 并打开 TUI？[Y/n] ");
-    } else {
-        eprintln!("No Orbit workspace found in {}.", candidate.display());
-        eprint!("Initialize Orbit here (`orbit init`) and open TUI? [Y/n] ");
-    }
-    let _ = io::stderr().flush();
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    let trimmed = answer.trim().to_ascii_lowercase();
-    if trimmed.is_empty() || matches!(trimmed.as_str(), "y" | "yes") {
-        let report = init_repo(InitRepoRequest {
-            target_dir: candidate,
-            harnesses: Vec::new(),
-            profile: "core".to_string(),
-            vendor: false,
-            force: false,
-            dry_run: false,
-            orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-        })?;
-        print_init_text_report(&report, is_zh);
-        Ok(Some(PathBuf::from(report.canonical_root)))
-    } else {
-        if is_zh {
-            eprintln!("已取消。准备好后可运行 `orbit init`。");
-        } else {
-            eprintln!("Cancelled. Run `orbit init` when ready.");
-        }
-        Ok(None)
     }
 }
 
@@ -119,9 +84,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             ascii,
             theme,
         } => {
-            let Some(root) = resolve_or_offer_init_for_tui(cli.root.as_deref(), readonly)? else {
-                return Ok(0);
-            };
+            let root = resolve_root_for_tui(cli.root.as_deref(), readonly)?;
             handle_tui_command(root, task, readonly, popup, inline, ascii, theme)?;
             Ok(0)
         }

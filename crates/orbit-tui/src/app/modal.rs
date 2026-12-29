@@ -214,6 +214,12 @@ pub enum ModalState {
         seats: Vec<SessionRecord>,
         selected_idx: usize,
     },
+    WorkspaceInit {
+        target_dir: String,
+        is_git_repo: bool,
+        /// `0` = Initialize Orbit here, `1` = Quit without initializing.
+        selected_idx: usize,
+    },
     DaemonHealthCheck {
         stale_pid: Option<u32>,
         always_on_tasks: usize,

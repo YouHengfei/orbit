@@ -707,6 +707,47 @@ impl AppState {
                 });
                 Vec::new()
             }
+            ModalState::WorkspaceInit {
+                target_dir,
+                is_git_repo,
+                mut selected_idx,
+            } => {
+                match key.code {
+                    KeyCode::Esc
+                    | KeyCode::Char('2')
+                    | KeyCode::Char('n')
+                    | KeyCode::Char('N')
+                    | KeyCode::Char('q')
+                    | KeyCode::Char('Q') => {
+                        return self.apply_workspace_init_choice(1);
+                    }
+                    KeyCode::Char('1')
+                    | KeyCode::Char('y')
+                    | KeyCode::Char('Y')
+                    | KeyCode::Char('i')
+                    | KeyCode::Char('I') => {
+                        return self.apply_workspace_init_choice(0);
+                    }
+                    KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Char('k')
+                    | KeyCode::Char('j')
+                    | KeyCode::Tab
+                    | KeyCode::BackTab => {
+                        selected_idx = (selected_idx + 1) % 2;
+                    }
+                    KeyCode::Enter => {
+                        return self.apply_workspace_init_choice(selected_idx);
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::WorkspaceInit {
+                    target_dir,
+                    is_git_repo,
+                    selected_idx,
+                });
+                Vec::new()
+            }
             ModalState::DaemonHealthCheck {
                 stale_pid,
                 always_on_tasks,

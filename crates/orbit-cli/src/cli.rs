@@ -15,7 +15,7 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) root: Option<PathBuf>,
 
-    /// Lock or probe timeout in seconds (0..=30; defaults to 2s for locks, 12s for ACP probes)
+    /// Lock or probe timeout in seconds (defaults to 2s for locks, 25s for ACP probes)
     #[arg(long, global = true)]
     pub(crate) timeout: Option<f64>,
 
@@ -516,6 +516,9 @@ pub(crate) enum Commands {
         /// Release tag to fetch online (e.g. v0.3.6; defaults to latest when --source-dir is omitted)
         #[arg(long)]
         version: Option<String>,
+        /// Include pre-release builds (developer opt-in; ignored when --version is explicit)
+        #[arg(long, hide = true)]
+        pre: bool,
         /// GitHub repository for online release downloads (defaults to ORBIT_RELEASE_REPO or orbit-harness/orbit)
         #[arg(long)]
         repo: Option<String>,
@@ -969,7 +972,7 @@ pub(crate) struct AcpListEntry {
 
 impl Cli {
     pub(crate) fn acp_timeout(&self) -> f64 {
-        self.timeout.unwrap_or(12.0)
+        self.timeout.unwrap_or(25.0)
     }
 
     pub(crate) fn daemon_timeout(&self) -> f64 {

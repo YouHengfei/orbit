@@ -134,6 +134,10 @@ impl AppState {
                 .modal_close
                 .is_some_and(|close| rect_contains(close, col, row));
             if on_close || !rect_contains(popup, col, row) {
+                if matches!(self.modal, Some(ModalState::WorkspaceInit { .. })) {
+                    self.modal = None;
+                    return self.apply_workspace_init_choice(1);
+                }
                 self.modal = None;
                 return Vec::new();
             }
@@ -942,6 +946,26 @@ impl AppState {
                 self.modal = Some(ModalState::ConfirmUnbind {
                     task_id,
                     seats,
+                    selected_idx,
+                });
+                Vec::new()
+            }
+            ModalState::WorkspaceInit {
+                target_dir,
+                is_git_repo,
+                selected_idx,
+            } => {
+                let inner = inner_rect(popup);
+                let first_opt_y = inner
+                    .y
+                    .saturating_add(crate::views::modals::WORKSPACE_INIT_FIRST_OPT_ROW);
+                if row >= first_opt_y && row < first_opt_y.saturating_add(2) {
+                    let choice = (row - first_opt_y) as usize;
+                    return self.apply_workspace_init_choice(choice);
+                }
+                self.modal = Some(ModalState::WorkspaceInit {
+                    target_dir,
+                    is_git_repo,
                     selected_idx,
                 });
                 Vec::new()

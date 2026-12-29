@@ -478,17 +478,19 @@ impl WakeTransport for AcpTransport {
                 };
             };
 
-            let seat_cwd = ctx
-                .session
-                .cwd
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| ctx.root.clone());
+            let seat_cwd = orbit_core::v5::acp_catalog::normalize_acp_cwd(
+                &ctx.session
+                    .cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(|| ctx.root.clone()),
+            );
 
-            let (program, args) = (&argv[0], &argv[1..]);
+            let (program_raw, args) = (&argv[0], &argv[1..]);
+            let program = orbit_core::v5::acp_catalog::resolve_spawn_program(program_raw);
             let start_msg = format!(
                 "spawning `{}` (session={acp_session_id} cwd={} policy={})",
                 argv.join(" "),
@@ -502,22 +504,33 @@ impl WakeTransport for AcpTransport {
                 &format!("[START] {start_msg}"),
             );
             emit_live_event(ctx, AcpLiveEventKind::Start, start_msg);
-            let mut child = match Command::new(program)
-                .args(args)
+            let mut cmd = Command::new(&program);
+            cmd.args(args)
                 .current_dir(&seat_cwd)
+                .env("NO_UPDATE_NOTIFIER", "1")
+                .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+                .env("NPM_CONFIG_FUND", "false")
+                .env("NPM_CONFIG_AUDIT", "false")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
+                .kill_on_drop(true);
+            #[cfg(windows)]
             {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
                     return DeliveryReceipt {
                         transport: TransportKind::Acp,
                         status: DeliveryStatus::FailedClosed {
                             reason: "acp_unavailable".to_string(),
-                            detail: format!("failed to spawn ACP adapter '{program}': {e}"),
+                            detail: format!(
+                                "failed to spawn ACP adapter '{program_raw}' ({}): {e}",
+                                program.display()
+                            ),
                         },
                         detail: format!("acp spawn failed: {e}"),
                         response_payload: None,

@@ -74,35 +74,41 @@ jobs:
   windows-smoke:
     name: Windows Rust unit tests & CLI smoke
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run orbit-core Windows unit and liveness tests
-        run: cargo test --locked -p orbit-core --lib && cargo test --locked -p orbit-core --test storage_conformance conformance_09_claims_liveness_and_inbox
+      - name: Run Windows Rust unit, liveness, and TUI modal tests
+        run: |
+          cargo test --locked -p orbit-core --lib
+          cargo test --locked -p orbit-core --test storage_conformance conformance_09_claims_liveness_and_inbox
+          cargo test --locked -p orbit-cli --lib
+          cargo test --locked -p orbit-tui --lib
+          cargo test --locked -p orbit-tui --test stage03_slice_3a3a_unified_board startup_
       - name: Build debug orbit.exe (verifies Windows stack size)
         run: cargo build --locked -p orbit-cli --bin orbit
-      - name: Smoke test Windows install.ps1 (iex + re-install), canonical root, daemon lifecycle, and doctor
+      - name: Smoke test Windows install.ps1, mixed-case root, ACP .cmd/npx shims, daemon lifecycle, and doctor
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $Orbit = Join-Path (Get-Location) "target\debug\orbit.exe"
           $InstallScript = Join-Path (Get-Location) "scripts\install.ps1"
           $TmpBase = Join-Path $env:RUNNER_TEMP "orbit-win-smoke"
-          $Repo = Join-Path $TmpBase "project"
+          $Repo = Join-Path $TmpBase "MixedCaseProject"
           $Cfg = Join-Path $TmpBase "config"
           $Stage = Join-Path $TmpBase "stage"
           $BinDir = Join-Path $TmpBase "bin"
+          $ShimDir = Join-Path $TmpBase "shims"
           if (Test-Path $TmpBase) { Remove-Item -Recurse -Force $TmpBase }
-          New-Item -ItemType Directory -Force -Path $Repo, $Stage, $BinDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $Repo, $Stage, $BinDir, $ShimDir | Out-Null
           git -C $Repo init -q
           $env:ORBIT_CONFIG_DIR = $Cfg
           Remove-Item Env:HOME -ErrorAction SilentlyContinue
           Remove-Item Env:ORBIT_TRUST_FILE -ErrorAction SilentlyContinue
 
           # 1. Test `scripts/install.ps1` via PowerShell 5.1 `iex` (fresh install + idempotent re-install)
-          #    proving `return` never terminates the host shell and `ORBIT_VERSION` is honored.
+          #    and scriptblock `-Pre` invocation without `$env:ORBIT_PRE`.
           $VerLine = (& $Orbit --version | Select-Object -First 1)
           if ($VerLine -notmatch '^orbit\s+(\S+)') { throw "unexpected --version output: $VerLine" }
           $Tag = "v$($Matches[1])"
@@ -123,6 +129,8 @@ jobs:
           Get-Content -Raw -Path '$InstallScript' | iex
           # Re-run when already up to date — must return cleanly without closing the host shell!
           Get-Content -Raw -Path '$InstallScript' | iex
+          # Scriptblock invocation with hidden -Pre parameter (no env var needed)
+          & ([scriptblock]::Create((Get-Content -Raw -Path '$InstallScript'))) -DryRun -Pre -SourceDir '$Stage' | Out-Null
           Write-Output 'IEX_HOST_ALIVE_OK'
           "@
           $Ps51Out = & powershell.exe -NoProfile -NonInteractive -Command $Ps51Cmd
@@ -133,22 +141,105 @@ jobs:
           $InstalledBin = Join-Path $BinDir "orbit.exe"
           if (-not (Test-Path $InstalledBin)) { throw "missing installed binary at $InstalledBin" }
 
-          # 2. Test canonical root, init-task, mode, daemon start/status/stop, and doctor.
+          # 2. Test mixed-case / lowercase Windows path canonical root + orbit init + init-task + mode.
           & $InstalledBin --version
-          Push-Location $Repo
+          $LowerRepo = $Repo.ToLowerInvariant()
+          Push-Location $LowerRepo
           try {
             & $InstalledBin init --dry-run --format json | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run failed: $LASTEXITCODE" }
-            & $InstalledBin init --dry-run --root $Repo --format json | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run --root failed: $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run (lowercase cwd) failed: $LASTEXITCODE" }
+            & $InstalledBin init --dry-run --root $LowerRepo --format json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "orbit init --dry-run --root (lowercase) failed: $LASTEXITCODE" }
             & $InstalledBin init --format text
-            if ($LASTEXITCODE -ne 0) { throw "orbit init failed: $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { throw "orbit init (lowercase cwd) failed: $LASTEXITCODE" }
             & $InstalledBin init-task --task win_smoke --goal "verify windows" --by planner --mode solo | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "orbit init-task failed: $LASTEXITCODE" }
             & $InstalledBin mode --task win_smoke --execution auto-wake | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "orbit mode auto-wake failed: $LASTEXITCODE" }
 
-            # Daemon lifecycle on Windows: start -> status (running=true, live) -> stop -> status (running=false)
+            # 3. Test Windows ACP `.cmd` & `npx.cmd` shims alongside decoy extensionless POSIX shims,
+            #    verifying `cwd` never leaks `\\?\` verbatim prefixes into cmd.exe or ACP JSON-RPC.
+            $MockJs = @'
+          const readline = require("readline");
+          const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+          rl.on("line", (line) => {
+            if (!line.trim()) return;
+            const msg = JSON.parse(line);
+            const id = msg.id;
+            if (msg.method === "initialize") {
+              process.stdout.write(JSON.stringify({
+                jsonrpc: "2.0", id,
+                result: {
+                  protocolVersion: 1,
+                  agentInfo: { name: "win-mock-acp", version: "1.0.0" },
+                  agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {} } }
+                }
+              }) + "\n");
+            } else if (msg.method === "session/list") {
+              const cwd = (msg.params && msg.params.cwd) || "";
+              if (cwd.startsWith("\\\\?\\") || process.cwd().startsWith("\\\\?\\")) {
+                process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "verbatim cwd leaked: " + cwd } }) + "\n");
+                return;
+              }
+              process.stdout.write(JSON.stringify({
+                jsonrpc: "2.0", id,
+                result: { sessions: [{ sessionId: "win_sess_existing", cwd, title: "Win Session", updatedAt: "2026-12-29T12:00:00Z" }] }
+              }) + "\n");
+            } else if (msg.method === "session/new") {
+              const cwd = (msg.params && msg.params.cwd) || "";
+              if (cwd.startsWith("\\\\?\\") || process.cwd().startsWith("\\\\?\\")) {
+                process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "verbatim cwd leaked: " + cwd } }) + "\n");
+                return;
+              }
+              process.stdout.write(JSON.stringify({
+                jsonrpc: "2.0", id,
+                result: { sessionId: "win_sess_new" }
+              }) + "\n");
+            }
+          });
+          '@
+            Set-Content -Path (Join-Path $ShimDir "mock_acp.js") -Value $MockJs -Encoding utf8
+            # Mimic Node/npm layout: extensionless POSIX shims right next to runnable .cmd shims.
+            Set-Content -Path (Join-Path $ShimDir "pi-acp") -Value "#!/bin/sh`necho POSIX_DECOY`nexit 99`n" -Encoding ascii
+            Set-Content -Path (Join-Path $ShimDir "pi-acp.cmd") -Value "@echo off`r`nnode `"%~dp0mock_acp.js`" %*`r`n" -Encoding ascii
+            Set-Content -Path (Join-Path $ShimDir "npx") -Value "#!/bin/sh`necho POSIX_DECOY`nexit 99`n" -Encoding ascii
+            Set-Content -Path (Join-Path $ShimDir "npx.cmd") -Value "@echo off`r`nnode `"%~dp0mock_acp.js`" %*`r`n" -Encoding ascii
+
+            $OldPath = $env:PATH
+            $env:PATH = "$ShimDir;$OldPath"
+            try {
+              # 3a. Direct `pi-acp.cmd` resolution (must beat extensionless POSIX `pi-acp` decoy).
+              $DocDirect = (& $InstalledBin acp doctor --harness pi --format json | Out-String) | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or -not $DocDirect.ok) {
+                throw "orbit acp doctor (pi-acp.cmd) failed: $($DocDirect | ConvertTo-Json -Compress)"
+              }
+              $SessDirect = @((& $InstalledBin acp sessions --harness pi --format json | Out-String) | ConvertFrom-Json)
+              if ($LASTEXITCODE -ne 0 -or $SessDirect.Count -lt 1 -or $SessDirect[0].session_id -ne "win_sess_existing") {
+                throw "orbit acp sessions (pi-acp.cmd) failed: $($SessDirect | ConvertTo-Json -Compress)"
+              }
+              $BindNew = (& $InstalledBin bind --task win_smoke --role executor --session executor/pi-acp --transport acp --harness pi --new-session | Out-String) | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $BindNew.acp_session_id -ne "win_sess_new") {
+                throw "orbit bind --transport acp --new-session failed: $($BindNew | ConvertTo-Json -Compress)"
+              }
+              if ($BindNew.cwd -like '\\?\*') {
+                throw "bound ACP seat cwd leaked verbatim prefix: $($BindNew.cwd)"
+              }
+
+              # 3b. `npx.cmd` fallback when `pi-acp` is absent (must beat extensionless POSIX `npx` decoy).
+              Remove-Item -Force (Join-Path $ShimDir "pi-acp"), (Join-Path $ShimDir "pi-acp.cmd")
+              $DocNpx = (& $InstalledBin acp doctor --harness pi --format json | Out-String) | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or -not $DocNpx.ok) {
+                throw "orbit acp doctor (npx.cmd fallback) failed: $($DocNpx | ConvertTo-Json -Compress)"
+              }
+              $SessNpx = @((& $InstalledBin acp sessions --harness pi --format json | Out-String) | ConvertFrom-Json)
+              if ($LASTEXITCODE -ne 0 -or $SessNpx.Count -lt 1 -or $SessNpx[0].session_id -ne "win_sess_existing") {
+                throw "orbit acp sessions (npx.cmd fallback) failed: $($SessNpx | ConvertTo-Json -Compress)"
+              }
+            } finally {
+              $env:PATH = $OldPath
+            }
+
+            # 4. Daemon lifecycle on Windows: start -> status (running=true, live) -> stop -> status (running=false)
             $StartJson = (& $InstalledBin daemon start --background --format json | Out-String) | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { throw "orbit daemon start --background failed: $LASTEXITCODE" }
             if (-not $StartJson.live) { throw "orbitd did not report live on Windows: $($StartJson | ConvertTo-Json -Compress)" }

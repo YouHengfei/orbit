@@ -332,12 +332,56 @@ pub(crate) fn resolve_latest_release_tag(repo: &str) -> Result<String, OrbitErro
     )))
 }
 
+pub(crate) fn select_newest_release_tag_from_json(raw: &[u8]) -> Option<String> {
+    let val: Value = serde_json::from_slice(raw).ok()?;
+    let releases = val.as_array()?;
+    for item in releases {
+        if item.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        if let Some(tag) = item
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            return Some(tag.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_latest_prerelease_tag(repo: &str) -> Result<String, OrbitError> {
+    let api = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            &format!("https://api.github.com/repos/{repo}/releases?per_page=10"),
+        ])
+        .output()
+        .map_err(|e| {
+            OrbitError::invalid(format!("curl failed resolving latest pre-release: {e}"))
+        })?;
+    if api.status.success()
+        && let Some(tag) = select_newest_release_tag_from_json(&api.stdout)
+    {
+        return Ok(tag);
+    }
+    Err(OrbitError::invalid(format!(
+        "could not resolve latest pre-release tag for {repo}; pass --version <tag> or --source-dir <dir>"
+    )))
+}
+
 pub(crate) fn resolve_online_target_tag(
     repo: &str,
     requested_version: &str,
+    include_prerelease: bool,
 ) -> Result<String, OrbitError> {
     if requested_version.eq_ignore_ascii_case("latest") {
-        resolve_latest_release_tag(repo)
+        if include_prerelease {
+            resolve_latest_prerelease_tag(repo)
+        } else {
+            resolve_latest_release_tag(repo)
+        }
     } else if requested_version.starts_with('v') {
         Ok(requested_version.to_string())
     } else {
@@ -489,5 +533,32 @@ mod tests {
         assert!(delta.contains("0.3.1"));
         assert!(delta.contains("Added feature X"));
         assert!(!delta.contains("Initial v0.3"));
+    }
+
+    #[test]
+    fn prerelease_tag_selector_skips_drafts_and_picks_newest_release() {
+        let payload = br#"[
+            {"tag_name": "v0.3.8-draft", "draft": true, "prerelease": true},
+            {"tag_name": "v0.3.7-rc.2", "draft": false, "prerelease": true},
+            {"tag_name": "v0.3.6", "draft": false, "prerelease": false}
+        ]"#;
+        assert_eq!(
+            select_newest_release_tag_from_json(payload).as_deref(),
+            Some("v0.3.7-rc.2")
+        );
+
+        let stable_newer = br#"[
+            {"tag_name": "v0.3.7", "draft": false, "prerelease": false},
+            {"tag_name": "v0.3.7-rc.2", "draft": false, "prerelease": true}
+        ]"#;
+        assert_eq!(
+            select_newest_release_tag_from_json(stable_newer).as_deref(),
+            Some("v0.3.7")
+        );
+
+        assert_eq!(
+            resolve_online_target_tag("orbit-harness/orbit", "0.3.7-rc.2", true).unwrap(),
+            "v0.3.7-rc.2"
+        );
     }
 }

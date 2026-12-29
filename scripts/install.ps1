@@ -13,11 +13,13 @@ param(
     [switch]$DryRun,
     [switch]$NoSetup,
     [switch]$Yes,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$Pre
 )
 
 $ErrorActionPreference = "Stop"
 if (-not $NoSetup -and $env:ORBIT_NO_SETUP -eq "1") { $NoSetup = $true }
+if (-not $Pre -and ($env:ORBIT_PRE -eq "1" -or $env:ORBIT_PRE -eq "true")) { $Pre = $true }
 $Target = "x86_64-pc-windows-msvc"
 # Detect `irm ... | iex` execution so early exits use `return` and never close the user's PowerShell window.
 $IsIex = [string]::IsNullOrEmpty($MyInvocation.MyCommand.Path)
@@ -44,28 +46,39 @@ if ($SourceDir -ne "") {
     $SumsRef = $SumsPath
 } else {
     if ($Version -eq "latest") {
-        try {
-            $Resp = Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
-            $Loc = $null
-            if ($Resp -and $Resp.Headers) {
-                $Loc = if ($Resp.Headers["Location"]) { $Resp.Headers["Location"] } else { $Resp.Headers.Location }
+        if ($Pre) {
+            $Releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=10"
+            $Newest = $Releases | Where-Object { -not $_.draft -and $_.tag_name } | Select-Object -First 1
+            if ($Newest -and $Newest.tag_name) {
+                $Version = "$($Newest.tag_name)".Trim()
             }
-            if ($Loc -and "$Loc" -match '/releases/tag/([^/?#]+)') {
-                $Version = $Matches[1]
+            if (-not $Version -or $Version -eq "latest") {
+                throw "Could not resolve latest pre-release tag for $Repo; set ORBIT_VERSION or pass -Version <tag>"
             }
-        } catch {
-            if ($_.Exception.Response -and $_.Exception.Response.Headers) {
-                $Hdrs = $_.Exception.Response.Headers
-                $Loc = if ($Hdrs["Location"]) { $Hdrs["Location"] } else { $Hdrs.Location }
-                if ($Loc -and "$Loc" -match '/releases/tag/([^/?#]+)') { $Version = $Matches[1] }
+        } else {
+            try {
+                $Resp = Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
+                $Loc = $null
+                if ($Resp -and $Resp.Headers) {
+                    $Loc = if ($Resp.Headers["Location"]) { $Resp.Headers["Location"] } else { $Resp.Headers.Location }
+                }
+                if ($Loc -and "$Loc" -match '/releases/tag/([^/?#]+)') {
+                    $Version = $Matches[1]
+                }
+            } catch {
+                if ($_.Exception.Response -and $_.Exception.Response.Headers) {
+                    $Hdrs = $_.Exception.Response.Headers
+                    $Loc = if ($Hdrs["Location"]) { $Hdrs["Location"] } else { $Hdrs.Location }
+                    if ($Loc -and "$Loc" -match '/releases/tag/([^/?#]+)') { $Version = $Matches[1] }
+                }
             }
-        }
-        if ($Version -eq "latest" -or -not $Version) {
-            $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
-            $Version = $Release.tag_name
-        }
-        if (-not $Version -or $Version -eq "latest") {
-            throw "Could not resolve latest release tag for $Repo; set ORBIT_VERSION or pass -Version <tag>"
+            if ($Version -eq "latest" -or -not $Version) {
+                $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
+                $Version = $Release.tag_name
+            }
+            if (-not $Version -or $Version -eq "latest") {
+                throw "Could not resolve latest release tag for $Repo; set ORBIT_VERSION or pass -Version <tag>"
+            }
         }
     }
     $Asset = "orbit-$Version-$Target.zip"

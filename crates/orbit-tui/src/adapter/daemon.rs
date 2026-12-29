@@ -1,5 +1,10 @@
 use super::*;
 
+/// Initialize an Orbit workspace in `root` via the current `orbit` executable.
+pub fn execute_init_workspace(root: &Path) -> MutationOutcome {
+    run_orbit_daemon_subcommand(root, &["init"], "init")
+}
+
 /// Start `orbitd` in the background via the current `orbit` executable.
 pub fn execute_start_daemon(root: &Path) -> MutationOutcome {
     run_orbit_daemon_subcommand(root, &["daemon", "start", "--background"], "orbitd")

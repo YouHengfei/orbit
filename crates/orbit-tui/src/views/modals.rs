@@ -18,6 +18,10 @@ use crate::views::files::fuzzy_filter_files;
 /// hit-testing in `app.rs` stays byte-for-byte aligned with `views::modals::render`.
 pub const DAEMON_HEALTH_FIRST_OPT_ROW: u16 = 4;
 
+/// Shared option row index for `ModalState::WorkspaceInit` so mouse click
+/// hit-testing in `app/mouse.rs` stays byte-for-byte aligned with `views::modals::render`.
+pub const WORKSPACE_INIT_FIRST_OPT_ROW: u16 = 5;
+
 fn dim_modal_backdrop(frame: &mut Frame, area: Rect, theme: &Theme) {
     let buf = frame.buffer_mut();
     let area = area.intersection(buf.area);
@@ -479,6 +483,109 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             let p = Paragraph::new(lines).block(modal_block(
                 " Confirm Seat Unbind ".to_string(),
                 Style::default().fg(theme.error),
+                theme,
+                &sym,
+            ));
+            frame.render_widget(p, popup);
+        }
+        ModalState::WorkspaceInit {
+            target_dir,
+            is_git_repo,
+            selected_idx,
+        } => {
+            let popup = centered_rect(68, 13, area);
+            frame.render_widget(Clear, popup);
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
+            let sep = if state.ascii { " | " } else { " · " };
+            let max_dir_len = popup.width.saturating_sub(14) as usize;
+            let shown_dir = if target_dir.chars().count() > max_dir_len && max_dir_len > 6 {
+                let tail: String = target_dir
+                    .chars()
+                    .rev()
+                    .take(max_dir_len.saturating_sub(3))
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                format!("...{tail}")
+            } else {
+                target_dir.clone()
+            };
+            let kind_note = if *is_git_repo {
+                "Creates ORBIT.md, .orbit/, AGENTS.md router (keeps .gitignore untouched)."
+            } else {
+                "Creates ORBIT.md, .orbit/, AGENTS.md router in this folder."
+            };
+            let options = [
+                ("[1] Initialize Orbit here (`orbit init`)", true),
+                ("[2] Quit without initializing", false),
+            ];
+            // Row 0: headline
+            // Row 1: target dir
+            // Row 2: blank
+            // Row 3: concise note
+            // Row 4: blank
+            // Row 5..=6: options (WORKSPACE_INIT_FIRST_OPT_ROW = 5)
+            let mut lines = vec![
+                Line::styled(
+                    format!(
+                        "  {} No Orbit workspace found in this directory",
+                        sym.blocked
+                    ),
+                    Style::default()
+                        .fg(theme.accent)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Line::from(vec![
+                    Span::styled(
+                        "  Directory: ",
+                        Style::default().fg(theme.muted).bg(modal_bg),
+                    ),
+                    Span::styled(
+                        shown_dir,
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(modal_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::default(),
+                Line::styled(
+                    format!("  {kind_note}"),
+                    Style::default().fg(theme.muted).bg(modal_bg),
+                ),
+                Line::default(),
+            ];
+            for (idx, (label, is_primary)) in options.iter().enumerate() {
+                let active = idx == *selected_idx;
+                let marker = if active { sym.cursor } else { " " };
+                let style = if active && *is_primary {
+                    Style::default()
+                        .fg(theme.accent_fg)
+                        .bg(theme.success)
+                        .add_modifier(Modifier::BOLD)
+                } else if active {
+                    Style::default()
+                        .fg(theme.selected_fg)
+                        .bg(theme.selected_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.fg).bg(modal_bg)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(modal_bg)),
+                    Span::styled(format!(" {marker} {label:<44}"), style),
+                ]));
+            }
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                format!("  Up/Down or 1-2 select{sep}Enter confirm{sep}Esc quit"),
+                Style::default().fg(theme.accent).bg(modal_bg),
+            ));
+            let p = Paragraph::new(lines).block(modal_block(
+                " Initialize Orbit Workspace ".to_string(),
+                Style::default().fg(theme.accent),
                 theme,
                 &sym,
             ));

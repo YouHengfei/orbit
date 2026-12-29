@@ -259,7 +259,10 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
         } => {
             let target_dir = match cli.root.clone() {
                 Some(p) => p,
-                None => std::env::current_dir()?,
+                None => {
+                    let cwd = std::env::current_dir()?;
+                    std::fs::canonicalize(&cwd).unwrap_or(cwd)
+                }
             };
             let report = init_repo(InitRepoRequest {
                 target_dir,
@@ -293,6 +296,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             yes,
             force,
             version,
+            pre,
             repo,
             source_dir,
             checksums,
@@ -334,15 +338,26 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| "orbit-harness/orbit".to_string());
                     let requested = version.unwrap_or_else(|| "latest".to_string());
+                    let include_pre = pre
+                        || std::env::var("ORBIT_PRE")
+                            .ok()
+                            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
                     let spinner = CliSpinner::start(
                         effective_format == OutputFormat::Text,
                         if is_zh {
-                            "正在检查 GitHub Releases 最新版本..."
+                            if include_pre {
+                                "正在检查 GitHub Releases 最新预发布版本..."
+                            } else {
+                                "正在检查 GitHub Releases 最新版本..."
+                            }
+                        } else if include_pre {
+                            "Checking latest Orbit pre-release on GitHub..."
                         } else {
                             "Checking latest Orbit release on GitHub..."
                         },
                     );
-                    let resolved_tag = resolve_online_target_tag(&repo_slug, &requested);
+                    let resolved_tag =
+                        resolve_online_target_tag(&repo_slug, &requested, include_pre);
                     spinner.clear();
                     let resolved_tag = resolved_tag?;
                     let ver = target_version
