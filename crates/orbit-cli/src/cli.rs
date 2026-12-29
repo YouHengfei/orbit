@@ -123,7 +123,7 @@ pub(crate) enum Commands {
         decisions: Vec<String>,
         #[arg(long)]
         print_prompt: bool,
-        /// Optional v5 inbox target role (`planner|executor|reviewer|solo|human`)
+        /// Optional v5 inbox target role (any registered role slug or `human`)
         #[arg(long)]
         inbox_role: Option<String>,
         /// Evaluate always-on wake policy and enqueue inbox wake for bound target role (never spawns; auto-evaluated in always-on mode on ready/review cross-role handoffs unless `--no-wake` is set)

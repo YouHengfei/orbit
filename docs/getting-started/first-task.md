@@ -11,8 +11,8 @@ Read these once; every term in Orbit maps to one concrete concept:
 | Term | What it means |
 |---|---|
 | **`task`** | One folder (`.orbit/tasks/<id>/`) — Orbit's working unit for a single agent (`solo`) or multiple collaborating agents (`cowork`). |
-| **`role`** | The job a session owns on a task: `planner` (design, core code, audit), `executor` (bounded slices & tests), `reviewer` (optional audit), or `solo` (end-to-end). |
-| **`seat`** | A specific human-controlled agent session bound to a `(task, role)` pair in `.orbit/sessions.json`. |
+| **`role`** | A registered role from `orbit role list`: built-ins `planner` (design, core code, audit), `executor` (bounded slices & tests), `reviewer` (audit), `tracker` (CI/issues/follow-ups), `solo` (end-to-end), plus custom 4-layer `ROLE.md` roles. |
+| **`seat`** | A human-controlled agent session bound to a `(task, seat_key)` in `.orbit/sessions.json` — default `<role>` or multi-seat `<role>:<slot>` (e.g. `executor:backend`, `reviewer:security`). |
 | **`handoff`** | Recording the current `State`, summary, and exact `Next` step onto `.orbit/tasks/<id>/state.md` via `orbit handoff`. |
 | **`stage` & `slice`** | Optional structured breakdown for larger tasks: `stages/NN_*.md` holds the phase plan; `slice` tracks parallel sub-work and dependencies. |
 | **`harness`** | The coding-agent CLI you run (Antigravity, Pi, Codex CLI, Claude Code, or any ACP v1 host). |
@@ -124,7 +124,7 @@ Open your coding agent inside **Herdr, Rex, or tmux** (recommended) and run **`/
     3. **One compact choice screen** *(native picker in Antigravity/Claude Code, or one numbered reply in Pi/Codex)*:
         - **Mode:** `cowork (Recommended)` or `solo`
         - **Wake:** `auto-wake (Recommended)` or `manual` *(works directly without `trust.json`)*
-        - **Role:** `planner (Recommended)` / `executor` / `reviewer` / `Skip binding` *(defaults to `solo` in `solo` mode)*
+        - **Role:** `planner (Recommended)` / `executor` / `reviewer` / `tracker` / custom `ROLE.md` roles / `Skip binding` *(defaults to `solo` in `solo` mode; add `--slot <name>` for multi-seat `<role>:<slot>`)*
         - **Transport:** lists your enabled terminal transports (`herdr_pane`, `rex_block`, `tmux_pane`) first, followed by `acp` and `external_card`
     4. **Atomic setup:** Creates `.orbit/tasks/<id>/state.md` and runs `orbit bind` for the role you chose (verifying the seat is bound via `orbit seats`).
 
@@ -153,8 +153,8 @@ Whenever you open a **second terminal** (for an Executor), a **fresh chat** (aft
     **What happens:**
 
     1. **Checks if this pane is already bound** via `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID — asks before unbinding so it never hijacks another task's seat.
-    2. **One choice screen:** Pick the active task, role (`planner` / `executor` / `reviewer` / `solo`), and transport (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`).
-    3. **Selective load:** Binds the seat and reads **only** `ORBIT.md`, `.orbit/tasks/<id>/state.md`, and the active stage file.
+    2. **One choice screen:** Pick the active task, role (built-ins + custom from `orbit role list`, optional `--slot <name>` for multi-seat), and transport (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`).
+    3. **Selective load:** Binds the seat and reads **only** `ORBIT.md`, `.orbit/tasks/<id>/state.md`, the active stage file, and the bound role's `ROLE.md` brief.
 
 === "Direct CLI"
 

@@ -27,10 +27,11 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 |---|---|---|
 | `orbit status` | Read-only global or single-task (`--task <id>`) status with `[STALE?]` hints | `orbit status --format text` |
 | `orbit init-task` | Create a new task folder (`.orbit/tasks/<id>/`) as a `cowork` or `solo` working unit (defaults to `--execution auto-wake`; pass `--execution manual` to opt out; `always-on` accepted as alias) | `orbit init-task --task hello --goal "fix bug" --by planner --mode solo` |
-| `orbit handoff` | Record an atomic CAS-checked handoff updating `State` and `Next` | `orbit handoff --task hello --by planner --state ready --next "Executor: run tests" --msg "Ready"` |
+| `orbit handoff` | Record an atomic CAS-checked handoff updating `State` and `Next` (`--to <seat\|role>`, `--wake` / `--no-wake`) | `orbit handoff --task hello --by planner --state ready --to executor:backend --next "executor:backend — run tests" --msg "Ready"` |
+| `orbit notify` | Wake a bound seat or role without transferring `Next` (coalesced when busy; recorded in `## Notices`) | `orbit notify --task hello --by planner --to reviewer:security --msg "Please audit auth diff"` |
 | `orbit decide` | Record an atomic decision (`--kind correction` for retrospective lessons) | `orbit decide --task hello --by planner --msg "Use JSONL SSOT"` |
 | `orbit set-state` | Transition workflow state (`ready`, `running`, `blocked`, `review`, `done`, `cancelled`) | `orbit set-state --task hello --state done --by planner` |
-| `orbit slice` | Manage parallel slices (`upsert`, `list`, `ready`) with `(slice_id, attempt_id)` fencing & DAG edges | `orbit slice upsert --task hello --slice s1 --title "Add test" --by planner` |
+| `orbit slice` | Manage parallel slices (`upsert`, `list`, `ready`) with `(slice_id, attempt_id)` fencing, `--owner <seat>`, `--write-scope`, & DAG edges | `orbit slice upsert --task hello --slice api --owner executor:api --write-scope "src/api/**" --title "Add test" --by planner` |
 | `orbit ready` | List zero-blocker ready tasks or slices respecting `blocks` edges | `orbit ready --task hello --format text` |
 | `orbit card` | Open/list/answer HITL Decision Cards (`select`, `confirm`, `input`, `editor`) | `orbit card list --task hello` |
 | `orbit exec` | Run a bounded command capturing `runs/<run_id>/{output.log,run.json}` | `orbit exec --task hello -- pytest` |
@@ -63,7 +64,9 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | `orbit acp models --harness <h>` | Live-discover available models and thinking levels (zero LLM spend) |
 | `orbit acp config` | View/set default ACP model/thinking profiles and Live tab settings (`--live-thoughts`, `--live-history`) |
 | `orbit acp logs --task <id>` | Print coalesced ACP live transcript blocks from `acp_events.jsonl` |
-| `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`) |
+| `orbit role list\|show\|register\|retire\|restore` | Inspect and manage the 4-layer `ROLE.md` registry (built-ins `planner`, `executor`, `reviewer`, `tracker`, `solo` + `--global` / `--repo` / `--task` custom roles) |
+| `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--role`, `--slot <name>` for multi-seat `<role>:<slot>`, `--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`) |
+| `orbit seat retire` | Safely retire a seat (`--task`, `--seat <role\|role:slot>`): cancels queued wakes, blocks stale `Next` / active claims unless `--next` / `--release-claims` / `--force` |
 | `orbit mode` | Configure `auto-wake` (default; `always-on` accepted as alias) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` (`--by` optional, defaults to `human`) |
 | `orbit wake` | Explicitly enqueue a wake for a bound role (`--force` bypasses soft draft/busy deferrals while keeping policy & seat checks) |
 | `orbit daemon start\|status\|stop\|tick` | Manage the optional background `orbitd` wake daemon (`start --background`) |

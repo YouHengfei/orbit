@@ -27,10 +27,11 @@
 |---|---|---|
 | `orbit status` | 只读查看全局或单任务（`--task <id>`）状态与 `[STALE?]` 提示 | `orbit status --format text` |
 | `orbit init-task` | 创建任务工作单元（`.orbit/tasks/<id>/`，支持 `cowork` / `solo`，默认 `--execution auto-wake`，传 `--execution manual` 切回手动；兼容别名 `always-on`） | `orbit init-task --task hello --goal "修复超时" --by planner --mode solo` |
-| `orbit handoff` | CAS 原子提交交接，更新 `State` 与 `Next`（`--no-wake` / `--wake`） | `orbit handoff --task hello --by planner --state ready --next "Executor: 跑测试" --msg "已就绪"` |
+| `orbit handoff` | CAS 原子提交交接，更新 `State` 与 `Next`（`--to <seat\|role>`、`--no-wake` / `--wake`） | `orbit handoff --task hello --by planner --state ready --to executor:backend --next "executor:backend — 跑测试" --msg "已就绪"` |
+| `orbit notify` | 仅唤醒目标席位或角色而不移交 `Next`（忙碌时自动合并；记入 `## Notices`） | `orbit notify --task hello --by planner --to reviewer:security --msg "请审计鉴权改动"` |
 | `orbit decide` | 原子记录决策（`--kind correction` 标记纠偏供反思复盘） | `orbit decide --task hello --by planner --msg "采用 JSONL 单一事实源"` |
 | `orbit set-state` | 切换任务状态（`ready`、`running`、`blocked`、`review`、`done`、`cancelled`） | `orbit set-state --task hello --state done --by planner` |
-| `orbit slice` | 管理并行切片（`upsert`、`list`、`ready`）与依赖 DAG | `orbit slice upsert --task hello --slice s1 --title "补测试" --by planner` |
+| `orbit slice` | 管理并行切片（`upsert`、`list`、`ready`）、`--owner <seat>`、`--write-scope` 与依赖 DAG | `orbit slice upsert --task hello --slice api --owner executor:api --write-scope "src/api/**" --title "补测试" --by planner` |
 | `orbit ready` | 列出无阻塞就绪任务或切片（遵循 `blocks` 依赖边） | `orbit ready --task hello --format text` |
 | `orbit card` | 创建/列出/应答人工决策卡（`select`、`confirm`、`input`、`editor`） | `orbit card list --task hello` |
 | `orbit exec` | 受控运行命令并落盘 `runs/<run_id>/{output.log,run.json}` | `orbit exec --task hello -- pytest` |
@@ -63,7 +64,9 @@
 | `orbit acp models --harness <h>` | 实时发现适配器支持的模型与思考档位（零 Token） |
 | `orbit acp config` | 查看/设置默认模型、思考档位及 Live 面板显示参数 |
 | `orbit acp logs --task <id>` | 输出合并后的 ACP 实时日志（`acp_events.jsonl`） |
-| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`） |
+| `orbit role list\|show\|register\|retire\|restore` | 查看和管理 4 层 `ROLE.md` 角色注册表（内置 `planner`、`executor`、`reviewer`、`tracker`、`solo` 及 `--global` / `--repo` / `--task` 自定义角色） |
+| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--role`、`--slot <name>` 支持多席位 `<role>:<slot>`、`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`） |
+| `orbit seat retire` | 安全退休席位（`--task`、`--seat <role\|role:slot>`）：取消排队唤醒，并在 `Next` 或资源锁未交接前拒绝退休（可用 `--next` / `--release-claims` / `--force` 显式处理） |
 | `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops`（`--by` 可省略，默认 `human`） |
 | `orbit wake` | 为已绑定角色显式入队唤醒（`--force` 可绕过草稿/忙碌软延迟，仍保留策略与席位检查） |
 | `orbit daemon start\|status\|stop\|tick` | 管理后台唤醒守护进程 `orbitd` |

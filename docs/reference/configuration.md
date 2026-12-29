@@ -88,7 +88,8 @@ All `.orbit/` files are excluded from Git by default (`.gitignore` / `.git/info/
 |---|---|
 | **`.orbit/settings.json`** *(optional)* | Repo-local overrides for `skills` (delta syntax like `["-dream-reflect", "+fork-task"]`), `transport`, `acp_harnesses`, `acp_profiles`, `live_history_lines`, and `live_show_thoughts` (`--local` flags on `orbit transport use\|config` and `orbit acp use\|config`) |
 | **`.orbit/acp-registry.json`** *(optional)* | Repo-local ACP adapter definitions or overrides |
-| **`.orbit/sessions.json`** | Human-bound role seats (`planner`, `executor`, `reviewer`) with transport (`native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `pi_rpc`, `external_card`), `handle`, `acp_session_id`, `cwd`, and optional per-seat `model`/`thinking` overrides |
+| **`.orbit/roles/<id>/ROLE.md`** *(optional)* | Repo-level custom role definitions or overrides (single YAML-frontmatter Markdown file with `id`, `description`, optional `status: active\|retired`; layers: `builtin < ~/.config/orbit/roles/ < .orbit/roles/ < .orbit/tasks/<id>/roles/`, with `.orbit/reviewer.md` fallback for `reviewer`) |
+| **`.orbit/sessions.json`** | Human-bound role seats (`<role>` or multi-seat `<role>:<slot>`, e.g. `planner`, `executor:backend`, `reviewer:security`, `tracker`, or custom roles) with transport (`native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `pi_rpc`, `external_card`), `handle`, `acp_session_id`, `cwd`, and optional per-seat `model`/`thinking` overrides |
 | **`.orbit/install-manifest.json`** | Schema v3 checksum manifest for vendored/repo installs |
 | **`.orbit/project-profile.md`** *(optional)* | Repo profile and `<!-- orbit:learned:start/end -->` block used by `/learn-from-target` and `/dream-reflect` (preserved across updates) |
 | **`.orbit/daemon/`** | `pid.json`, `daemon.log`, and `effects.jsonl` written while `orbitd` is running |

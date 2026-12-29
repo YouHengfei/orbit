@@ -331,7 +331,7 @@ pub fn load_repo_trusted(_root: &Path) -> bool {
     true
 }
 
-/// GPFS/NFS-safe mtime/size signature covering both v4 Markdown, v5 JSON SSOT, daemon & inbox files.
+/// GPFS/NFS-safe mtime/size signature covering both v4 Markdown, v5 JSON SSOT, daemon, role, & inbox files.
 pub fn compute_watch_signature(root: &Path) -> String {
     let v4_sig = orbit_core::v4::compute_signature(root);
     if !is_v5_repo(root) {
@@ -343,10 +343,7 @@ pub fn compute_watch_signature(root: &Path) -> String {
         V5_SESSIONS_REL,
         ".orbit/daemon/pid.json",
         ".orbit/daemon/effects.jsonl",
-        ".orbit/inbox/planner.jsonl",
-        ".orbit/inbox/executor.jsonl",
-        ".orbit/inbox/reviewer.jsonl",
-        ".orbit/inbox/solo.jsonl",
+        ".orbit/reviewer.md",
     ] {
         let p = root.join(rel);
         if let Ok(meta) = fs::metadata(&p) {
@@ -357,6 +354,51 @@ pub fn compute_watch_signature(root: &Path) -> String {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
             parts.push(format!("{rel}:{}:{}", meta.len(), mtime));
+        }
+    }
+    let inbox_dir = root.join(STATE_DIR).join("inbox");
+    if let Ok(entries) = fs::read_dir(&inbox_dir) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.ends_with(".jsonl"))
+            .collect();
+        names.sort();
+        for fname in names {
+            let p = inbox_dir.join(&fname);
+            if let Ok(meta) = fs::metadata(&p) {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                parts.push(format!(".orbit/inbox/{fname}:{}:{}", meta.len(), mtime));
+            }
+        }
+    }
+    let roles_dir = root.join(STATE_DIR).join("roles");
+    if let Ok(entries) = fs::read_dir(&roles_dir) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        names.sort();
+        for slug in names {
+            let role_md = roles_dir.join(&slug).join("ROLE.md");
+            if let Ok(meta) = fs::metadata(&role_md) {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                parts.push(format!(
+                    ".orbit/roles/{slug}/ROLE.md:{}:{}",
+                    meta.len(),
+                    mtime
+                ));
+            }
         }
     }
     let tasks_dir = root.join(STATE_DIR).join("tasks");
@@ -385,4 +427,41 @@ pub fn compute_watch_signature(root: &Path) -> String {
         }
     }
     sha256_hex(parts.join("|").as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH as EPOCH};
+
+    #[test]
+    fn watch_signature_tracks_dynamic_role_inboxes_and_roles() {
+        let unique = SystemTime::now().duration_since(EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("orbit_tui_watch_sig_{unique}"));
+        fs::create_dir_all(tmp.join(".orbit/inbox")).unwrap();
+        fs::create_dir_all(tmp.join(".orbit/tasks/demo")).unwrap();
+        fs::write(tmp.join(".orbit/tasks/demo/state.json"), "{}").unwrap();
+
+        let sig0 = compute_watch_signature(&tmp);
+        fs::write(tmp.join(".orbit/inbox/tracker.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        let sig1 = compute_watch_signature(&tmp);
+        assert_ne!(
+            sig0, sig1,
+            "custom/tracker inbox must invalidate watch signature"
+        );
+
+        fs::create_dir_all(tmp.join(".orbit/roles/qa")).unwrap();
+        fs::write(
+            tmp.join(".orbit/roles/qa/ROLE.md"),
+            "---\nid: qa\ndescription: QA\n---\n",
+        )
+        .unwrap();
+        let sig2 = compute_watch_signature(&tmp);
+        assert_ne!(
+            sig1, sig2,
+            "repo ROLE.md additions must invalidate watch signature"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -11,8 +11,8 @@
 | 术语 | 含义 |
 |---|---|
 | **`task`（任务）** | `.orbit/tasks/<id>/` 目录，是 Orbit 的基本工作单元，可由单个 Agent（`solo`）或多个 Agent（`cowork`）共同负责。 |
-| **`role`（角色）** | 会话在任务中承担的职责：`planner`（规划/核心代码/验收）、`executor`（子切片实现与测试）、`reviewer`（可选审计）或 `solo`（端到端单人）。 |
-| **`seat`（席位）** | 在 `.orbit/sessions.json` 中显式绑定到某个 `(task, role)` 的人类可控 Agent 会话。 |
+| **`role`（角色）** | `orbit role list` 中的注册角色：内置 `planner`（规划/核心代码/验收）、`executor`（子切片实现与测试）、`reviewer`（审计）、`tracker`（CI/Issue 跟踪）、`solo`（端到端单人），以及 4 层自定义 `ROLE.md` 角色。 |
+| **`seat`（席位）** | 在 `.orbit/sessions.json` 中显式绑定到某个 `(task, seat_key)` 的人类可控 Agent 会话——支持默认 `<role>` 或多席位 `<role>:<slot>`（如 `executor:backend`、`reviewer:security`）。 |
 | **`handoff`（交接）** | 通过 `orbit handoff` 将当前 `State`、摘要与明确的下一步（`Next`）原子写入 `.orbit/tasks/<id>/state.md`。 |
 | **`stage` 与 `slice`** | 大任务的可选结构化拆分：`stages/NN_*.md` 存放阶段计划；`slice` 追踪可并行的子任务及其依赖。 |
 | **`harness`（宿主）** | 你使用的编程 Agent CLI（如 Antigravity、Pi、Codex CLI、Claude Code 或任意 ACP v1 宿主）。 |
@@ -124,7 +124,7 @@ orbit init
     3. **单屏批量选择** *（Antigravity/Claude Code 为原生选择器，Pi/Codex 为一条编号回复）*：
         - **协作模式：** `cowork（推荐）` 或 `solo`
         - **唤醒模式：** `auto-wake（推荐）` 或 `manual` *（无需 `trust.json` 即可直接启用）*
-        - **绑定角色：** `planner（推荐）` / `executor` / `reviewer` / `跳过绑定` *（`solo` 模式自动绑定 `solo`）*
+        - **绑定角色：** `planner（推荐）` / `executor` / `reviewer` / `tracker` / 自定义 `ROLE.md` / `跳过绑定` *（`solo` 模式自动绑定 `solo`；加 `--slot <name>` 可绑定多席位 `<role>:<slot>`）*
         - **传输协议：** 优先列出已启用的实时终端传输（`herdr_pane`、`rex_block`、`tmux_pane`），其次为 `acp` 与 `external_card`
     4. **原子落盘：** 自动生成 `.orbit/tasks/<id>/state.md`，并为所选角色执行 `orbit bind`（并通过 `orbit seats` 确认绑定成功）。
 
@@ -153,8 +153,8 @@ orbit init
     **执行流程：**
 
     1. **先检查当前窗格是否已绑定：** 自动匹配 `$HERDR_PANE_ID`、`$REX_BLOCK`、`$TMUX_PANE` 或 Session ID——若已绑定其他任务，会先确认是否解绑，绝不静默抢占。
-    2. **单屏选择：** 选定活跃任务、角色（`planner` / `executor` / `reviewer` / `solo`）与传输协议（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`）。
-    3. **按需轻加载：** 完成绑定并**只读取** `ORBIT.md`、`.orbit/tasks/<id>/state.md` 与当前阶段文件。
+    2. **单屏选择：** 选定活跃任务、角色（来自 `orbit role list` 的内置与自定义角色，可选 `--slot <name>` 绑定多席位）与传输协议（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`）。
+    3. **按需轻加载：** 完成绑定并**只读取** `ORBIT.md`、`.orbit/tasks/<id>/state.md`、当前阶段文件与当前角色的 `ROLE.md` 简介。
 
 === "直接用 CLI"
 
