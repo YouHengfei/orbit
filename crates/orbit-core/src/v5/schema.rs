@@ -604,7 +604,9 @@ impl TaskStateV5 {
             Some(r) => {
                 let registry = RoleRegistry::load(root, Some(&self.task_id))
                     .unwrap_or_else(|_| RoleRegistry::builtins_only());
-                registry.role_guidance_for(r)
+                let mut lines = registry.role_guidance_for(r);
+                lines.extend(registry.bound_peers_guidance(&self.seats, Some(r)));
+                lines
             }
             None => Vec::new(),
         };

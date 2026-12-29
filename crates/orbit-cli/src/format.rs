@@ -244,7 +244,12 @@ pub fn format_unbind_text(rec: &SessionRecord) -> String {
     )
 }
 
-pub fn format_handoff_text(task: &TaskStateV5, event_id: &str, wake: &WakeOutcome) -> String {
+pub fn format_handoff_text(
+    task: &TaskStateV5,
+    event_id: &str,
+    actor: &str,
+    wake: &WakeOutcome,
+) -> String {
     let mut lines = vec![format!(
         "Handoff recorded on '{}' [{}] (event={}, stage={})",
         task.task_id,
@@ -274,6 +279,49 @@ pub fn format_handoff_text(task: &TaskStateV5, event_id: &str, wake: &WakeOutcom
         } => lines.push(format!(
             "  Wake: paused for human decision ({reason_code}, card {card_id})"
         )),
+    }
+    // Non-blocking routing hint: if transitioning to `review` while an active `reviewer` seat is
+    // bound and neither the caller nor the wake/Next target is a reviewer, remind the caller.
+    let caller_is_reviewer =
+        orbit_actions::infer_role_from_next(actor).as_deref() == Some("reviewer");
+    let wake_targeted_reviewer = matches!(
+        wake,
+        WakeOutcome::Enqueued { target_role, .. } if target_role == "reviewer"
+    );
+    let next_targets_reviewer =
+        orbit_actions::infer_role_from_next(&task.next).as_deref() == Some("reviewer");
+    if task.state == orbit_core::v5::schema::WorkState::Review
+        && !caller_is_reviewer
+        && !wake_targeted_reviewer
+        && !next_targets_reviewer
+    {
+        let reviewers: Vec<String> = task
+            .seats
+            .values()
+            .filter(|s| {
+                s.role == "reviewer" && s.liveness != orbit_core::v5::schema::LivenessState::Exited
+            })
+            .map(|s| format!("{} ({})", s.seat_key(), s.session_id))
+            .collect();
+        if !reviewers.is_empty() {
+            let first_seat = task
+                .seats
+                .values()
+                .find(|s| {
+                    s.role == "reviewer"
+                        && s.liveness != orbit_core::v5::schema::LivenessState::Exited
+                })
+                .map(|s| s.seat_key())
+                .unwrap_or_else(|| "reviewer".to_string());
+            lines.push(format!(
+                "  Hint: bound reviewer seat(s) present ({}); route review with --to {} or `orbit notify --task {} --to {} --by {} --msg \"Review ready\"`.",
+                reviewers.join(", "),
+                first_seat,
+                task.task_id,
+                first_seat,
+                actor
+            ));
+        }
     }
     lines.join("\n")
 }

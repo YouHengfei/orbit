@@ -474,6 +474,22 @@ pub(crate) fn run_bind_command(
             {
                 println!("Role '{}': {}", spec.id, spec.description);
             }
+            if record.role != "planner"
+                && record.role != "solo"
+                && let Ok(task_seats) = list_sessions(&root, Some(&record.task_id))
+                && let Some(planner) = task_seats
+                    .iter()
+                    .find(|s| s.role == "planner" && s.liveness == LivenessState::Live)
+            {
+                println!(
+                    "Tip: planner '{}' is live; announce your seat with `orbit notify --task {} --to {} --by {} --msg \"Joined as {}\"`",
+                    planner.session_id,
+                    record.task_id,
+                    planner.seat_key(),
+                    record.session_id,
+                    record.seat_key()
+                );
+            }
         }
     }
     Ok(0)

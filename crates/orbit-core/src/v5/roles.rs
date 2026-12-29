@@ -267,7 +267,7 @@ pub fn builtin_roles() -> Vec<RoleSpec> {
             id: "planner".to_string(),
             description: "Own scope, plans, core code, and acceptance verification".to_string(),
             status: RoleStatus::Active,
-            brief: "Own scope, design, core code, and explicit stage plans. Split parallel work into slices with explicit owners, verify actual diffs and raw test outputs before accepting, and dispatch via `orbit handoff` (transfer Next) or `orbit notify` (parallel ping).".to_string(),
+            brief: "Own scope, design, core code, and explicit stage plans. Check bound peers on the task; split parallel work into slices with explicit owners, dispatch review/specialist audits to bound reviewer/custom seats instead of doing them solo, verify actual diffs and raw test outputs before accepting, and route via `orbit handoff` (transfer Next) or `orbit notify` (parallel ping).".to_string(),
             scope: RoleScope::Builtin,
             source_path: None,
         },
@@ -744,6 +744,43 @@ impl RoleRegistry {
         }
         lines
     }
+
+    /// Compact 1-line-per-peer capability summary for seats currently bound on a task
+    /// (excluding the caller's own seat/role) so Planner and peers immediately know who is
+    /// on the task and each peer's 1-line `ROLE.md` purpose without loading unused roles.
+    pub fn bound_peers_guidance(
+        &self,
+        seats: &BTreeMap<String, crate::v5::schema::RoleSeat>,
+        caller_seat_or_role: Option<&str>,
+    ) -> Vec<String> {
+        let caller_key = caller_seat_or_role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let caller_has_slot = caller_key.as_deref().is_some_and(|k| k.contains(':'));
+        let mut lines = Vec::new();
+        for seat in seats.values() {
+            let sk = seat.seat_key();
+            if let Some(ref caller) = caller_key
+                && (sk == *caller || (!caller_has_slot && seat.role == *caller))
+            {
+                continue;
+            }
+            let desc = self
+                .roles
+                .get(&seat.role)
+                .map(|r| r.description.as_str())
+                .unwrap_or("custom role");
+            lines.push(format!(
+                "Bound peer {} ({}, {}): {}",
+                sk,
+                seat.session_id,
+                seat.liveness.as_str(),
+                desc
+            ));
+        }
+        lines
+    }
 }
 
 fn resolve_role_file_path(
@@ -1107,6 +1144,58 @@ mod tests {
         assert!(!root.join(".orbit/roles/oversized_role/ROLE.md").exists());
         // Registry remains readable afterwards.
         assert!(RoleRegistry::load_with_global_dir(&root, None, Some(&global_dir)).is_ok());
+
+        // Bound-peers guidance excludes caller seat while surfacing sibling slots & specialists.
+        let make_seat =
+            |role: &str, slot: Option<&str>, session_id: &str| crate::v5::schema::RoleSeat {
+                role: role.to_string(),
+                slot: slot.map(str::to_string),
+                session_id: session_id.to_string(),
+                harness: None,
+                transport: None,
+                liveness: crate::v5::schema::LivenessState::Live,
+                host: None,
+                pid: None,
+                handle: None,
+                acp_session_id: None,
+                cwd: None,
+                model: None,
+                thinking: None,
+                updated_at: String::new(),
+            };
+        let mut seats = BTreeMap::new();
+        seats.insert(
+            "planner".to_string(),
+            make_seat("planner", None, "planner/p1"),
+        );
+        seats.insert(
+            "reviewer".to_string(),
+            make_seat("reviewer", None, "reviewer/pi-rex"),
+        );
+        seats.insert(
+            "executor:backend".to_string(),
+            make_seat("executor", Some("backend"), "executor:backend/e1"),
+        );
+        seats.insert(
+            "executor:ui".to_string(),
+            make_seat("executor", Some("ui"), "executor:ui/e2"),
+        );
+        let planner_peers = reg.bound_peers_guidance(&seats, Some("planner"));
+        assert_eq!(planner_peers.len(), 3);
+        assert!(planner_peers.iter().any(|l| {
+            l.contains("Bound peer reviewer (reviewer/pi-rex, live): Independent read-only audit")
+        }));
+        let backend_peers = reg.bound_peers_guidance(&seats, Some("executor:backend"));
+        assert!(
+            backend_peers
+                .iter()
+                .any(|l| l.contains("Bound peer executor:ui (executor:ui/e2, live):"))
+        );
+        assert!(
+            !backend_peers
+                .iter()
+                .any(|l| l.contains("Bound peer executor:backend"))
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

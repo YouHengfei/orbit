@@ -266,7 +266,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     OutputFormat::Text => {
                         println!(
                             "{}",
-                            format_handoff_text(&cur, &outcome.event.id, &outcome.wake)
+                            format_handoff_text(
+                                &cur,
+                                &outcome.event.id,
+                                &outcome.event.actor,
+                                &outcome.wake
+                            )
                         );
                     }
                     OutputFormat::Json => {

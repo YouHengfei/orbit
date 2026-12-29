@@ -867,3 +867,129 @@ fn slice_write_scope_notices_extra_roles_and_doctor_role_validation() {
         "expected doctor issue for invalid ROLE.md: {doc_json}"
     );
 }
+
+#[test]
+fn peer_awareness_status_guidance_bind_tip_and_review_handoff_hint() {
+    let area = TempArea::new("peer_awareness");
+    init_task(&area, "peer_task");
+
+    // Bind live planner first, then bind reviewer -> should print planner-announce tip.
+    let pid = std::process::id().to_string();
+    let bind_planner = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "peer_task",
+            "--role",
+            "planner",
+            "--session",
+            "planner/p1",
+            "--transport",
+            "external_card",
+            "--pid",
+            &pid,
+            "--format",
+            "text",
+        ],
+    );
+    assert!(bind_planner.status.success());
+
+    let bind_rev = orbit(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "peer_task",
+            "--role",
+            "reviewer",
+            "--session",
+            "reviewer/r1",
+            "--transport",
+            "external_card",
+            "--pid",
+            &pid,
+            "--format",
+            "text",
+        ],
+    );
+    assert!(bind_rev.status.success());
+    let bind_rev_txt = String::from_utf8_lossy(&bind_rev.stdout);
+    assert!(
+        bind_rev_txt.contains("Tip: planner 'planner/p1' is live"),
+        "{bind_rev_txt}"
+    );
+
+    // `orbit status --task peer_task --role planner` surfaces bound reviewer peer + 1-line description.
+    let status_out = orbit(
+        &area,
+        &[
+            "status",
+            "--task",
+            "peer_task",
+            "--role",
+            "planner",
+            "--format",
+            "text",
+        ],
+    );
+    assert!(status_out.status.success());
+    let status_txt = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_txt.contains("Bound peer reviewer (reviewer/r1, live): Independent read-only audit"),
+        "{status_txt}"
+    );
+
+    // Handoff to `review` with Next=human prints non-blocking reviewer routing hint.
+    let ho_human = orbit(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "peer_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "review",
+            "--next",
+            "human — inspect changes",
+            "--msg",
+            "Ready for review",
+            "--no-wake",
+            "--format",
+            "text",
+        ],
+    );
+    assert!(ho_human.status.success());
+    let ho_human_txt = String::from_utf8_lossy(&ho_human.stdout);
+    assert!(
+        ho_human_txt.contains("Hint: bound reviewer seat(s) present (reviewer (reviewer/r1))"),
+        "{ho_human_txt}"
+    );
+
+    // Handoff to `review` targeting reviewer does NOT print the redundant hint.
+    let ho_rev = orbit(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "peer_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "review",
+            "--to",
+            "reviewer",
+            "--next",
+            "reviewer/r1 — audit diff",
+            "--msg",
+            "Dispatched to reviewer",
+            "--no-wake",
+            "--format",
+            "text",
+        ],
+    );
+    assert!(ho_rev.status.success());
+    let ho_rev_txt = String::from_utf8_lossy(&ho_rev.stdout);
+    assert!(!ho_rev_txt.contains("Hint: bound reviewer"), "{ho_rev_txt}");
+}
