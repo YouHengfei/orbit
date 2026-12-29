@@ -4,6 +4,30 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.7-rc.1] - 2026-12-29
+
+Pre-release candidate for Windows Server 2022 / PowerShell 5.1 & first-run `orbit tui` verification (Issue #36 Part 1):
+
+### Added
+- **Windows `orbitd` Liveness, Graceful Stop & Console Detach (`orbit-core`, `orbitd`, `orbit-cli`):**
+  - Implemented `#[cfg(windows)]` `evaluate_pid_liveness()` via zero-dependency `kernel32` FFI (`OpenProcess` + `GetExitCodeProcess == STILL_ACTIVE` + `CloseHandle`) and added `COMPUTERNAME` support in `local_hostname()`.
+  - Implemented two-stage Windows `stop_daemon()` (graceful `.orbit/daemon/stop.<pid>` sentinel with bounded `TerminateProcess` fallback), added `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` detachment, and cleared `HANDLE_FLAG_INHERIT` on parent stdio pipes before spawning `orbitd` so piped callers (`| Out-String`, `orbit tui`) never hang waiting for EOF.
+- **Background-by-Default `orbit daemon start` & `orbit daemon stop --format` (`orbit-cli`):**
+  - `orbit daemon start` now runs in the background by default on an interactive TTY (adding `--foreground` / `--fg` to stay attached; preserving foreground when piped or `--max-ticks` is set).
+  - Added `--format json|text` to `orbit daemon stop` (fixing `orbit tui` `Ctrl-P → Stop orbitd daemon`).
+- **Global Wake Default & 3-Option New-Project `orbitd` Startup Prompt (`orbit-core`, `orbit-tui`, `orbit-cli`):**
+  - Added `default_execution_mode` (`auto-wake` default, displayed in EN/ZH install summary) and `daemon_auto_start` to global `settings.json`, plus per-project `daemon_prompt` (`ask` / `always` / `never`) to `.orbit/settings.json`.
+  - Upgraded `orbit tui` startup `orbitd Health Check` to prompt even in freshly initialized 0-task workspaces (when default mode is `auto-wake`) with 3 choices: Start now, Always start automatically (saves consent), or Don't ask again for this project (never starts without consent).
+- **Uninitialized-Directory `orbit tui` Init Offer (`orbit-cli`):**
+  - Running `orbit tui` interactively in an uninitialized folder or Git repo now offers a 1-key prompt to run `orbit init` and open the TUI immediately.
+- **Classic Windows Console ASCII Fallback (`orbit-tui`):**
+  - Automatically falls back to ASCII borders and glyphs on classic `conhost.exe` / non-UTF-8 Windows console codepages (`GetConsoleOutputCP() != 65001` or missing modern terminal markers like `WT_SESSION`/`TERM_PROGRAM`), while honoring explicit `--ascii` and `ORBIT_ASCII=0|1` overrides.
+
+### Fixed
+- **Windows PowerShell 5.1 `install.ps1` (`scripts/install.ps1`):**
+  - Replaced `exit 0` with `return` (and guarded checksum errors under `iex`) so `irm ... | iex` never closes the user's PowerShell window, passed `-UseBasicParsing` on all `Invoke-WebRequest` calls, enforced TLS 1.2, fixed PS 5.1 `.Headers["Location"]` lookup, and added `ORBIT_VERSION` / `ORBIT_PREFIX` / `ORBIT_RELEASE_REPO` env var support.
+  - Unpinned `--version` in EN/ZH macOS/Linux onboarding commands so both Unix and Windows default to latest stable, and expanded `windows-smoke` CI with real PowerShell 5.1 `iex` install/re-install and Windows `orbitd` start/status/stop tests.
+
 ## [0.3.6] - 2026-12-29
 
 Windows compatibility & CI hardening (PR #34), `trust.json` gate sunset, wake coalescing & superseding hardening, permanent `orbitd · auto-wake` TUI control bar with startup health check modal, TUI visual declutter, and simplified 4-step onboarding:
