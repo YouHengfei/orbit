@@ -25,16 +25,22 @@
 
 支持任意 Git 仓库**或**普通空目录。**`orbit tui` 是配合编程 Agent CLI（Antigravity / Pi / Codex / Claude Code）使用的伴随驾驶舱**，并不替代它们原生的终端界面。完整上手指南、TUI 手册、CLI 工作流、多角色团队、唤醒协议与配置说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
 
-**1. 安装 `orbit`** *（校验 `SHA256SUMS`、自动检测系统语言并打开一键确认推荐向导；随时可用 `orbit install --global` 重配）*：
+**1. 安装 `orbit`** *（校验 `SHA256SUMS`、自动检测系统语言、打开一键确认推荐向导，并为所选 Harness 非破坏性安装席位状态 Hook；随时可用 `orbit install --global` 重配）*：
 
 ```bash
-# macOS / Linux：
+# macOS / Linux（最新正式版）：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+
+# 最新预发布版（v0.3.7-rc.3 — 统一席位状态与非破坏性 Agent Hook 适配器）：
+ORBIT_VERSION=v0.3.7-rc.3 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 ```
 
 ```powershell
-# Windows（PowerShell — 自动将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH）：
+# Windows PowerShell（最新正式版 — 自动将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH）：
 irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+
+# 最新预发布版（v0.3.7-rc.3）：
+$env:ORBIT_VERSION="v0.3.7-rc.3"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 ```
 
 **2. 直接进入任意项目启动 `orbit tui`** *（无需先手动执行 `orbit init` 或 `orbit daemon start`）*：

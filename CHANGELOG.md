@@ -4,6 +4,37 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.7-rc.3] - 2026-12-30
+
+Pre-release candidate completing the unified role runtime state, closed-loop wake handshake, crash/stall watchdog, and non-destructive agent hook adapters across 5 harnesses (Issue #45, PR #46):
+
+### Added
+- **Unified Volatile Seat Runtime Status & Single Rust SSOT Hook Consumer (`orbit-core`, `orbit-cli`):**
+  - Added atomic per-seat runtime telemetry in `.orbit/seat-status/<task_id>/<safe_seat_key>.json` (`working | blocked | idle | crashed | stalled`, wake ack state, live deferral countdowns) with **zero `board_revision` churn** in `state.md` and automatic cleanup on unbind, `bind --replace`, and terminal task transitions.
+  - Added `orbit hook report --harness <antigravity|pi|codex|claude-code|opencode>` normalizing native event payloads, filtering subagent events (`agent_id`, `SubagentStart`/`SubagentStop`), routing dynamically (`handle > agent_session_id > pid > unambiguous cwd`, preferring `Live` over `Exited` seats on shared handles), falling back to Antigravity `workspacePaths[0]`, and always emitting `{}` for Antigravity.
+- **Non-Destructive Embedded Harness Hook Adapters (`orbit-cli`, `orbit-core`, `orbit-tui`):**
+  - Wired embedded, idempotent hook/extension adapters into `orbit install --global`, `orbit update`, `orbit uninstall`, and `orbit doctor` (`enable_agent_hooks`, default `true`, opt out via `--no-hooks` preserved across updates):
+    - **Antigravity (`agy`):** keyed upsert of `"orbit-seat-status"` in `~/.gemini/config/hooks.json` with `{}` fallback wrapper.
+    - **Pi:** dedicated managed `~/.pi/agent/extensions/orbit-seat-status.ts` (`ctx?.hasUI` guard, 250ms idle debounce, retryable-error hold, `/reload` mid-turn state, quit-only shutdown exit).
+    - **Codex CLI:** matcher-group marker-scoped merge into `~/.codex/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `Interrupt`, `PreCompact`, `PostCompact`, `Stop`) with read-only `~/.codex/config.toml` diagnostics (never rewrites `config.toml`).
+    - **Claude Code:** matcher-group marker-scoped merge into `~/.claude/settings.json` (`hooks.<Event>` arrays only; preserves all other top-level keys and Herdr/Orca/user hooks).
+    - **OpenCode:** dedicated managed ESM plugin `~/.config/opencode/plugins/orbit-seat-status.js` (`childSessions` tracking via `info.parentID` so subagent idle never clobbers root seat while subagent permission/question still reports `blocked`).
+  - Enforced corrupt-JSON fail-safe skipping, skip-if-unchanged atomic writes, spaced-HOME and Windows `orbit.exe` marker matching, and read-only `orbit doctor` hook health (`harness_hooks` / `hook_warnings`).
+- **Closed-Loop Wake Handshake, Watchdog & Live Deferrals (`orbitd`, `orbit-actions`):**
+  - Added `Pending -> Delivered -> Working (acked) -> Idle` wake handshake with `[unacked wake]` warning after `ORBIT_WAKE_ACK_GRACE_SECS` (default `20`s, idempotent — never re-injects) and immediate dispatch on `idle`.
+  - Moved live deferral retry timers into `SeatRuntimeStatus.deferred` (eliminating periodic `effects.jsonl` bloat) and added background crash detection (agent PID + bare-shell guard -> `crashed` + fail-closed Decision Card) and post-compaction stalled-owner detection (`stalled after compact` after `ORBIT_STALL_DEBOUNCE_SECS`, human-gated).
+  - Added **in-place reopened-agent recovery** for `rex_block`, `herdr_pane`, and `tmux_pane` seats: when an agent is quit (`exited`) and reopened in the exact same bound pane, both strong-handle hook reports and the `orbitd` watchdog refresh the live PID in `.orbit/sessions.json` (zero `board_revision` churn) and recover `.orbit/seat-status/` to `idle`, and `orbit handoff` syncs live `sessions.json` PIDs before wake policy evaluation.
+- **Unified Read-Only TUI & CLI Seat State + Bilingual Docs (`orbit-tui`, `orbit-cli`, `docs/`):**
+  - Surfaced strict `ACP > hook > probe` arbitration across `orbit-tui` (Board/Rail/Live badges for `working`/`blocked`/`idle`/`crashed`/`stalled`/`[unacked wake]` + live deferral countdowns), `orbit seats`, and `orbit daemon status`.
+  - Documented the Hooks-vs-Transports layer model, wake handshake, crash/stall/reopened recovery, 5-harness hook ability & behavior matrix, CLI reference, `enable_agent_hooks`, and `ORBIT_*` tuning env vars in EN + ZH docs.
+
+### Fixed
+- **Codex CLI Submission & `tmux` Deferral Heuristics (`orbit-core`, `orbitd`):**
+  - Fixed `infer_defer_reason` to prioritize `busy` / `blocked` / `pane_too_small` ahead of `draft_non_empty`.
+  - Added `tmux` minimum dimension deferral (`ORBIT_TMUX_MIN_WIDTH=40`, `ORBIT_TMUX_MIN_HEIGHT=8`, bypassed when fresh `Hook: Idle` is present) and `capture-pane -p -e -J` unwrap.
+  - Fixed Codex CLI stuck-`Enter` wakes (footer chrome, wrapped continuation boundaries, combined/256-color dimmed placeholder detection, 300ms settle + verified `Enter` retries, and `[Orbit notify` prefix matching).
+  - Fixed `owns_running_next` in `orbit-tui` so verified `Idle` seats are never falsely displayed as `Working`.
+
 ## [0.3.7-rc.2] - 2026-12-29
 
 Pre-release candidate for the RFC 0006 crate layout refactor, SQLite query-cache removal, RFC 0007 pluggable role registry & multi-seat teams, Windows root and ACP shim hardening, Issue #36 human-first CLI/TUI UX, and macOS release build consolidation (Issue #36, Issue #37, PR #39, PR #42, PR #43):

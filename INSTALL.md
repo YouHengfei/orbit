@@ -14,8 +14,10 @@ For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embed
 **macOS / Linux:**
 
 ```bash
-# 1. Install the binary (SHA256SUMS-verified) AND confirm the 1-click Recommended Setup wizard:
+# 1. Install the latest stable binary (SHA256SUMS-verified) AND confirm the 1-click Recommended Setup wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# Or try the latest pre-release (v0.3.7-rc.3):
+ORBIT_VERSION=v0.3.7-rc.3 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
 ```
 
@@ -24,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 ```powershell
 # Downloads orbit.exe (SHA256SUMS-verified), adds %LOCALAPPDATA%\orbit\bin to User PATH, and runs guided setup:
 irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+# Or try the latest pre-release (v0.3.7-rc.3):
+$env:ORBIT_VERSION="v0.3.7-rc.3"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 ```
 
 ```bash

@@ -17,13 +17,21 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
 === "macOS / Linux"
 
     ```bash
+    # Latest stable:
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+
+    # Latest pre-release (v0.3.7-rc.3 — unified seat status & non-destructive agent hooks):
+    ORBIT_VERSION=v0.3.7-rc.3 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Windows (PowerShell)"
 
     ```powershell
+    # Latest stable:
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+
+    # Latest pre-release (v0.3.7-rc.3):
+    $env:ORBIT_VERSION="v0.3.7-rc.3"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     *Note:* Installs `orbit.exe` to `%LOCALAPPDATA%\orbit\bin` and adds it to your User `PATH` automatically (open a new PowerShell window if `orbit` is not recognized yet).

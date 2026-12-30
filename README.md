@@ -25,16 +25,22 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 
 Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongside your coding-agent CLIs** (Antigravity / Pi / Codex / Claude Code) — it does **not** replace their native TUIs. Full walkthrough, TUI guide, CLI workflow guide, multi-role teams, wake transports, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
 
-**1. Install `orbit`** *(verifies `SHA256SUMS`, detects your OS language, and opens a 1-confirm Recommended Setup wizard; re-run anytime via `orbit install --global`)*:
+**1. Install `orbit`** *(verifies `SHA256SUMS`, detects your OS language, opens a 1-confirm Recommended Setup wizard, and installs non-destructive agent seat-status hooks for your selected harnesses; re-run anytime via `orbit install --global`)*:
 
 ```bash
-# macOS / Linux:
+# macOS / Linux (latest stable):
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+
+# Latest pre-release (v0.3.7-rc.3 — unified seat status & non-destructive agent hooks):
+ORBIT_VERSION=v0.3.7-rc.3 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 ```
 
 ```powershell
-# Windows (PowerShell — also adds %LOCALAPPDATA%\orbit\bin to your User PATH):
+# Windows PowerShell (latest stable — also adds %LOCALAPPDATA%\orbit\bin to your User PATH):
 irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+
+# Latest pre-release (v0.3.7-rc.3):
+$env:ORBIT_VERSION="v0.3.7-rc.3"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 ```
 
 **2. Open any project with `orbit tui`** *(no manual `orbit init` or `orbit daemon start` needed)*:

@@ -12,8 +12,8 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
     # 推荐 —— 自动下载最新正式版二进制并启动中英文引导安装向导：
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
-    # 如需指定版本或测试预发布版（也支持 --no-setup / --yes）：
-    ORBIT_VERSION=v0.3.6 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+    # 如需指定版本或体验最新预发布版（也支持 --no-setup / --yes）：
+    ORBIT_VERSION=v0.3.7-rc.3 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Homebrew"
@@ -28,8 +28,8 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
     # 自动获取最新正式版 orbit.exe（校验 SHA256SUMS）、将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH 并启动引导向导：
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
-    # 如需指定版本或测试预发布版（通过 ORBIT_VERSION）：
-    # $env:ORBIT_VERSION="v0.3.7-rc.2"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    # 如需指定版本或体验最新预发布版（通过 ORBIT_VERSION）：
+    $env:ORBIT_VERSION="v0.3.7-rc.3"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     若当前 PowerShell 会话尚未识别 `orbit`，新开一个终端窗口即可。
