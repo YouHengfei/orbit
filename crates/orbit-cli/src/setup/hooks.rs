@@ -89,7 +89,7 @@ fn canonical(raw: &str) -> Option<String> {
 }
 
 fn marker_for(harness: &str) -> String {
-    format!("orbit hook report --harness {harness}")
+    format!("hook report --harness {harness}")
 }
 
 fn shell_quote(raw: &str) -> String {
@@ -208,7 +208,7 @@ fn write_json_file(path: &Path, value: &Value, dry_run: bool, warnings: &mut Vec
 
 fn value_contains_marker(value: &Value, marker: &str) -> bool {
     match value {
-        Value::String(s) => s.contains(marker),
+        Value::String(s) => s.contains(marker) && s.to_ascii_lowercase().contains("orbit"),
         Value::Array(arr) => arr.iter().any(|v| value_contains_marker(v, marker)),
         Value::Object(map) => map.values().any(|v| value_contains_marker(v, marker)),
         _ => false,
@@ -1096,5 +1096,68 @@ mod tests {
         );
         assert_eq!(fs::read(&cfg).unwrap(), bytes);
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn spaced_home_and_windows_orbit_exe_markers_stay_idempotent() {
+        // Spaced HOME forces shell_quote() around orbit_bin (`'.../orbit' hook report ...`).
+        let base = temp_home("spaced");
+        let home = base.join("John Doe Home");
+        fs::create_dir_all(&home).unwrap();
+        let paths = paths_for(&home);
+        let harnesses = vec![
+            "antigravity".to_string(),
+            "codex".to_string(),
+            "claude-code".to_string(),
+        ];
+
+        let first = install_hooks(&paths, &harnesses, false);
+        assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+        assert_eq!(first.written_paths.len(), 3);
+
+        // Second install must be a byte-identical no-op (no duplicate hook entries).
+        let second = install_hooks(&paths, &harnesses, false);
+        assert!(
+            second.written_paths.is_empty(),
+            "spaced HOME second install must be idempotent: {:?}",
+            second.written_paths
+        );
+
+        // Doctor must report all 3 shared-JSON harnesses installed.
+        let (health, warnings) = diagnose_hooks(&paths, &harnesses);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(health.len(), 3);
+        for h in &health {
+            assert_eq!(
+                h.status, "installed",
+                "spaced HOME doctor must see installed for {}: {h:?}",
+                h.harness
+            );
+        }
+
+        // Uninstall must cleanly remove all 3 Orbit-only hook files.
+        let removed = uninstall_hooks(&paths, false);
+        assert!(removed.warnings.is_empty(), "{:?}", removed.warnings);
+        assert_eq!(removed.removed_paths.len(), 3);
+        assert!(!home.join(".claude/settings.json").exists());
+        assert!(!home.join(".codex/hooks.json").exists());
+        assert!(!home.join(".gemini/config/hooks.json").exists());
+
+        // Windows orbit.exe command string also matches marker cleanly.
+        let win_cmd = hook_command(
+            "codex",
+            Path::new(r"C:\Users\John Doe\.local\bin\orbit.exe"),
+        );
+        assert!(value_contains_marker(
+            &Value::String(win_cmd),
+            &marker_for("codex")
+        ));
+        // Non-orbit command with similar flags is NOT matched.
+        assert!(!value_contains_marker(
+            &Value::String("custom-tool hook report --harness codex".to_string()),
+            &marker_for("codex")
+        ));
+
+        let _ = fs::remove_dir_all(base);
     }
 }
