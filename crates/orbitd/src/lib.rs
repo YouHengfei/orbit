@@ -16,6 +16,7 @@ pub mod hooks;
 pub mod lanes;
 pub mod remote;
 pub mod transport;
+mod watchdog;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -28,6 +28,8 @@ use crate::transport::{
     DeliveryStatus, ReadinessState, WakeContext, WakeTransport, build_ticket_prompt_with_suffix,
     default_transport_for, split_shell_words,
 };
+use crate::watchdog;
+use orbit_core::v5::seat_status::{LiveDeferralState, update_wake_status};
 
 /// Dynamically discover valid role inboxes from `<root>/.orbit/inbox/*.jsonl`.
 ///
@@ -183,6 +185,14 @@ pub fn recover_stranded_effects(
             consecutive_defers: None,
         };
         EffectJournal::append(&canonical, &retired_rec, timeout_secs)?;
+        if let Ok(seats) = list_sessions(&canonical, Some(&retired_rec.task_id)) {
+            watchdog::clear_deferred(
+                &canonical,
+                &seats,
+                &retired_rec.task_id,
+                &retired_rec.ticket_id,
+            );
+        }
         retired.push(retired_rec);
     }
 
@@ -197,6 +207,7 @@ pub struct DaemonRuntime {
     /// Per-ticket exponential defer backoff (`ticket_id -> (next_retry_at, consecutive_defers)`).
     deferred_backoff: BTreeMap<String, (tokio::time::Instant, u32)>,
     recovered_startup: bool,
+    watchdog: watchdog::Watchdog,
 }
 
 /// Resolve the canonical seat discriminator for coalescing & lane isolation:
@@ -276,7 +287,7 @@ fn infer_role_token(text: &str) -> Option<String> {
 ///
 /// Explicit `<role>:<slot>` targets only match the corresponding seat; bare `<role>` tokens
 /// (ambiguous across sibling seats) conservatively match every seat of that role.
-fn next_targets_lane(
+pub(crate) fn next_targets_lane(
     next: &str,
     role: &str,
     requested_seat: Option<&str>,
@@ -424,6 +435,7 @@ impl DaemonRuntime {
         self.deferred_backoff
             .retain(|tid, _| !EffectJournal::is_ticket_terminal(&latest_effects, tid));
         let sessions = list_sessions(&canonical, None)?;
+
         let now = tokio::time::Instant::now();
 
         for role in discover_inbox_roles(&canonical) {
@@ -473,7 +485,11 @@ impl DaemonRuntime {
                         .get(&primary_ticket.id)
                         .is_some_and(|(until, _)| now < *until)
                 {
-                    continue;
+                    if !watchdog::became_idle(&canonical, &sessions, &lane_key, &primary_ticket.id)
+                    {
+                        continue;
+                    }
+                    self.deferred_backoff.remove(&primary_ticket.id);
                 }
                 let prior_defers = self
                     .deferred_backoff
@@ -509,6 +525,20 @@ impl DaemonRuntime {
             }
         }
 
+        // Active workers already run mandatory terminal safety probes. Never
+        // sample their screens or foreground process twice on the same tick.
+        self.watchdog.schedule(
+            cfg,
+            &sessions,
+            |seat| {
+                self.active_lanes.keys().any(|(task, role, key)| {
+                    task == &seat.task_id
+                        && role == &seat.role
+                        && (key == &seat.session_id || *key == seat.seat_key())
+                })
+            },
+            &latest_effects,
+        );
         Ok(TickReport {
             root: canonical.display().to_string(),
             skipped_untrusted: false,
@@ -534,6 +564,7 @@ impl DaemonRuntime {
 
     /// Cleanly abort/drain background `(task_id, role)` workers on daemon shutdown.
     pub async fn shutdown(&mut self) {
+        self.watchdog.stop();
         let handles: Vec<_> = std::mem::take(&mut self.active_lanes)
             .into_values()
             .collect();
@@ -727,6 +758,11 @@ async fn process_role_lane(
         }
     }
     outcomes.push(outcome);
+    for item in &outcomes {
+        if item.status != EffectStatus::Deferred {
+            watchdog::clear_deferred(&root, &sessions, &item.task_id, &item.ticket_id);
+        }
+    }
     outcomes
 }
 
@@ -897,6 +933,25 @@ async fn process_single_ticket(
     };
 
     let seat_key_str = seat.seat_key();
+    if let Ok(Some(status)) =
+        orbit_core::v5::seat_status::read_seat_status(root, &seat.task_id, &seat_key_str)
+        && status.session_id == seat.session_id
+        && status.state == orbit_core::v5::seat_status::SeatRuntimeState::Crashed
+    {
+        return record_fail_closed(
+            cfg,
+            root,
+            ticket,
+            role,
+            Some(&seat.session_id),
+            seat.transport.as_str(),
+            "seat_crashed",
+            format!("seat_crashed: {}", status.detail),
+            false,
+            local_effects,
+        )
+        .await;
+    }
     let roster_delta =
         compute_roster_delta(root, &ticket.task_id, &seat_key_str, &seat.session_id).ok();
     let (team_suffix, pending_roster_snap) = match roster_delta {
@@ -1126,7 +1181,23 @@ async fn process_single_ticket(
     // Run read-only readiness preflight BEFORE writing an `in_flight` WAL entry so repeated
     // `draft_wait` / busy deferrals never spam `effects.jsonl` with redundant `in_flight` +
     // identical `deferred` rows.
-    let readiness = transport.check_readiness(&wake_ctx).await;
+    // Native terminal backends consult the same gate after their mandatory
+    // liveness, password and copy-mode checks and before capturing the screen.
+    let gate = watchdog::readiness(&wake_ctx);
+    let terminal = matches!(
+        seat.transport,
+        TransportKind::TmuxPane | TransportKind::RexBlock | TransportKind::HerdrPane
+    );
+    let readiness = match gate {
+        Some(r)
+            if !terminal
+                || cfg.custom_transports.contains_key(seat.transport.as_str())
+                || matches!(r.state, ReadinessState::FailedClosed { .. }) =>
+        {
+            r
+        }
+        _ => transport.check_readiness(&wake_ctx).await,
+    };
     match readiness.state {
         ReadinessState::Ready => {}
         ReadinessState::Deferred => {
@@ -1142,31 +1213,22 @@ async fn process_single_ticket(
             if !(ticket.force && !is_tmux_copy_mode) {
                 let now_ms = EffectRecord::now_epoch_ms();
                 let reason = infer_defer_reason(&readiness.detail, readiness.payload.as_ref());
-                let prev_count = prior_consecutive_defers.max(
-                    prev_deferred
-                        .as_ref()
-                        .and_then(|e| e.consecutive_defers)
-                        .unwrap_or(0),
+                let live = persist_deferral(
+                    &wake_ctx,
+                    prev_deferred.as_ref(),
+                    prior_consecutive_defers,
+                    &reason,
+                    &readiness.detail,
+                    now_ms,
                 );
-                let next_count = prev_count.saturating_add(1);
-                let deferred_since_ms = prev_deferred
-                    .as_ref()
-                    .and_then(|e| e.deferred_since_ms)
-                    .unwrap_or(now_ms);
-                let retry_delay_ms = compute_defer_backoff(next_count).as_millis() as u64;
-                let next_retry_at_ms = now_ms.saturating_add(retry_delay_ms);
-
-                let reason_changed = prev_deferred
+                let next_count = live.consecutive_defers;
+                let deferred_since_ms = live.deferred_since_ms;
+                let next_retry_at_ms = live.next_retry_at_ms;
+                if prev_deferred
                     .as_ref()
                     .and_then(|e| e.defer_reason.as_deref())
-                    != Some(reason.as_str());
-                let detail_changed = prev_deferred.as_ref().map(|e| e.detail.as_str())
-                    != Some(readiness.detail.as_str());
-                let prev_retry_stale = prev_deferred
-                    .as_ref()
-                    .and_then(|e| e.next_retry_at_ms)
-                    .is_none_or(|prev_at| now_ms >= prev_at.saturating_add(15_000));
-                if prev_deferred.is_none() || reason_changed || detail_changed || prev_retry_stale {
+                    != Some(reason.as_str())
+                {
                     let ts = now_board_timestamp();
                     let rec = EffectRecord {
                         effect_id: EffectRecord::make_id(
@@ -1214,7 +1276,7 @@ async fn process_single_ticket(
                 seat.transport.as_str(),
                 &reason,
                 readiness.detail,
-                true,
+                reason != "seat_crashed",
                 local_effects,
             )
             .await;
@@ -1277,6 +1339,7 @@ async fn process_single_ticket(
         }
     }
 
+    let started_ms = EffectRecord::now_epoch_ms();
     let receipt = transport.deliver_verified(&wake_ctx, readiness).await;
 
     match receipt.status {
@@ -1301,6 +1364,7 @@ async fn process_single_ticket(
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
+            watchdog::delivered(&wake_ctx, started_ms, task.head_event_id.clone());
             if let Some(ref snap) = pending_roster_snap {
                 let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
             }
@@ -1333,18 +1397,18 @@ async fn process_single_ticket(
         DeliveryStatus::DraftWaitDeferred => {
             let now_ms = EffectRecord::now_epoch_ms();
             let reason = infer_defer_reason(&receipt.detail, receipt.response_payload.as_ref());
-            let prev_count = prior_consecutive_defers.max(
-                prev_deferred
-                    .as_ref()
-                    .and_then(|e| e.consecutive_defers)
-                    .unwrap_or(0),
+            // A transport that discovers a draft after the WAL claim must
+            // close InFlight, even if this reason was already seen at preflight.
+            let live = persist_deferral(
+                &wake_ctx,
+                prev_deferred.as_ref(),
+                prior_consecutive_defers,
+                &reason,
+                &receipt.detail,
+                now_ms,
             );
-            let next_count = prev_count.saturating_add(1);
-            let deferred_since_ms = prev_deferred
-                .as_ref()
-                .and_then(|e| e.deferred_since_ms)
-                .unwrap_or(now_ms);
-            let retry_delay_ms = compute_defer_backoff(next_count).as_millis() as u64;
+            let next_count = live.consecutive_defers;
+            let deferred_since_ms = live.deferred_since_ms;
             let ts = now_board_timestamp();
             let rec = EffectRecord {
                 effect_id: EffectRecord::make_id(
@@ -1365,7 +1429,7 @@ async fn process_single_ticket(
                 ts,
                 defer_reason: Some(reason),
                 deferred_since_ms: Some(deferred_since_ms),
-                next_retry_at_ms: Some(now_ms.saturating_add(retry_delay_ms)),
+                next_retry_at_ms: Some(live.next_retry_at_ms),
                 consecutive_defers: Some(next_count),
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
@@ -1516,4 +1580,50 @@ fn open_fail_closed_card(
         op_id: None,
     })?;
     Ok(card.id)
+}
+
+fn persist_deferral(
+    ctx: &WakeContext,
+    prev_deferred: Option<&EffectRecord>,
+    prior_consecutive_defers: u32,
+    reason: &str,
+    detail: &str,
+    now_ms: u64,
+) -> LiveDeferralState {
+    let prev_count = prior_consecutive_defers.max(
+        prev_deferred
+            .as_ref()
+            .and_then(|e| e.consecutive_defers)
+            .unwrap_or(0),
+    );
+    let mut live = LiveDeferralState {
+        ticket_id: ctx.ticket.id.clone(),
+        reason: reason.to_owned(),
+        detail: detail.to_owned(),
+        deferred_since_ms: prev_deferred
+            .as_ref()
+            .and_then(|e| e.deferred_since_ms)
+            .unwrap_or(now_ms),
+        next_retry_at_ms: 0,
+        consecutive_defers: prev_count,
+    };
+    let saved = update_wake_status(&ctx.root, &ctx.session, now_ms, |status, _| {
+        if let Some(old) = status
+            .deferred
+            .as_ref()
+            .filter(|d| d.ticket_id == ctx.ticket.id)
+        {
+            live.consecutive_defers = live.consecutive_defers.max(old.consecutive_defers);
+            live.deferred_since_ms = old.deferred_since_ms;
+        }
+        live.consecutive_defers = live.consecutive_defers.saturating_add(1);
+        live.next_retry_at_ms = now_ms
+            .saturating_add(compute_defer_backoff(live.consecutive_defers).as_millis() as u64);
+        status.deferred = Some(live.clone());
+        true
+    });
+    if let Err(err) = saved {
+        eprintln!("orbitd: saving deferral: {err}");
+    }
+    live
 }

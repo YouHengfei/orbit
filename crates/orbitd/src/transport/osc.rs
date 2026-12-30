@@ -240,21 +240,28 @@ pub fn has_unsent_draft_for_harness(pane_text: &str, harness: Option<&str>) -> b
         return pi_input.iter().any(|line| !line.trim().is_empty());
     }
 
+    let codex = profile.harness == "codex";
+    let mut wrapped = false;
     for line in non_empty.iter().rev().take(10) {
         let trimmed = line.trim_start();
-        if is_tui_footer_chrome(trimmed) {
+        if is_tui_footer_chrome(trimmed) || is_pi_status_footer(trimmed) {
             continue;
         }
         for prefix in profile.prompt_prefixes {
             if let Some(after) = trimmed.strip_prefix(prefix) {
-                return !after.trim().is_empty();
+                if codex && *prefix == "› " && !wrapped && codex_placeholder(pane_text, after) {
+                    return false;
+                }
+                return wrapped || !after.trim().is_empty();
             }
         }
         if profile.bare_prompts.contains(&trimmed) {
-            return false;
+            return wrapped;
         }
-        // Reached non-footer, non-prompt output line — stop scanning upward.
-        break;
+        if !codex {
+            break;
+        }
+        wrapped = true;
     }
     false
 }
@@ -367,22 +374,30 @@ pub fn prompt_contains_unsent_text(pane_text: &str, needle: &str) -> bool {
         return joined.contains(needle);
     }
 
+    let mut continuation = Vec::new();
     for line in non_empty.iter().rev().take(10) {
         let trimmed = line.trim_start();
-        if is_tui_footer_chrome(trimmed) {
+        if is_tui_footer_chrome(trimmed) || is_pi_status_footer(trimmed) {
             continue;
         }
         for prefix in [
             "> ", "❯ ", "› ", "$ ", "% ", "# ", "pi> ", "orbit> ", "codex> ", "claude> ",
         ] {
             if let Some(after) = trimmed.strip_prefix(prefix) {
-                return after.contains(needle);
+                // Only Codex wraps across unmarked lines. Never retry on a history match.
+                if !continuation.is_empty() && prefix != "› " {
+                    return false;
+                }
+                continuation.push(after.trim_start());
+                continuation.reverse();
+                return continuation.concat().starts_with(needle)
+                    || continuation.join(" ").starts_with(needle);
             }
         }
         if matches!(trimmed, ">" | "❯" | "›" | "$" | "%" | "#") {
             return false;
         }
-        break;
+        continuation.push(trimmed);
     }
     false
 }
@@ -461,8 +476,34 @@ pub fn has_tui_busy_indicator(pane_text: &str) -> bool {
 }
 
 fn is_pi_status_footer(trimmed: &str) -> bool {
+    if trimmed.starts_with(['›', '❯', '>', '$', '%', '#']) {
+        return false;
+    }
     (trimmed.contains(" in ") && trimmed.contains(" on "))
         || (trimmed.contains("%/") && trimmed.contains(" | "))
+}
+
+fn codex_placeholder(pane: &str, text: &str) -> bool {
+    if text.trim() == "Ask Codex to do anything" {
+        return true;
+    }
+    let Some((_, raw)) = pane.rsplit_once('›') else {
+        return false;
+    };
+    let mut content = raw.trim_start();
+    let mut dim = false;
+    while let Some((style, rest)) = content
+        .strip_prefix("\x1b[")
+        .and_then(|v| v.split_once('m'))
+    {
+        match style {
+            "2" | "90" => dim = true,
+            "" | "0" | "22" | "39" => dim = false,
+            _ => {}
+        }
+        content = rest.trim_start();
+    }
+    dim && strip_ansi_sequences(content.lines().next().unwrap_or_default()).trim() == text.trim()
 }
 
 fn is_tui_footer_chrome(trimmed: &str) -> bool {
@@ -473,12 +514,50 @@ fn is_tui_footer_chrome(trimmed: &str) -> bool {
     if matches!(first, '─' | '━' | '═' | '╭' | '╰' | '│' | '├' | '└') {
         return true;
     }
+    if trimmed.starts_with(['›', '❯', '>', '$', '%', '#']) {
+        return false;
+    }
     trimmed.starts_with("ctx ")
+        || trimmed.starts_with("? for shortcuts")
+        || trimmed.starts_with("← for agents")
+        || (trimmed.contains("Context ") && trimmed.contains("% used"))
+        || trimmed.contains("· left ·")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_footer_placeholder_and_wrapped_wake() {
+        let footer = "GPT-5 · Context 26% used\n← for agents · ? for shortcuts";
+        for placeholder in [
+            "Ask Codex to do anything",
+            "\x1b[2mTry something\x1b[0m",
+            "\x1b[90mTry something\x1b[0m",
+        ] {
+            assert!(!has_unsent_draft_for_harness(
+                &format!("› {placeholder}\n{footer}"),
+                Some("codex")
+            ));
+        }
+        let wake = "› [Orbit wake task=de\n  mo role=executor] hello";
+        let text = format!("{wake}\n{footer}");
+        assert!(has_unsent_draft_for_harness(&text, Some("codex")));
+        assert!(prompt_contains_unsent_text(&text, "[Orbit wake task=demo"));
+        assert!(!prompt_contains_unsent_text(
+            &format!("{text}\n› \n{footer}"),
+            "[Orbit wake task=demo"
+        ));
+        assert!(has_unsent_draft_for_harness(
+            "› work in repo on main",
+            Some("codex")
+        ));
+        assert!(has_unsent_draft_for_harness(
+            "› my draft ? for shortcuts",
+            Some("codex")
+        ));
+    }
 
     #[test]
     fn osc_7501_and_7577_prompt_and_draft_wait_parsing() {

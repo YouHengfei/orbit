@@ -8,7 +8,7 @@
 //!    OSC 7577 (`draft=1`) + harness-aware TUI parsing (`pi`, `agy`, `claude`, `codex`) +
 //!    2-sample screen stability check when no explicit OSC settled signal is present.
 //! 3. Reliable submit: bounded single-line `send-keys -l`, settle delay, `Enter`, plus
-//!    post-submit capture verifying the prompt left the input box (at most ONE retry `Enter`,
+//!    post-submit capture verifying the prompt left the input box (at most two verified retries of `Enter`,
 //!    never re-typing the prompt text).
 
 use std::time::Duration;
@@ -90,6 +90,17 @@ fn cramped_pane(
     })
 }
 
+pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Option<String> {
+    let meta =
+        TmuxPaneTransport::query_meta(&resolve_tmux_bin(Some(cfg)), handle, Duration::from_secs(1))
+            .await
+            .ok()??;
+    if meta.pane_dead {
+        return Some("agent process exited".into());
+    }
+    let cmd = meta.current_command;
+    is_bare_shell_command(&cmd).then(|| format!("pane returned to bare shell '{cmd}'"))
+}
 fn resolve_tmux_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_TMUX_BIN")
         && !env_bin.trim().is_empty()
@@ -336,6 +347,11 @@ impl WakeTransport for TmuxPaneTransport {
                         payload: Some(json!({ "pane": pane, "tmux_copy_mode": true, "meta": m })),
                     };
                 }
+            }
+            if let Some(report) = crate::watchdog::readiness(ctx) {
+                return report;
+            }
+            if let Some(ref m) = meta {
                 let limit = |key| std::env::var(key).ok().and_then(|v| v.parse::<u16>().ok());
                 if let Some(report) = cramped_pane(
                     m,
@@ -502,7 +518,12 @@ impl WakeTransport for TmuxPaneTransport {
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let tmux_bin = resolve_tmux_bin(Some(&cfg));
             let tmux_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
-            let submit_delay_ms = env_ms("ORBIT_TMUX_SUBMIT_DELAY_MS", 150, 2000);
+            let codex = ctx.session.harness.as_deref() == Some("codex");
+            let submit_delay_ms = env_ms(
+                "ORBIT_TMUX_SUBMIT_DELAY_MS",
+                if codex { 300 } else { 150 },
+                2000,
+            );
             let verify_delay_ms = env_ms("ORBIT_TMUX_VERIFY_DELAY_MS", 250, 2000);
             let tmux_bin_ref = tmux_bin.as_str();
             let spec = VerifiedDeliverySpec {
@@ -514,6 +535,7 @@ impl WakeTransport for TmuxPaneTransport {
                 enter_fail_detail: "send-keys Enter failed",
                 submit_delay_ms,
                 verify_delay_ms,
+                codex,
                 default_payload: json!({ "pane": pane }),
             };
             deliver_with_verify(

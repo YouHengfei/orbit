@@ -14,7 +14,7 @@
 //!   4. `capture -b <block> --trim --unwrap` (bounded trailing tail) → `draft_wait` & TUI busy heuristics.
 //!   5. 2-sample screen stability check when no explicit settled OSC status is present.
 //! - Reliable delivery: single-line `rex send -b <block> -- <prompt>`, settle delay,
-//!   `rex send-key -b <block> enter`, plus post-submit verification with at most ONE retry `enter`.
+//!   `rex send-key -b <block> enter`, plus post-submit verification with at most two verified retries of `enter`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -343,6 +343,30 @@ struct RexClientListEnvelope {
     clients: Vec<RexClientEntry>,
 }
 
+pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Option<String> {
+    let target = parse_rex_handle(handle)?;
+    if target.server.is_some() {
+        return None;
+    }
+    let id = &target.block_id;
+    let out = run_rex_with_timeout(
+        &resolve_rex_bin(Some(cfg)),
+        None,
+        &["block", "call", "-s", id, "-b", id, "process"],
+        Duration::from_secs(1),
+    )
+    .await
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let info: RexProcessInfo = serde_json::from_slice(&out.stdout).ok()?;
+    if info.last_exit.is_some() {
+        return Some("agent process exited".into());
+    }
+    let cmd = info.foreground_command()?;
+    is_bare_shell_command(cmd).then(|| format!("pane returned to bare shell '{cmd}'"))
+}
 fn resolve_rex_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_REX_BIN")
         && !env_bin.trim().is_empty()
@@ -961,6 +985,9 @@ impl WakeTransport for RexBlockTransport {
                 input_mode = Some(im);
             }
 
+            if let Some(report) = crate::watchdog::readiness(ctx) {
+                return report;
+            }
             // Layer 3: Native server-side OSC 7501 rev 0.4 program_status
             let mut program_status = RexProgramStatusResponse::default();
             if let Ok(ps_out) = run_rex_with_timeout(
@@ -1191,7 +1218,12 @@ impl WakeTransport for RexBlockTransport {
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let rex_bin = resolve_rex_bin(Some(&cfg));
             let rex_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
-            let submit_delay_ms = env_ms("ORBIT_REX_SUBMIT_DELAY_MS", 150, 2000);
+            let codex = ctx.session.harness.as_deref() == Some("codex");
+            let submit_delay_ms = env_ms(
+                "ORBIT_REX_SUBMIT_DELAY_MS",
+                if codex { 300 } else { 150 },
+                2000,
+            );
             let verify_delay_ms = env_ms("ORBIT_REX_VERIFY_DELAY_MS", 250, 2000);
             let server = target.server.as_deref();
             let block_id = target.block_id.as_str();
@@ -1205,6 +1237,7 @@ impl WakeTransport for RexBlockTransport {
                 enter_fail_detail: "rex send-key enter failed",
                 submit_delay_ms,
                 verify_delay_ms,
+                codex,
                 default_payload: json!({ "block_id": block_id, "server": server }),
             };
             // Pass `-s <block_id>` for session scoping and `--` before the literal text

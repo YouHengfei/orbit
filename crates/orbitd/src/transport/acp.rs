@@ -959,6 +959,8 @@ impl WakeTransport for AcpTransport {
             }
             let _ = stdin.flush().await;
 
+            use orbit_core::v5::seat_status::SeatRuntimeState;
+            crate::watchdog::acp(ctx, SeatRuntimeState::Working, "prompt");
             // 4. Stream `session/update` notifications (resetting idle heartbeat deadline!) and
             //    handle `session/request_permission` per `ctx.acp_permission_policy` until `id: 3`.
             let turn_hard_deadline = tokio::time::Instant::now() + max_turn_timeout;
@@ -1012,6 +1014,7 @@ impl WakeTransport for AcpTransport {
                                     .as_str()
                                     .or_else(|| params["title"].as_str())
                                     .unwrap_or("unspecified tool action");
+                                crate::watchdog::acp(ctx, SeatRuntimeState::Blocked, "permission");
                                 let resolution = match ctx.acp_permission_policy {
                                     AcpPermissionPolicy::FailClosed => {
                                         PermissionResolution::TimedOutOrFailClosed
@@ -1110,6 +1113,11 @@ impl WakeTransport for AcpTransport {
                                     let _ = stdin.write_all(format!("{resp}\n").as_bytes()).await;
                                     let _ = stdin.flush().await;
                                 }
+                                crate::watchdog::acp(
+                                    ctx,
+                                    SeatRuntimeState::Working,
+                                    "permission_response",
+                                );
                                 continue;
                             }
                             _ => {}
@@ -1124,6 +1132,7 @@ impl WakeTransport for AcpTransport {
             }
 
             log_coalescer.flush(&ctx.root, &ctx.task_id, &ctx.ticket.id);
+            crate::watchdog::acp(ctx, SeatRuntimeState::Idle, "stop");
             drop(stdin);
             terminate_child_bounded(&mut child).await;
 

@@ -20,7 +20,7 @@
 //!      on shell output in Herdr 0.7.4, so screen diff is authoritative).
 //! - Reliable delivery: `pane send-text <pane_id> <safe_prompt>` (NO `--` separator — Herdr
 //!   types `--` literally!), settle delay, `pane send-keys <pane_id> enter`, plus post-submit
-//!   verification with at most ONE retry `enter`.
+//!   verification with at most two verified retries of `enter`.
 
 use std::time::Duration;
 
@@ -283,6 +283,27 @@ struct HerdrSessionListResponse {
     sessions: Vec<HerdrSessionEntry>,
 }
 
+pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Option<String> {
+    let target = parse_herdr_handle(handle)?;
+    let out = run_herdr_with_timeout(
+        &resolve_herdr_bin(Some(cfg)),
+        target.session.as_deref(),
+        &["pane", "process-info", "--pane", &target.pane_id],
+        Duration::from_secs(1),
+    )
+    .await
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let info = parse_process_info(&out.stdout)?;
+    if info.foreground_processes.is_empty() && info.shell_pid.is_none() {
+        return Some("agent process exited".into());
+    }
+    let cmds = info.foreground_commands();
+    (!cmds.is_empty() && cmds.iter().all(|cmd| is_bare_shell_command(cmd)))
+        .then(|| format!("pane returned to bare shell '{}'", cmds[0]))
+}
 fn resolve_herdr_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_HERDR_BIN")
         && !env_bin.trim().is_empty()
@@ -792,6 +813,9 @@ impl WakeTransport for HerdrPaneTransport {
                 };
             }
 
+            if let Some(report) = crate::watchdog::readiness(ctx) {
+                return report;
+            }
             // Layer 2: Native Herdr agent_status (`working` / `blocked` -> defer; `idle` / `done` -> settled)
             let agent_status_norm = pane_info
                 .agent_status
@@ -1001,7 +1025,12 @@ impl WakeTransport for HerdrPaneTransport {
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let herdr_bin = resolve_herdr_bin(Some(&cfg));
             let herdr_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
-            let submit_delay_ms = env_ms("ORBIT_HERDR_SUBMIT_DELAY_MS", 250, 2000);
+            let codex = ctx.session.harness.as_deref() == Some("codex");
+            let submit_delay_ms = env_ms(
+                "ORBIT_HERDR_SUBMIT_DELAY_MS",
+                if codex { 300 } else { 250 },
+                2000,
+            );
             let verify_delay_ms = env_ms("ORBIT_HERDR_VERIFY_DELAY_MS", 250, 2000);
             let session = target.session.as_deref();
             let pane_id = target.pane_id.as_str();
@@ -1015,6 +1044,7 @@ impl WakeTransport for HerdrPaneTransport {
                 enter_fail_detail: "herdr pane send-keys enter failed",
                 submit_delay_ms,
                 verify_delay_ms,
+                codex,
                 default_payload: json!({ "pane_id": pane_id, "session": session }),
             };
             // IMPORTANT: Do NOT pass `--` before `<text>` — Herdr 0.7.4 types `--` literally!

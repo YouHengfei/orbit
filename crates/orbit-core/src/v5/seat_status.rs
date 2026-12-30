@@ -68,6 +68,9 @@ pub struct SeatRuntimeStatus {
     pub pid: Option<u32>,
     pub agent_session_id: Option<String>,
     pub pending_ack_ticket_id: Option<String>,
+    /// Event fence for acknowledgments (board timestamps have minute precision).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_event_id: Option<String>,
     pub delivered_at_ms: Option<u64>,
     pub acked_ticket_id: Option<String>,
     pub unacked: bool,
@@ -98,6 +101,7 @@ impl SeatRuntimeStatus {
             agent_session_id: seat.acp_session_id.clone(),
             pending_ack_ticket_id: None,
             delivered_at_ms: None,
+            delivered_event_id: None,
             acked_ticket_id: None,
             unacked: false,
             deferred: None,
@@ -190,6 +194,43 @@ pub fn write_seat_status(root: &Path, status: &SeatRuntimeStatus) -> Result<(), 
     write_atomic_json(&path, status)
 }
 
+/// Mutate ancillary wake fields without refreshing an agent observation. The
+/// callback runs under the same lock as binding, task closure and hook reports.
+pub fn update_wake_status(
+    root: &Path,
+    seat: &SessionRecord,
+    now: u64,
+    update: impl FnOnce(&mut SeatRuntimeStatus, &crate::v5::schema::TaskStateV5) -> bool,
+) -> Result<bool, OrbitError> {
+    let task = &seat.task_id;
+    check_task(task)?;
+    let _lock = AdvisoryLock::acquire(root, &format!(".orbit/tasks/{task}/{V5_STATE_FILE}"), 2.0)?;
+    let board = JsonlDirStorage::open(root, OpenMode::ReadOnly)?.get_task(task)?;
+    let key = seat.seat_key();
+    if board.state.is_terminal()
+        || board
+            .seats
+            .get(&key)
+            .is_none_or(|s| s.session_id != seat.session_id)
+    {
+        return Ok(false);
+    }
+    let mut status = read_seat_status(root, task, &key)?
+        .filter(|s| s.session_id == seat.session_id)
+        .unwrap_or_else(|| {
+            let mut s =
+                SeatRuntimeStatus::new(seat, SeatRuntimeState::Idle, SeatStatusSource::Probe, now);
+            s.seq = 0;
+            s
+        });
+    if !update(&mut status, &board) {
+        return Ok(false);
+    }
+    status.seq = status.seq.saturating_add(1);
+    write_seat_status(root, &status)?;
+    Ok(true)
+}
+
 /// Serialize with unbind and closure. A watchdog must cite the sequence it observed.
 pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<bool, OrbitError> {
     let task = &report.task_id;
@@ -242,6 +283,7 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
         report.agent_session_id = report.agent_session_id.or(old.agent_session_id);
         report.pending_ack_ticket_id = old.pending_ack_ticket_id;
         report.delivered_at_ms = old.delivered_at_ms;
+        report.delivered_event_id = old.delivered_event_id;
         report.acked_ticket_id = old.acked_ticket_id;
         report.unacked = old.unacked;
         report.deferred = old.deferred;
