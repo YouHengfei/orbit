@@ -284,8 +284,6 @@ pub(crate) fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::Commands;
-    use clap::Parser;
     use orbit_core::{
         storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage},
         v5::{
@@ -298,14 +296,18 @@ mod tests {
     use serde_json::json;
 
     fn args(h: &str) -> HookReport {
-        let cli = Cli::try_parse_from(["orbit", "hook", "report", "--harness", h]).unwrap();
-        let Some(Commands::Hook {
-            action: HookCommands::Report(args),
-        }) = cli.command
-        else {
-            panic!()
-        };
-        args
+        HookReport {
+            harness: h.to_string(),
+            event: None,
+            state: None,
+            last_event: None,
+            detail: None,
+            pid: None,
+            agent_session_id: None,
+            cwd: None,
+            handle: None,
+            no_stdin: false,
+        }
     }
 
     #[test]
