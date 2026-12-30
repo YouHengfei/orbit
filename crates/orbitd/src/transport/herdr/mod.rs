@@ -304,6 +304,51 @@ pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Optio
     (!cmds.is_empty() && cmds.iter().all(|cmd| is_bare_shell_command(cmd)))
         .then(|| format!("pane returned to bare shell '{}'", cmds[0]))
 }
+
+/// Probe a local Herdr pane for a live foreground agent process matching `harness` (for
+/// in-place recovery when an agent is quit and reopened inside the same bound pane).
+pub(crate) async fn live_agent_pid(
+    handle: &str,
+    harness: Option<&str>,
+    cfg: &TransportConfig,
+) -> Option<u32> {
+    let target = parse_herdr_handle(handle)?;
+    let out = run_herdr_with_timeout(
+        &resolve_herdr_bin(Some(cfg)),
+        target.session.as_deref(),
+        &["pane", "process-info", "--pane", &target.pane_id],
+        Duration::from_secs(1),
+    )
+    .await
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let info = parse_process_info(&out.stdout)?;
+    for proc in &info.foreground_processes {
+        if proc.pid == 0 {
+            continue;
+        }
+        let mut cmds = Vec::new();
+        if let Some(a) = proc.argv0.as_deref() {
+            cmds.push(a);
+        }
+        if !proc.name.trim().is_empty() {
+            cmds.push(proc.name.as_str());
+        }
+        if let Some(first) = proc
+            .cmdline
+            .as_deref()
+            .and_then(|s| s.split_whitespace().next())
+        {
+            cmds.push(first);
+        }
+        if crate::transport::terminal_common::foreground_matches_harness(&cmds, harness) {
+            return Some(proc.pid);
+        }
+    }
+    None
+}
 fn resolve_herdr_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_HERDR_BIN")
         && !env_bin.trim().is_empty()

@@ -306,6 +306,44 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
     Ok(true)
 }
 
+/// Recover a previously crashed or exited seat once its bound pane reopens a live agent PID.
+/// Uses `expected_seq` under the seat-status lock so a concurrent hook report is never clobbered.
+pub fn recover_seat_status(
+    root: &Path,
+    seat: &SessionRecord,
+    new_pid: u32,
+    now: u64,
+    expected_seq: Option<u64>,
+) -> Result<bool, OrbitError> {
+    let task = seat.task_id.as_str();
+    check_task(task)?;
+    let key = seat.seat_key();
+    let _lock = AdvisoryLock::acquire(root, &format!(".orbit/tasks/{task}/{V5_STATE_FILE}"), 2.0)?;
+    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
+    let board = ro.get_task(task)?;
+    if board.state.is_terminal()
+        || !board
+            .seats
+            .get(&key)
+            .is_some_and(|s| s.session_id == seat.session_id)
+    {
+        return Ok(false);
+    }
+    let existing = read_seat_status(root, task, &key)?.filter(|s| s.session_id == seat.session_id);
+    if existing.as_ref().map(|s| s.seq) != expected_seq {
+        return Ok(false);
+    }
+    let mut recovered =
+        SeatRuntimeStatus::new(seat, SeatRuntimeState::Idle, SeatStatusSource::Probe, now);
+    recovered.last_event = "reopened".to_string();
+    recovered.detail.clear();
+    recovered.pid = Some(new_pid);
+    recovered.agent_session_id = None;
+    recovered.seq = existing.as_ref().map_or(1, |s| s.seq.saturating_add(1));
+    write_seat_status(root, &recovered)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -101,6 +101,28 @@ pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Optio
     let cmd = meta.current_command;
     is_bare_shell_command(&cmd).then(|| format!("pane returned to bare shell '{cmd}'"))
 }
+
+/// Probe a local tmux pane for a live foreground agent matching `harness` (for in-place
+/// recovery when an agent is quit and reopened inside the same bound pane).
+pub(crate) async fn live_agent_pid(
+    handle: &str,
+    harness: Option<&str>,
+    cfg: &TransportConfig,
+) -> Option<u32> {
+    let meta =
+        TmuxPaneTransport::query_meta(&resolve_tmux_bin(Some(cfg)), handle, Duration::from_secs(1))
+            .await
+            .ok()??;
+    if meta.pane_dead {
+        return None;
+    }
+    let pid = meta.pane_pid.filter(|&p| p > 0)?;
+    crate::transport::terminal_common::foreground_matches_harness(
+        &[meta.current_command.as_str()],
+        harness,
+    )
+    .then_some(pid)
+}
 fn resolve_tmux_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_TMUX_BIN")
         && !env_bin.trim().is_empty()

@@ -17,9 +17,9 @@ use orbit_core::{
         },
         seat_status::{
             SeatRuntimeState as State, SeatRuntimeStatus as Status, SeatStatusSource as Source,
-            read_seat_status, update_wake_status, upsert_seat_status,
+            read_seat_status, recover_seat_status, update_wake_status, upsert_seat_status,
         },
-        sessions::{SessionRecord, TransportKind},
+        sessions::{SessionRecord, TransportKind, refresh_seat_pid},
     },
 };
 use serde_json::json;
@@ -240,6 +240,23 @@ impl Drop for Watchdog {
     }
 }
 
+async fn recover_reopened_pid(seat: &SessionRecord, config: &TransportConfig) -> Option<u32> {
+    if !is_local_host(seat.host.as_deref()) {
+        return None;
+    }
+    let handle = seat.handle.as_deref()?;
+    let harness = seat.harness.as_deref();
+    let pid = match seat.transport {
+        TransportKind::RexBlock => transport::rex::live_agent_pid(handle, harness, config).await?,
+        TransportKind::HerdrPane => {
+            transport::herdr::live_agent_pid(handle, harness, config).await?
+        }
+        TransportKind::TmuxPane => transport::tmux::live_agent_pid(handle, harness, config).await?,
+        _ => return None,
+    };
+    (evaluate_pid_liveness(Some(pid), seat.host.as_deref()) == LivenessState::Live).then_some(pid)
+}
+
 async fn crash_reason(
     seat: &SessionRecord,
     status: Option<&Status>,
@@ -369,6 +386,29 @@ async fn inspect(
         return Ok(());
     }
     let old = current(root, seat);
+    let seat_dead = seat.liveness == LivenessState::Exited
+        || evaluate_pid_liveness(seat.pid, seat.host.as_deref()) == LivenessState::Exited;
+    let status_needs_recovery = old.as_ref().is_some_and(|s| {
+        s.state == State::Crashed
+            || s.pid.is_some_and(|p| {
+                evaluate_pid_liveness(Some(p), seat.host.as_deref()) == LivenessState::Exited
+            })
+    });
+    if (seat_dead || status_needs_recovery)
+        && let Some(new_pid) = recover_reopened_pid(seat, config).await
+    {
+        let _ = refresh_seat_pid(
+            root,
+            &seat.task_id,
+            &seat.seat_key(),
+            &seat.session_id,
+            new_pid,
+            None,
+            2.0,
+        );
+        let _ = recover_seat_status(root, seat, new_pid, now, old.as_ref().map(|s| s.seq));
+        return Ok(());
+    }
     if old.is_none() && seat.liveness == LivenessState::Exited {
         return Ok(());
     }
@@ -854,5 +894,96 @@ mod tests {
         .unwrap();
         f4.inspect().await;
         assert_eq!(f4.status().state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn watchdog_recovers_exited_rex_seat_when_agent_reopens_in_same_block() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut f = Fixture::new("executor");
+        let dead_pid = 999_999u32;
+        let live_pid = std::process::id();
+        let fake_rex = f.cfg.root.join("fake-rex.sh");
+        let mode_file = f.cfg.root.join("rex-mode.txt");
+        std::fs::write(&mode_file, "zsh").unwrap();
+        std::fs::write(
+            &fake_rex,
+            format!(
+                "#!/bin/sh\n\
+                 mode=$(cat '{}')\n\
+                 if [ \"$mode\" = \"pi\" ]; then\n\
+                   printf '{{\"last_exit\":null,\"foreground\":{{\"pid\":{live_pid},\"name\":\"node\",\"argv0\":\"pi\"}}}}'\n\
+                 elif [ \"$mode\" = \"vim\" ]; then\n\
+                   printf '{{\"last_exit\":null,\"foreground\":{{\"pid\":{live_pid},\"name\":\"vim\",\"argv0\":\"vim\"}}}}'\n\
+                 else\n\
+                   printf '{{\"last_exit\":null,\"foreground\":{{\"pid\":{live_pid},\"name\":\"zsh\",\"argv0\":\"-zsh\"}}}}'\n\
+                 fi\n",
+                mode_file.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_rex).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_rex, perms).unwrap();
+
+        f.seat = orbit_core::v5::sessions::bind_role(
+            &f.cfg.root,
+            BindRoleRequest {
+                task_id: f.seat.task_id.clone(),
+                role: "executor".into(),
+                session_id: f.seat.session_id.clone(),
+                harness: Some("pi".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:01a2c21d-d430-76e9-ac5d-07676643d0e8".into()),
+                acp_session_id: None,
+                cwd: Some(f.cfg.root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(dead_pid),
+                replace: true,
+                liveness_override: Some(LivenessState::Exited),
+            },
+            2.0,
+        )
+        .unwrap();
+        let tcfg = TransportConfig {
+            rex_bin: Some(fake_rex.display().to_string()),
+            ..TransportConfig::default()
+        };
+        let rev_before = f.task().board_revision;
+
+        // Bare shell (zsh) or unrelated command (vim) must NOT revive the exited pi seat.
+        inspect(&f.cfg, &tcfg, &f.seat, now_epoch_ms() + 60_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            orbit_core::v5::sessions::list_sessions(&f.cfg.root, Some(&f.seat.task_id)).unwrap()[0]
+                .liveness,
+            LivenessState::Exited
+        );
+        std::fs::write(&mode_file, "vim").unwrap();
+        inspect(&f.cfg, &tcfg, &f.seat, now_epoch_ms() + 60_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            orbit_core::v5::sessions::list_sessions(&f.cfg.root, Some(&f.seat.task_id)).unwrap()[0]
+                .liveness,
+            LivenessState::Exited
+        );
+
+        // Reopening `pi` in the exact same Rex block revives sessions.json PID + seat-status.
+        std::fs::write(&mode_file, "pi").unwrap();
+        inspect(&f.cfg, &tcfg, &f.seat, now_epoch_ms() + 60_000)
+            .await
+            .unwrap();
+        let revived = &orbit_core::v5::sessions::list_sessions(&f.cfg.root, Some(&f.seat.task_id))
+            .unwrap()[0];
+        assert_eq!(revived.liveness, LivenessState::Live);
+        assert_eq!(revived.pid, Some(live_pid));
+        assert_eq!(f.status().state, State::Idle);
+        assert_eq!(f.status().last_event, "reopened");
+        assert_eq!(f.status().pid, Some(live_pid));
+        assert_eq!(f.task().board_revision, rev_before);
     }
 }

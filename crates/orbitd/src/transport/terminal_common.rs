@@ -53,6 +53,55 @@ pub fn is_bare_shell_command(cmd: &str) -> bool {
     )
 }
 
+/// Returns true when at least one foreground command candidate represents a live agent process
+/// matching `harness` (or any non-shell process when `harness` is unspecified).
+pub fn foreground_matches_harness(cmds: &[&str], harness: Option<&str>) -> bool {
+    let bases: Vec<String> = cmds
+        .iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim().trim_start_matches('-');
+            let base = trimmed.rsplit('/').next().unwrap_or("").trim();
+            (!base.is_empty()).then(|| base.to_ascii_lowercase())
+        })
+        .collect();
+    if bases.is_empty()
+        || bases
+            .iter()
+            .all(|b| is_bare_shell_command(b) || b == "login")
+    {
+        return false;
+    }
+    let Some(raw_harness) = harness.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let canonical = orbit_core::v5::acp_catalog::canonicalize_harness_id(raw_harness)
+        .unwrap_or_else(|| raw_harness.to_ascii_lowercase());
+    let matches_token = |base: &str, tok: &str| -> bool {
+        base == tok || base.starts_with(&format!("{tok}.")) || base.starts_with(&format!("{tok}-"))
+    };
+    bases.iter().any(|base| {
+        if is_bare_shell_command(base) || base == "login" {
+            return false;
+        }
+        match canonical.as_str() {
+            "pi" => matches_token(base, "pi") || matches_token(base, "node"),
+            "antigravity" => matches_token(base, "agy") || matches_token(base, "antigravity"),
+            "codex" => matches_token(base, "codex") || matches_token(base, "node"),
+            "claude-code" => {
+                matches_token(base, "claude")
+                    || matches_token(base, "claude-code")
+                    || matches_token(base, "node")
+            }
+            "opencode" => {
+                matches_token(base, "opencode")
+                    || matches_token(base, "bun")
+                    || matches_token(base, "node")
+            }
+            other => matches_token(base, other),
+        }
+    })
+}
+
 /// Read a bounded millisecond delay/duration override from an environment variable.
 pub fn env_ms(var: &str, default_ms: u64, max_ms: u64) -> u64 {
     std::env::var(var)

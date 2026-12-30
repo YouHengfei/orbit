@@ -563,6 +563,56 @@ pub fn unbind_role_with_action(
     Ok(removed)
 }
 
+/// Refresh a bound seat's live PID in `.orbit/sessions.json` when the same bound pane/session
+/// reopens its agent process in place. Strictly updates `sessions.json` only (zero `state.md` /
+/// `board_revision` churn) and refuses dead PIDs or mismatched `(task_id, seat_key, session_id)`.
+pub fn refresh_seat_pid(
+    root: &Path,
+    task_id: &str,
+    seat_key: &str,
+    session_id: &str,
+    new_pid: u32,
+    harness: Option<&str>,
+    timeout_secs: f64,
+) -> Result<bool, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    check_task(task_id)?;
+    let parsed_key = SeatKey::parse(seat_key)?;
+    let seat_key_str = parsed_key.as_key();
+    check_actor(session_id)?;
+
+    let _sessions_lock = AdvisoryLock::acquire(&canonical, V5_SESSIONS_REL, timeout_secs)?;
+    let mut sessions_file = read_sessions_file(&canonical)?;
+    let Some(rec) = sessions_file.sessions.iter_mut().find(|s| {
+        s.task_id == task_id && s.seat_key() == seat_key_str && s.session_id == session_id
+    }) else {
+        return Ok(false);
+    };
+    if evaluate_pid_liveness(Some(new_pid), rec.host.as_deref()) != LivenessState::Live {
+        return Ok(false);
+    }
+    let clean_harness = harness
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let harness_will_fill = rec.harness.is_none() && clean_harness.is_some();
+    if rec.pid == Some(new_pid) && rec.liveness == LivenessState::Live && !harness_will_fill {
+        return Ok(false);
+    }
+    rec.pid = Some(new_pid);
+    rec.liveness = LivenessState::Live;
+    if rec.harness.is_none() {
+        rec.harness = clean_harness;
+    }
+    rec.updated_at = now_board_timestamp();
+    sessions_file.recompute_revision()?;
+    let sessions_path = safe_relative_path(&canonical, V5_SESSIONS_REL, true)?;
+    let sessions_bytes = serde_json::to_vec_pretty(&sessions_file)
+        .map_err(|e| OrbitError::invalid(format!("serialize sessions.json: {e}")))?;
+    write_atomic(&sessions_path, &sessions_bytes)?;
+    Ok(true)
+}
+
 /// Update `execution_mode` (`manual` | `always-on`), `max_hops`, `restart_limit`,
 /// and `confirm_wake` on a v5 task. Enabling `always-on` is executable directly without
 /// a separate `trust.json` allowlist step.

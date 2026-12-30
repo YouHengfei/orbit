@@ -367,6 +367,45 @@ pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Optio
     let cmd = info.foreground_command()?;
     is_bare_shell_command(cmd).then(|| format!("pane returned to bare shell '{cmd}'"))
 }
+
+/// Probe a local Rex block for a live foreground agent process matching `harness` (for
+/// in-place recovery when an agent is quit and reopened inside the same bound block).
+pub(crate) async fn live_agent_pid(
+    handle: &str,
+    harness: Option<&str>,
+    cfg: &TransportConfig,
+) -> Option<u32> {
+    let target = parse_rex_handle(handle)?;
+    if target.server.is_some() {
+        return None;
+    }
+    let id = &target.block_id;
+    let out = run_rex_with_timeout(
+        &resolve_rex_bin(Some(cfg)),
+        None,
+        &["block", "call", "-s", id, "-b", id, "process"],
+        Duration::from_secs(1),
+    )
+    .await
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let info: RexProcessInfo = serde_json::from_slice(&out.stdout).ok()?;
+    if info.last_exit.is_some() {
+        return None;
+    }
+    let fg = info.foreground.as_ref()?;
+    let pid = fg.pid.filter(|&p| p > 0)?;
+    let mut cmds = Vec::new();
+    if let Some(a) = fg.argv0.as_deref() {
+        cmds.push(a);
+    }
+    if let Some(n) = fg.name.as_deref() {
+        cmds.push(n);
+    }
+    crate::transport::terminal_common::foreground_matches_harness(&cmds, harness).then_some(pid)
+}
 fn resolve_rex_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_REX_BIN")
         && !env_bin.trim().is_empty()

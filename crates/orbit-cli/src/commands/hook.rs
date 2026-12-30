@@ -6,9 +6,10 @@ use orbit_core::{
     root::resolve_root,
     v5::{
         acp_events::now_epoch_ms,
+        evaluate_pid_liveness,
         schema::LivenessState,
         seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, upsert_seat_status},
-        sessions::{SessionRecord, list_sessions},
+        sessions::{SessionRecord, list_sessions, refresh_seat_pid},
     },
 };
 use serde_json::Value;
@@ -100,6 +101,7 @@ fn select<'a>(
     agent: Option<&str>,
     pid: Option<u32>,
     cwd: &Path,
+    allow_exited: bool,
 ) -> Option<&'a SessionRecord> {
     let cwd = cwd.canonicalize().ok();
     let target_harness = canonical(harness);
@@ -113,16 +115,21 @@ fn select<'a>(
             .harness
             .as_deref()
             .is_some_and(|h| canonical(h) != target_harness);
-        if s.liveness == LivenessState::Exited || harness_conflicts {
+        if harness_conflicts {
+            continue;
+        }
+        let exited = s.liveness == LivenessState::Exited;
+        if exited && !allow_exited {
             continue;
         }
         let rank = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
             4
         } else if agent.is_some() && s.acp_session_id.as_deref() == agent {
             3
-        } else if pid.is_some() && s.pid == pid {
+        } else if !exited && pid.is_some() && s.pid == pid {
             2
-        } else if harness_matches
+        } else if !exited
+            && harness_matches
             && s.liveness == LivenessState::Live
             && cwd.is_some()
             && s.cwd
@@ -197,12 +204,41 @@ fn report(
     let pid = args
         .pid
         .or_else(|| data["pid"].as_u64().and_then(|p| p.try_into().ok()));
-    let Some(seat) = select(&sessions, &args.harness, handles, agent, pid, &cwd) else {
+    let allow_exited = event != "session_end";
+    let Some(seat) = select(
+        &sessions,
+        &args.harness,
+        handles,
+        agent,
+        pid,
+        &cwd,
+        allow_exited,
+    ) else {
         return Ok(());
     };
+    let canonical_harness = canonical(&args.harness);
+    if allow_exited
+        && let Some(live_pid) = pid
+        && (seat.liveness == LivenessState::Exited
+            || seat.pid.is_some_and(|old_pid| {
+                old_pid != live_pid
+                    && evaluate_pid_liveness(Some(old_pid), seat.host.as_deref())
+                        == LivenessState::Exited
+            }))
+    {
+        let _ = refresh_seat_pid(
+            &root,
+            &seat.task_id,
+            &seat.seat_key(),
+            &seat.session_id,
+            live_pid,
+            Some(&canonical_harness),
+            2.0,
+        );
+    }
     let mut status = SeatRuntimeStatus::new(seat, state, SeatStatusSource::Hook, now_epoch_ms());
     if status.harness.is_empty() {
-        status.harness = canonical(&args.harness);
+        status.harness = canonical_harness;
     }
     status.last_event = sanitize_line(event, 96);
     status.detail = sanitize_line(
@@ -545,6 +581,92 @@ mod tests {
             .unwrap();
         assert_eq!(saved.state, SeatRuntimeState::Working);
         assert_eq!(saved.agent_session_id.as_deref(), Some("conv-123"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reopened_agent_in_same_pane_recovers_exited_seat_and_refreshes_pid() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-reopen-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("reopen", "test", "planner/p"))
+            .unwrap();
+        // Bind seat with a dead PID so list_sessions evaluates liveness == Exited.
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "reopen".into(),
+                role: "executor".into(),
+                session_id: "executor/pi1".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:reopen-1".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(999_999),
+                replace: false,
+                liveness_override: Some(LivenessState::Exited),
+            },
+            2.0,
+        )
+        .unwrap();
+        let rev_before = db.get_task("reopen").unwrap().board_revision;
+        assert_eq!(
+            list_sessions(&root, Some("reopen")).unwrap()[0].liveness,
+            LivenessState::Exited
+        );
+
+        let h = handles(Some("rex://block:reopen-1"), |_| None);
+        // Clean session_end must NOT revive an exited seat.
+        let mut exit_args = args("pi");
+        exit_args.cwd = Some(root.clone());
+        exit_args.pid = Some(std::process::id());
+        report(
+            Some(&root),
+            &exit_args,
+            &json!({"hook_event_name": "session_shutdown"}),
+            &h,
+        )
+        .unwrap();
+        assert_eq!(
+            list_sessions(&root, Some("reopen")).unwrap()[0].liveness,
+            LivenessState::Exited
+        );
+
+        // Reopening Pi in the exact same Rex block fires SessionStart with the new live PID.
+        let mut reopen_args = args("pi");
+        reopen_args.cwd = Some(root.clone());
+        reopen_args.pid = Some(std::process::id());
+        report(
+            Some(&root),
+            &reopen_args,
+            &json!({"hook_event_name": "SessionStart"}),
+            &h,
+        )
+        .unwrap();
+
+        let refreshed = &list_sessions(&root, Some("reopen")).unwrap()[0];
+        assert_eq!(refreshed.liveness, LivenessState::Live);
+        assert_eq!(refreshed.pid, Some(std::process::id()));
+        let saved = read_seat_status(&root, "reopen", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, SeatRuntimeState::Idle);
+        assert_eq!(saved.last_event, "session_start");
+        assert_eq!(saved.pid, Some(std::process::id()));
+        assert_eq!(
+            db.get_task("reopen").unwrap().board_revision,
+            rev_before,
+            "in-place PID recovery must not churn board_revision"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }
