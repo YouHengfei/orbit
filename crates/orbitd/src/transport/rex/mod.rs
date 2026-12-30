@@ -1218,7 +1218,8 @@ impl WakeTransport for RexBlockTransport {
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let rex_bin = resolve_rex_bin(Some(&cfg));
             let rex_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
-            let codex = ctx.session.harness.as_deref() == Some("codex");
+            let codex =
+                crate::transport::terminal_common::is_codex_harness(ctx.session.harness.as_deref());
             let submit_delay_ms = env_ms(
                 "ORBIT_REX_SUBMIT_DELAY_MS",
                 if codex { 300 } else { 150 },

@@ -21,6 +21,14 @@ use crate::transport::{
     truncate_single_line,
 };
 
+/// Returns true when the seat's declared harness resolves to Codex CLI.
+pub fn is_codex_harness(harness: Option<&str>) -> bool {
+    harness
+        .and_then(orbit_core::v5::acp_catalog::canonicalize_harness_id)
+        .as_deref()
+        == Some("codex")
+}
+
 /// Returns true when the seat's declared harness is a known interactive agent CLI
 /// (meaning dropping back to a bare shell like `zsh` or `bash` indicates the agent exited).
 pub fn is_known_agent_harness(harness: Option<&str>) -> bool {
@@ -269,7 +277,11 @@ where
     // Codex can absorb the first Enter into a paste burst. Never resend literal text.
     let mut retries = 0;
     if spec.verify_delay_ms > 0 {
-        let wake_prefix = format!("[Orbit wake task={task_id}");
+        let wake_prefix = if prompt_text.trim_start().starts_with("[Orbit notify") {
+            format!("[Orbit notify task={task_id}")
+        } else {
+            format!("[Orbit wake task={task_id}")
+        };
         for _ in 0..if spec.codex { 2 } else { 1 } {
             tokio::time::sleep(Duration::from_millis(spec.verify_delay_ms)).await;
             if !verify_capture()

@@ -359,6 +359,9 @@ async fn inspect(
         return Ok(());
     }
     let old = current(root, seat);
+    if old.is_none() && seat.liveness == LivenessState::Exited {
+        return Ok(());
+    }
     if let Some(s) = &old
         && s.state == State::Crashed
     {
@@ -367,7 +370,14 @@ async fn inspect(
         }
         return Ok(());
     }
-    let crash = crash_reason(seat, old.as_ref(), config).await;
+    let clean_exit = old
+        .as_ref()
+        .is_some_and(|s| s.state == State::Idle && s.last_event == "session_end");
+    let crash = if clean_exit {
+        None
+    } else {
+        crash_reason(seat, old.as_ref(), config).await
+    };
     if let Some(reason) = crash {
         let seq = old.as_ref().map_or(0, |s| s.seq);
         if update_wake_status(root, seat, now, |s, _| {
@@ -413,6 +423,8 @@ async fn inspect(
         && authoritative(&s)
         && next.pending_ack_ticket_id.is_none()
         && s.state == State::Idle
+        && s.last_event != "session_start"
+        && s.last_event != "session_end"
         && matches!(
             task.state,
             WorkState::Ready | WorkState::Running | WorkState::Review
@@ -778,5 +790,29 @@ mod tests {
         f.hook(State::Idle, "stop");
         f.inspect().await;
         assert_eq!(f.status().state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn session_start_and_clean_exit_do_not_false_stall_or_crash() {
+        let f = Fixture::new("executor");
+        f.hook(State::Idle, "session_start");
+        f.inspect().await;
+        assert_eq!(f.status().state, State::Idle);
+
+        // Clean SessionEnd with an exited PID must stay Idle, not flip to Crashed or Stalled.
+        let mut ended = Status::new(&f.seat, State::Idle, Source::Hook, now_epoch_ms() + 10);
+        ended.last_event = "session_end".into();
+        ended.pid = Some(0);
+        upsert_seat_status(&f.cfg.root, ended).unwrap();
+        f.inspect().await;
+        assert_eq!(f.status().state, State::Idle);
+        assert!(f.task().cards.is_empty());
+
+        // An already-exited seat with no prior status file must not fabricate a Crashed file.
+        let mut f2 = Fixture::new("executor");
+        f2.seat.liveness = LivenessState::Exited;
+        f2.inspect().await;
+        assert!(current(&f2.cfg.root, &f2.seat).is_none());
+        assert!(f2.task().cards.is_empty());
     }
 }
