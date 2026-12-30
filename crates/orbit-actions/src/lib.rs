@@ -409,7 +409,13 @@ fn dispatch_handoff_wake(
     _trust_file: Option<&Path>,
     lock_timeout: f64,
 ) -> Result<WakeOutcome, OrbitError> {
-    match evaluate_wake_policy(cur, target_role, true) {
+    let mut eval_state = cur.clone();
+    if let Ok(sessions) = list_sessions(root, Some(&cur.task_id)) {
+        for s in sessions {
+            eval_state.seats.insert(s.seat_key(), s.to_role_seat());
+        }
+    }
+    match evaluate_wake_policy(&eval_state, target_role, true) {
         WakeDecision::SkipManual => Ok(WakeOutcome::SkippedManual),
         WakeDecision::Enqueue { target_role, seat } => {
             let ticket_id = format!("wake_{}", event.id);

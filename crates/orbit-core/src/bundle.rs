@@ -46,7 +46,7 @@ pub const GLOBAL_ROUTER_SNIPPET: &str = include_str!("prompts/global_router_snip
 pub const TMUX_POPUP_SNIPPET: &str =
     "bind-key O display-popup -E -w 90% -h 85% -d '#{pane_current_path}' \"orbit tui --popup\"";
 
-pub const SUPPORTED_HARNESSES: &[&str] = &["pi", "antigravity", "codex", "claude-code"];
+pub const SUPPORTED_HARNESSES: &[&str] = &["pi", "antigravity", "codex", "claude-code", "opencode"];
 
 pub const EMBEDDED_SHARE_FILES: &[EmbeddedFile] = &[
     EmbeddedFile {

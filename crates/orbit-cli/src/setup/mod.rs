@@ -20,6 +20,7 @@ use crate::setup::reports::*;
 use crate::setup::update::*;
 
 pub(crate) mod guide;
+pub(crate) mod hooks;
 pub(crate) mod install;
 pub(crate) mod prompts;
 pub(crate) mod reports;
@@ -52,6 +53,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             skills,
             global_router,
             tui_popup,
+            no_hooks,
             no_local_index,
             lang,
             transport,
@@ -102,6 +104,16 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     .unwrap_or(tui_popup)
             } else {
                 tui_popup
+            };
+            // Preserve an explicit opt-out across `--refresh` / `orbit update`.
+            let chosen_enable_agent_hooks = if no_hooks {
+                Some(false)
+            } else if refresh {
+                existing_settings
+                    .as_ref()
+                    .and_then(|ex| ex.enable_agent_hooks)
+            } else {
+                None
             };
             #[cfg_attr(not(feature = "tui"), allow(unused_mut))]
             let mut chosen_save_acp_harnesses = false;
@@ -239,6 +251,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 skills: chosen_skills,
                 enable_tui_popup: chosen_tui_popup,
                 enable_global_router: chosen_global_router,
+                enable_agent_hooks: chosen_enable_agent_hooks,
                 save_acp_harnesses: chosen_save_acp_harnesses,
                 language: chosen_lang,
                 default_transport: chosen_transport,

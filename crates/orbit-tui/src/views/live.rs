@@ -66,18 +66,33 @@ impl LiveViewMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveRoleStatus {
-    Running { elapsed_secs: u64 },
+    Running {
+        elapsed_secs: u64,
+    },
     Connecting,
-    WaitingPerm { card_id: Option<String> },
-    Idle { last_end_ts: Option<String> },
-    NonAcp { detail: String },
+    WaitingPerm {
+        card_id: Option<String>,
+    },
+    Idle {
+        last_end_ts: Option<String>,
+    },
+    Observed {
+        activity: RoleActivity,
+        detail: String,
+    },
 }
 
 impl LiveRoleStatus {
     pub fn is_active(&self) -> bool {
         matches!(
             self,
-            Self::Running { .. } | Self::Connecting | Self::WaitingPerm { .. }
+            Self::Running { .. }
+                | Self::Connecting
+                | Self::WaitingPerm { .. }
+                | Self::Observed {
+                    activity: RoleActivity::Working,
+                    ..
+                }
         )
     }
 
@@ -94,7 +109,7 @@ impl LiveRoleStatus {
                 last_end_ts: Some(ts),
             } => format!("idle · {ts}"),
             Self::Idle { last_end_ts: None } => "idle".to_string(),
-            Self::NonAcp { detail } => detail.clone(),
+            Self::Observed { detail, .. } => detail.clone(),
         }
     }
 }
@@ -805,6 +820,10 @@ impl LiveState {
             let mut runs_by_role = discover_role_runs(root, tid);
             let is_active_task = active_task_id == Some(tid.as_str());
 
+            // The selected task already has the complete adapter snapshot.
+            let background = (!is_active_task)
+                .then(|| crate::v5_adapter::background_runtime(tid, &task_sessions, live_runtime));
+            let live_runtime = background.as_ref().unwrap_or(live_runtime);
             let mut role_names: Vec<String> = Vec::new();
             for std_role in ["planner", "executor", "reviewer", "tracker", "solo"] {
                 let has_seat = task_sessions.iter().any(|s| s.role == std_role);
@@ -863,16 +882,12 @@ impl LiveState {
                     for r in &matching_runs {
                         matched_ticket_ids.insert(r.ticket_id.clone());
                     }
-                    let seat_activity = if is_active_task {
-                        live_runtime
-                            .role_activity
-                            .get(&seat.seat_key())
-                            .or_else(|| live_runtime.role_activity.get(&role))
-                            .copied()
-                            .unwrap_or(activity)
-                    } else {
-                        RoleActivity::Idle
-                    };
+                    let seat_activity = live_runtime
+                        .role_activity
+                        .get(&seat.seat_key())
+                        .or_else(|| live_runtime.role_activity.get(&role))
+                        .copied()
+                        .unwrap_or(activity);
                     seat_entries.push(build_seat_entry(
                         tid,
                         &role,
@@ -923,7 +938,11 @@ impl LiveState {
                         LiveRoleStatus::Running { .. } => 1,
                         LiveRoleStatus::Connecting => 2,
                         LiveRoleStatus::Idle { .. } => 3,
-                        LiveRoleStatus::NonAcp { .. } => 4,
+                        LiveRoleStatus::Observed {
+                            activity: RoleActivity::Working,
+                            ..
+                        } => 1,
+                        LiveRoleStatus::Observed { .. } => 4,
                     };
                     rank(a)
                         .cmp(&rank(b))
@@ -1136,7 +1155,7 @@ impl LiveState {
                     LiveRoleStatus::WaitingPerm { .. } => {
                         "waiting · perm (press a to answer Decision Card)".to_string()
                     }
-                    LiveRoleStatus::NonAcp { detail } => format!("bound via {detail}"),
+                    LiveRoleStatus::Observed { detail, .. } => detail.clone(),
                 };
                 out.push(Line::styled(msg, muted));
                 if !entry.is_acp {
@@ -1908,9 +1927,27 @@ fn build_seat_entry(
         || (seat.is_none() && latest_run.is_some());
 
     let daemon_known_dead = live_runtime.daemon_pid.is_some() && !live_runtime.daemon_running;
-    let status = if let Some(run) = latest_run {
+    let observation = seat.and_then(|s| live_runtime.seat_status_detail.get(&s.seat_key()));
+    let overridden =
+        observation.is_some_and(|s| crate::v5_adapter::runtime_activity(s, now_ms).is_some());
+    let status = if is_acp
+        && matches!(
+            activity,
+            RoleActivity::Crashed | RoleActivity::Stalled | RoleActivity::Blocked
+        )
+        && !(activity == RoleActivity::Blocked
+            && latest_run.is_some_and(|r| r.running && r.pending_perm_card_id.is_some()))
+    {
+        LiveRoleStatus::Observed {
+            activity,
+            detail: activity.label().into(),
+        }
+    } else if is_acp && let Some(run) = latest_run {
         let ticket_settled = live_runtime.settled_tickets.contains(&run.ticket_id);
-        let run_is_live = run.running && !ticket_settled && !daemon_known_dead;
+        let run_is_live = run.running
+            && !ticket_settled
+            && !daemon_known_dead
+            && !(overridden && activity == RoleActivity::Idle);
         if run_is_live && let Some(cid) = run.pending_perm_card_id.clone() {
             LiveRoleStatus::WaitingPerm { card_id: Some(cid) }
         } else if run_is_live {
@@ -1967,8 +2004,18 @@ fn build_seat_entry(
                 )
             })
             .unwrap_or_default();
-        LiveRoleStatus::NonAcp {
-            detail: format!("{}{handle}{defer_suffix}", s.transport.as_str()),
+        let warning = if observation.is_some_and(|s| s.unacked) {
+            " [unacked wake]"
+        } else {
+            ""
+        };
+        LiveRoleStatus::Observed {
+            activity,
+            detail: format!(
+                "{}{warning}{defer_suffix} | {}{handle}",
+                activity.label(),
+                s.transport.as_str()
+            ),
         }
     } else {
         LiveRoleStatus::Idle { last_end_ts: None }
@@ -2149,7 +2196,27 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     } else {
                         theme.panel_bg
                     };
-                    let (dot, dot_color) = if row.waiting_perm {
+                    let observed = row
+                        .status_hint
+                        .as_deref()
+                        .and_then(|hint| hint.split_whitespace().next())
+                        .filter(|k| {
+                            matches!(
+                                *k,
+                                "working"
+                                    | "idle"
+                                    | "blocked"
+                                    | "stalled"
+                                    | "crashed"
+                                    | "exited"
+                                    | "unverif"
+                                    | "queued"
+                                    | "review"
+                            )
+                        });
+                    let (dot, dot_color) = if let Some(k) = observed {
+                        (sym.state_icon(k), theme.state_color(k))
+                    } else if row.waiting_perm {
                         (sym.blocked, theme.warning)
                     } else if row.active {
                         (sym.running, theme.accent)
@@ -2178,7 +2245,16 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                         .map(|c| format!(" {c}"))
                         .unwrap_or_default();
                     let avail = w.saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
-                    let full_lbl = format!("{}{}", row.label, suffix);
+                    let full_lbl = if let Some(k) = observed
+                        && avail > k.len() + 3
+                    {
+                        format!(
+                            "{} {k}",
+                            truncate_display(&row.label, avail - k.len() - 1, state.ascii)
+                        )
+                    } else {
+                        format!("{}{}", row.label, suffix)
+                    };
                     let shown =
                         pad_to_width(&truncate_display(&full_lbl, avail, state.ascii), avail);
                     lines.push(Line::from(vec![
@@ -2289,6 +2365,9 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                         _ => String::new(),
                     };
                     let col = match entry.status {
+                        LiveRoleStatus::Observed { activity, .. } => {
+                            theme.state_color(activity.label())
+                        }
                         LiveRoleStatus::Running { .. } => theme.accent,
                         LiveRoleStatus::Connecting => theme.info,
                         LiveRoleStatus::WaitingPerm { .. } => theme.warning,

@@ -5,6 +5,11 @@
       "name": "Pi",
       "version": "1.6.x",
       "adapter_doc": "orbit/adapters/pi/README.md",
+      "hook_adapter": {
+        "kind": "managed-extension-file",
+        "path": ".pi/agent/extensions/orbit-seat-status.ts",
+        "events": ["session_start", "agent_start", "agent_end", "session_before_compact", "session_shutdown"]
+      },
       "router_default": {
         "path": "AGENTS.md",
         "marker_block": "orbit:router"
@@ -40,6 +45,12 @@
       "name": "Antigravity",
       "version": "1.6.x",
       "adapter_doc": "orbit/adapters/antigravity/README.md",
+      "hook_adapter": {
+        "kind": "shared-json-key",
+        "path": ".gemini/config/hooks.json",
+        "key": "orbit-seat-status",
+        "events": ["SessionStart", "PreInvocation", "Stop"]
+      },
       "router_default": {
         "path": "AGENTS.md",
         "marker_block": "orbit:router"
@@ -74,6 +85,11 @@
       "name": "Codex CLI",
       "version": "latest",
       "adapter_doc": "orbit/adapters/codex/README.md",
+      "hook_adapter": {
+        "kind": "shared-json-merge",
+        "path": ".codex/hooks.json",
+        "events": ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Interrupt", "PreCompact", "PostCompact", "Stop"]
+      },
       "router_default": {
         "path": "AGENTS.md",
         "marker_block": "orbit:router"
@@ -105,6 +121,11 @@
       "name": "Claude Code",
       "version": "v2.1.277+",
       "adapter_doc": "orbit/adapters/claude-code/README.md",
+      "hook_adapter": {
+        "kind": "shared-json-merge",
+        "path": ".claude/settings.json",
+        "events": ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PreCompact", "PostCompact", "Stop", "SessionEnd"]
+      },
       "router_default": {
         "path": "AGENTS.md",
         "marker_block": "orbit:router"
@@ -156,6 +177,12 @@
       "official": true,
       "bin": "opencode",
       "args": ["acp"],
+      "skills_dir": ".config/opencode/skills",
+      "hook_adapter": {
+        "kind": "managed-plugin-file",
+        "path": ".config/opencode/plugins/orbit-seat-status.js",
+        "events": ["chat.message", "session.status", "session.idle", "session.compacted", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"]
+      },
       "protocol_version": 1,
       "aliases": ["opencode-acp"]
     },

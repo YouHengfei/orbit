@@ -1,0 +1,152 @@
+// managed by orbit — OpenCode seat runtime status plugin
+// Installed by `orbit install`; removed cleanly by `orbit uninstall`.
+import { spawn } from "node:child_process";
+
+const ORBIT_BIN = __ORBIT_BIN_JSON__;
+const REPORT_TIMEOUT_MS = 1500;
+const childSessions = new Set();
+
+function orbitReport(payload) {
+  try {
+    const body = { cwd: process.cwd(), ...payload };
+    const child = spawn(
+      ORBIT_BIN,
+      ["hook", "report", "--harness", "opencode", "--pid", String(process.pid)],
+      { stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
+    );
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }, REPORT_TIMEOUT_MS);
+    if (typeof timer.unref === "function") timer.unref();
+    child.on("error", () => clearTimeout(timer));
+    child.on("close", () => clearTimeout(timer));
+    if (child.stdin) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify(body));
+    }
+  } catch {
+    // Never fail OpenCode.
+  }
+}
+
+function sessionIDFromProperties(properties) {
+  const id =
+    properties?.sessionID ??
+    properties?.sessionId ??
+    properties?.info?.id ??
+    properties?.session?.id;
+  return typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
+function stateFromSessionStatus(status) {
+  const kind = typeof status === "string" ? status : status?.type;
+  if (typeof kind !== "string") return undefined;
+  switch (kind.toLowerCase()) {
+    case "idle":
+      return "idle";
+    case "active":
+    case "busy":
+    case "pending":
+    case "running":
+    case "streaming":
+    case "working":
+    case "retry":
+      return "working";
+    default:
+      return undefined;
+  }
+}
+
+function withSession(payload, sessionID) {
+  return sessionID ? { session_id: sessionID, ...payload } : payload;
+}
+
+function recordChildSession(properties) {
+  const info = properties?.info ?? properties?.session;
+  const id = info?.id;
+  if (typeof id === "string" && id.length > 0 && (info?.parentID || info?.parentId)) {
+    childSessions.add(id);
+  }
+}
+
+function handleEvent(type, properties) {
+  try {
+    recordChildSession(properties);
+    const sessionID = sessionIDFromProperties(properties);
+
+    if (sessionID && childSessions.has(sessionID)) {
+      // Drop subagent idle/status so it never clobbers the root seat, while
+      // still surfacing subagent permission/question prompts as blocked without
+      // overwriting the root agent_session_id.
+      switch (type) {
+        case "permission.asked":
+        case "question.asked":
+          orbitReport({ hook_event_name: "PermissionRequest" });
+          break;
+        case "permission.replied":
+        case "question.replied":
+        case "question.rejected":
+          orbitReport({ hook_event_name: "working" });
+          break;
+        default:
+          break;
+      }
+      return;
+    }
+
+    switch (type) {
+      case "session.status": {
+        const state = stateFromSessionStatus(properties?.status);
+        if (state) {
+          orbitReport(withSession({ hook_event_name: state }, sessionID));
+        }
+        break;
+      }
+      case "session.idle":
+        orbitReport(withSession({ hook_event_name: "Stop" }, sessionID));
+        break;
+      case "session.compacted":
+        orbitReport(withSession({ hook_event_name: "session.compacted" }, sessionID));
+        break;
+      case "permission.asked":
+      case "question.asked":
+        orbitReport(withSession({ hook_event_name: "PermissionRequest" }, sessionID));
+        break;
+      case "session.error":
+        orbitReport(withSession({ hook_event_name: "blocked" }, sessionID));
+        break;
+      case "permission.replied":
+      case "question.replied":
+      case "question.rejected":
+        orbitReport(withSession({ hook_event_name: "working" }, sessionID));
+        break;
+      default:
+        break;
+    }
+  } catch {
+    // Never fail OpenCode.
+  }
+}
+
+export const OrbitSeatStatusPlugin = async () => ({
+  "chat.message": async (input) => {
+    try {
+      const sessionID = input?.sessionID ?? input?.sessionId;
+      if (sessionID && childSessions.has(sessionID)) return;
+      orbitReport(withSession({ hook_event_name: "UserPromptSubmit" }, sessionID));
+    } catch {
+      // Never fail OpenCode.
+    }
+  },
+  event: async ({ event }) => {
+    if (event && typeof event.type === "string") {
+      handleEvent(event.type, event.properties ?? {});
+    }
+  },
+});
+
+export default OrbitSeatStatusPlugin;

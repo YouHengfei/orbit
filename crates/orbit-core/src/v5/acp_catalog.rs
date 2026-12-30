@@ -40,9 +40,14 @@ pub fn installable_harness_ids() -> Vec<String> {
         })
         .map(|(id, _)| id.as_str())
         .collect();
+    let agent_present: Vec<&str> = EMBEDDED_HARNESSES
+        .get("acp_agents")
+        .and_then(Value::as_object)
+        .map(|agents| agents.keys().map(String::as_str).collect())
+        .unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
     for id in crate::bundle::SUPPORTED_HARNESSES {
-        if present.contains(id) {
+        if present.contains(id) || agent_present.contains(id) {
             out.push((*id).to_string());
         }
     }
@@ -148,11 +153,19 @@ pub fn is_known_harness_id(raw: &str) -> bool {
 /// Read the `skills_dir` for a harness id (or alias) from `harnesses.json`.
 pub fn harness_skills_dir(harness_id: &str) -> Option<String> {
     let canonical = canonicalize_harness_id(harness_id)?;
+    if let Some(dir) = EMBEDDED_HARNESSES
+        .get("harnesses")
+        .and_then(|h| h.get(&canonical))
+        .and_then(|e| e.get("skills_dir"))
+        .and_then(Value::as_str)
+    {
+        return Some(dir.to_string());
+    }
     EMBEDDED_HARNESSES
-        .get("harnesses")?
-        .get(&canonical)?
-        .get("skills_dir")?
-        .as_str()
+        .get("acp_agents")
+        .and_then(|a| a.get(&canonical))
+        .and_then(|e| e.get("skills_dir"))
+        .and_then(Value::as_str)
         .map(str::to_string)
 }
 

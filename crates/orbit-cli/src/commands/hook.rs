@@ -1,0 +1,761 @@
+//! Ingest hook telemetry without changing the task revision or emitting normal CLI output.
+use crate::cli::{Cli, HookCommands, HookReport};
+use orbit_core::{
+    OrbitError,
+    common::sanitize_line,
+    root::resolve_root,
+    v5::{
+        acp_events::now_epoch_ms,
+        evaluate_pid_liveness,
+        schema::LivenessState,
+        seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, upsert_seat_status},
+        sessions::{SessionRecord, list_sessions, refresh_seat_pid},
+    },
+};
+use serde_json::Value;
+use std::{
+    io::{self, IsTerminal, Read},
+    path::{Path, PathBuf},
+};
+
+fn canonical(h: &str) -> String {
+    orbit_core::v5::acp_catalog::canonicalize_harness_id(h)
+        .unwrap_or_else(|| h.trim().to_ascii_lowercase())
+}
+
+fn field<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
+    data.get(key)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeState, &'a str)> {
+    use SeatRuntimeState::*;
+    let native = field(data, "hook_event_name")
+        .or_else(|| field(data, "hookEventName"))
+        .or_else(|| field(data, "event"));
+    let subagent = |s: &str| matches!(s, "SubagentStop" | "SubagentStart");
+    if field(data, "agent_id").is_some()
+        || native.is_some_and(subagent)
+        || args.event.as_deref().is_some_and(subagent)
+    {
+        return None;
+    }
+    let event = args.event.as_deref().or(native).unwrap_or("");
+    let state = args.state.as_deref().or_else(|| field(data, "state"));
+    let (default, name) = match event {
+        "SessionStart" if field(data, "source") == Some("compact") => (Idle, "compact"),
+        "SessionStart" => (Idle, "session_start"),
+        "PreCompact" | "session_before_compact" | "compact" => (Working, "compact"),
+        "PostCompact" | "session.compacted" => (Idle, "compact"),
+        "SessionEnd" | "session_shutdown" | "exited" => (Idle, "session_end"),
+        "Stop" | "StopFailure" | "Interrupt" | "agent_end" => (Idle, "stop"),
+        "PreInvocation" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "agent_start"
+        | "working" => (Working, event),
+        "PermissionRequest" | "Notification" | "Elicitation" | "blocked" => (Blocked, event),
+        "idle" => (Idle, event),
+        _ if matches!(state, Some("idle" | "blocked" | "working" | "exited")) => {
+            (Idle, if event.is_empty() { state? } else { event })
+        }
+        _ => return None,
+    };
+    let state = match state {
+        Some("exited") => return Some((Idle, "session_end")),
+        Some("working") => Working,
+        Some("blocked") => Blocked,
+        Some("idle") => Idle,
+        _ => default,
+    };
+    Some((state, args.last_event.as_deref().unwrap_or(name)))
+}
+
+fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    if let Some(h) = explicit {
+        if h.starts_with("block:") {
+            return vec![format!("rex://{h}"), h.to_owned()];
+        }
+        return vec![h.to_owned()];
+    }
+    let mut result = Vec::new();
+    if let Some(p) = get("TMUX_PANE") {
+        result.push(p)
+    }
+    if let Some(p) = get("REX_BLOCK") {
+        result.push(format!("rex://{p}"));
+        result.push(p);
+    }
+    if let Some(p) = get("HERDR_PANE_ID") {
+        if let Some(s) = get("HERDR_SESSION") {
+            result.push(format!("herdr://{s}/{p}"))
+        }
+        result.push(format!("herdr://{p}"));
+    }
+    result
+}
+
+fn select<'a>(
+    sessions: &'a [SessionRecord],
+    harness: &str,
+    handles: &[String],
+    agent: Option<&str>,
+    pid: Option<u32>,
+    cwd: &Path,
+    allow_exited: bool,
+) -> Option<&'a SessionRecord> {
+    let cwd = cwd.canonicalize().ok();
+    let target_harness = canonical(harness);
+    // Keep ties ambiguous until a strictly stronger identifier resolves them.
+    // Prefer Live seats over Exited seats at the same rank so a stale Exited seat on
+    // another active task sharing the same pane handle cannot shadow a Live seat.
+    let mut best: (u8, bool) = (0, false);
+    let mut found = None;
+    for s in sessions {
+        let harness_matches =
+            s.harness.as_deref().map(canonical).as_deref() == Some(target_harness.as_str());
+        let harness_conflicts = s
+            .harness
+            .as_deref()
+            .is_some_and(|h| canonical(h) != target_harness);
+        if harness_conflicts {
+            continue;
+        }
+        let exited = s.liveness == LivenessState::Exited;
+        if exited && !allow_exited {
+            continue;
+        }
+        let rank: u8 = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
+            4
+        } else if agent.is_some() && s.acp_session_id.as_deref() == agent {
+            3
+        } else if !exited && pid.is_some() && s.pid == pid {
+            2
+        } else if !exited
+            && harness_matches
+            && s.liveness == LivenessState::Live
+            && cwd.is_some()
+            && s.cwd
+                .as_ref()
+                .and_then(|c| Path::new(c).canonicalize().ok())
+                == cwd
+        {
+            1
+        } else {
+            continue;
+        };
+        let score = (rank, !exited);
+        if score > best {
+            best = score;
+            found = Some(s)
+        } else if score == best {
+            found = None
+        }
+    }
+    found
+}
+
+fn report(
+    root: Option<&Path>,
+    args: &HookReport,
+    data: &Value,
+    handles: &[String],
+) -> Result<(), OrbitError> {
+    let Some((state, event)) = normalize(args, data) else {
+        return Ok(());
+    };
+    let Some(cwd) = args
+        .cwd
+        .clone()
+        .or_else(|| field(data, "cwd").map(PathBuf::from))
+        .or_else(|| {
+            data.get("workspacePaths")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::current_dir().ok())
+    else {
+        return Ok(());
+    };
+    let Ok(root) = resolve_root(root, Some(&cwd)) else {
+        return Ok(());
+    };
+    let active_tasks: std::collections::HashSet<String> =
+        orbit_core::storage::JsonlDirStorage::open(&root, orbit_core::storage::OpenMode::ReadOnly)
+            .ok()
+            .and_then(|ro| orbit_core::storage::Storage::list_tasks(&ro, false).ok())
+            .map(|tasks| {
+                tasks
+                    .into_iter()
+                    .filter(|t| !t.state.is_terminal())
+                    .map(|t| t.task_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+    let sessions: Vec<SessionRecord> = list_sessions(&root, None)?
+        .into_iter()
+        .filter(|s| active_tasks.is_empty() || active_tasks.contains(&s.task_id))
+        .collect();
+    let agent = args
+        .agent_session_id
+        .as_deref()
+        .or_else(|| field(data, "conversationId"))
+        .or_else(|| field(data, "session_id"));
+    let pid = args
+        .pid
+        .or_else(|| data["pid"].as_u64().and_then(|p| p.try_into().ok()));
+    let allow_exited = event != "session_end";
+    let Some(seat) = select(
+        &sessions,
+        &args.harness,
+        handles,
+        agent,
+        pid,
+        &cwd,
+        allow_exited,
+    ) else {
+        return Ok(());
+    };
+    let canonical_harness = canonical(&args.harness);
+    if allow_exited
+        && let Some(live_pid) = pid
+        && (seat.liveness == LivenessState::Exited
+            || seat.pid.is_some_and(|old_pid| {
+                old_pid != live_pid
+                    && evaluate_pid_liveness(Some(old_pid), seat.host.as_deref())
+                        == LivenessState::Exited
+            }))
+    {
+        let _ = refresh_seat_pid(
+            &root,
+            &seat.task_id,
+            &seat.seat_key(),
+            &seat.session_id,
+            live_pid,
+            Some(&canonical_harness),
+            2.0,
+        );
+    }
+    let mut status = SeatRuntimeStatus::new(seat, state, SeatStatusSource::Hook, now_epoch_ms());
+    if status.harness.is_empty() {
+        status.harness = canonical_harness;
+    }
+    status.last_event = sanitize_line(event, 96);
+    status.detail = sanitize_line(
+        args.detail
+            .as_deref()
+            .or_else(|| field(data, "detail"))
+            .unwrap_or_default(),
+        512,
+    );
+    status.agent_session_id = agent.map(str::to_owned).or(status.agent_session_id);
+    // Keep only hook-reported agent PIDs here so upsert preserves an earlier agent PID
+    // instead of overwriting it with the multiplexer shell PID from `sessions.json`.
+    status.pid = pid;
+    upsert_seat_status(&root, status)?;
+    Ok(())
+}
+
+pub(crate) fn dispatch(
+    cli: &Cli,
+    HookCommands::Report(args): HookCommands,
+) -> Result<i32, OrbitError> {
+    let stdin = io::stdin();
+    let data = if !args.no_stdin && !stdin.is_terminal() {
+        serde_json::from_reader(stdin.lock().take(4 * 1024 * 1024)).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let targets = handles(args.handle.as_deref(), |key| {
+        std::env::var(key).ok().filter(|v| !v.is_empty())
+    });
+    let result = report(cli.root.as_deref(), &args, &data, &targets);
+    if canonical(&args.harness) == "antigravity" {
+        println!("{{}}");
+        return Ok(0);
+    }
+    result?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::{
+        storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage},
+        v5::{
+            seat_status::{
+                LiveDeferralState, list_seat_statuses, read_seat_status, write_seat_status,
+            },
+            sessions::{BindRoleRequest, TransportKind, bind_role},
+        },
+    };
+    use serde_json::json;
+
+    fn args(h: &str) -> HookReport {
+        HookReport {
+            harness: h.to_string(),
+            event: None,
+            state: None,
+            last_event: None,
+            detail: None,
+            pid: None,
+            agent_session_id: None,
+            cwd: None,
+            handle: None,
+            no_stdin: false,
+        }
+    }
+
+    #[test]
+    fn native_events() {
+        use SeatRuntimeState::*;
+        for (h, data, expected) in [
+            (
+                "agy",
+                json!({"hookEventName":"PreInvocation"}),
+                (Working, "PreInvocation"),
+            ),
+            (
+                "antigravity",
+                json!({"hookEventName":"Stop"}),
+                (Idle, "stop"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_before_compact"}),
+                (Working, "compact"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_shutdown"}),
+                (Idle, "session_end"),
+            ),
+            (
+                "codex",
+                json!({"hook_event_name":"PreCompact"}),
+                (Working, "compact"),
+            ),
+            (
+                "codex",
+                json!({"hook_event_name":"SessionStart","source":"compact"}),
+                (Idle, "compact"),
+            ),
+            (
+                "claude-code",
+                json!({"hook_event_name":"PermissionRequest"}),
+                (Blocked, "PermissionRequest"),
+            ),
+            (
+                "claude-code",
+                json!({"hook_event_name":"SessionEnd"}),
+                (Idle, "session_end"),
+            ),
+            (
+                "opencode",
+                json!({"event":"session.compacted"}),
+                (Idle, "compact"),
+            ),
+        ] {
+            assert_eq!(normalize(&args(h), &data), Some(expected));
+        }
+    }
+
+    #[test]
+    fn route_same_cwd_and_ack_only_primary_agent() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("hooks", "test", "planner/p"))
+            .unwrap();
+        let mut args = args("claude-code");
+        args.cwd = Some(root.clone());
+        let targets = [
+            ("TMUX_PANE", "%1", "%1", TransportKind::TmuxPane),
+            (
+                "REX_BLOCK",
+                "block:test",
+                "rex://block:test",
+                TransportKind::RexBlock,
+            ),
+            (
+                "HERDR_PANE_ID",
+                "pane",
+                "herdr://s/pane",
+                TransportKind::HerdrPane,
+            ),
+        ];
+        for (i, (_, _, handle, transport)) in targets.iter().enumerate() {
+            bind_role(
+                &root,
+                BindRoleRequest {
+                    task_id: "hooks".into(),
+                    role: format!("executor:s{i}"),
+                    session_id: format!("executor/e{i}"),
+                    harness: Some(args.harness.clone()),
+                    transport: *transport,
+                    handle: Some(handle.to_string()),
+                    acp_session_id: None,
+                    cwd: Some(root.display().to_string()),
+                    model: None,
+                    thinking: None,
+                    host: None,
+                    pid: None,
+                    replace: false,
+                    liveness_override: Some(LivenessState::Live),
+                },
+                2.0,
+            )
+            .unwrap();
+        }
+        let revision = db.get_task("hooks").unwrap().board_revision;
+        let send = |payload: Value, h: &[String]| report(Some(&root), &args, &payload, h).unwrap();
+        let start = json!({"hook_event_name":"UserPromptSubmit","session_id":"native"});
+        send(start.clone(), &[]);
+        assert!(list_seat_statuses(&root, "hooks").unwrap().is_empty());
+        for (i, (key, value, _, _)) in targets.iter().enumerate() {
+            let h = handles(None, |k| {
+                if k == *key {
+                    Some(value.to_string())
+                } else if k == "HERDR_SESSION" {
+                    Some("s".into())
+                } else {
+                    None
+                }
+            });
+            let read = || {
+                read_seat_status(&root, "hooks", &format!("executor:s{i}"))
+                    .unwrap()
+                    .unwrap()
+            };
+            send(json!({"hook_event_name":"Stop"}), &h);
+            let mut status = read();
+            assert_eq!(status.state, SeatRuntimeState::Idle);
+            assert_eq!(list_seat_statuses(&root, "hooks").unwrap().len(), i + 1);
+            status.pending_ack_ticket_id = Some("t".into());
+            status.delivered_at_ms = Some(10);
+            status.unacked = true;
+            status.deferred = Some(LiveDeferralState {
+                ticket_id: "next".into(),
+                reason: "busy".into(),
+                detail: String::new(),
+                deferred_since_ms: 1,
+                next_retry_at_ms: 2,
+                consecutive_defers: 1,
+            });
+            write_seat_status(&root, &status).unwrap();
+            send(
+                json!({"hook_event_name":"UserPromptSubmit","agent_id":"sub"}),
+                &h,
+            );
+            send(
+                json!({"hook_event_name":"SubagentStop","state":"working"}),
+                &h,
+            );
+            assert_eq!(read(), status);
+            send(start.clone(), &h);
+            let updated = read();
+            assert_eq!(updated.agent_session_id.as_deref(), Some("native"));
+            assert_eq!(updated.state, SeatRuntimeState::Working);
+            assert_eq!(updated.acked_ticket_id, status.pending_ack_ticket_id);
+            assert!(updated.pending_ack_ticket_id.is_none() && !updated.unacked);
+            assert_eq!(updated.delivered_at_ms, status.delivered_at_ms);
+            assert_eq!(updated.deferred, status.deferred);
+        }
+        assert_eq!(db.get_task("hooks").unwrap().board_revision, revision);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn handle_matches_unspecified_harness_and_preserves_agent_pid() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-pid-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("hooks2", "test", "planner/p"))
+            .unwrap();
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "hooks2".into(),
+                role: "executor".into(),
+                session_id: "executor/e0".into(),
+                harness: None,
+                transport: TransportKind::TmuxPane,
+                handle: Some("%99".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()), // live shell PID in sessions.json
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+        let mut a = args("codex");
+        a.cwd = Some(root.clone());
+        a.pid = Some(4242);
+        let h = handles(Some("%99"), |_| None);
+        report(
+            Some(&root),
+            &a,
+            &json!({"hook_event_name":"UserPromptSubmit"}),
+            &h,
+        )
+        .unwrap();
+        let first = read_seat_status(&root, "hooks2", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.harness, "codex");
+        assert_eq!(first.pid, Some(4242));
+
+        // Follow-up hook without --pid must NOT overwrite agent PID 4242 with shell PID 1000.
+        a.pid = None;
+        report(Some(&root), &a, &json!({"hook_event_name":"Stop"}), &h).unwrap();
+        let second = read_seat_status(&root, "hooks2", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.state, SeatRuntimeState::Idle);
+        assert_eq!(second.pid, Some(4242));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn antigravity_workspace_paths_fallback_resolves_root_when_cwd_absent() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-agy-ws-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("hooks3", "test", "planner/p"))
+            .unwrap();
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "hooks3".into(),
+                role: "planner".into(),
+                session_id: "planner/agy".into(),
+                harness: Some("antigravity".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:agy1".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+        let a = args("antigravity");
+        let h = handles(Some("rex://block:agy1"), |_| None);
+        report(
+            None,
+            &a,
+            &json!({
+                "hookEventName": "PreInvocation",
+                "conversationId": "conv-123",
+                "workspacePaths": [root.display().to_string()]
+            }),
+            &h,
+        )
+        .unwrap();
+        let saved = read_seat_status(&root, "hooks3", "planner")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, SeatRuntimeState::Working);
+        assert_eq!(saved.agent_session_id.as_deref(), Some("conv-123"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reopened_agent_in_same_pane_recovers_exited_seat_and_refreshes_pid() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-reopen-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("reopen", "test", "planner/p"))
+            .unwrap();
+        // Bind seat with a dead PID so list_sessions evaluates liveness == Exited.
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "reopen".into(),
+                role: "executor".into(),
+                session_id: "executor/pi1".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:reopen-1".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(999_999),
+                replace: false,
+                liveness_override: Some(LivenessState::Exited),
+            },
+            2.0,
+        )
+        .unwrap();
+        let rev_before = db.get_task("reopen").unwrap().board_revision;
+        assert_eq!(
+            list_sessions(&root, Some("reopen")).unwrap()[0].liveness,
+            LivenessState::Exited
+        );
+
+        let h = handles(Some("rex://block:reopen-1"), |_| None);
+        // Clean session_end must NOT revive an exited seat.
+        let mut exit_args = args("pi");
+        exit_args.cwd = Some(root.clone());
+        exit_args.pid = Some(std::process::id());
+        report(
+            Some(&root),
+            &exit_args,
+            &json!({"hook_event_name": "session_shutdown"}),
+            &h,
+        )
+        .unwrap();
+        assert_eq!(
+            list_sessions(&root, Some("reopen")).unwrap()[0].liveness,
+            LivenessState::Exited
+        );
+
+        // Reopening Pi in the exact same Rex block fires SessionStart with the new live PID.
+        let mut reopen_args = args("pi");
+        reopen_args.cwd = Some(root.clone());
+        reopen_args.pid = Some(std::process::id());
+        report(
+            Some(&root),
+            &reopen_args,
+            &json!({"hook_event_name": "SessionStart"}),
+            &h,
+        )
+        .unwrap();
+
+        let refreshed = &list_sessions(&root, Some("reopen")).unwrap()[0];
+        assert_eq!(refreshed.liveness, LivenessState::Live);
+        assert_eq!(refreshed.pid, Some(std::process::id()));
+        let saved = read_seat_status(&root, "reopen", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, SeatRuntimeState::Idle);
+        assert_eq!(saved.last_event, "session_start");
+        assert_eq!(saved.pid, Some(std::process::id()));
+        assert_eq!(
+            db.get_task("reopen").unwrap().board_revision,
+            rev_before,
+            "in-place PID recovery must not churn board_revision"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_seat_beats_exited_seat_sharing_same_pane_handle_on_other_task() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-live-over-exited-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("old_task", "old", "planner/p"))
+            .unwrap();
+        db.create_task(CreateTaskRequest::simple("new_task", "new", "planner/p"))
+            .unwrap();
+        let shared_handle = "rex://block:shared-pane-1";
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "old_task".into(),
+                role: "executor".into(),
+                session_id: "executor/old".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some(shared_handle.into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(999_999),
+                replace: false,
+                liveness_override: Some(LivenessState::Exited),
+            },
+            2.0,
+        )
+        .unwrap();
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "new_task".into(),
+                role: "executor".into(),
+                session_id: "executor/new".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some(shared_handle.into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+
+        let h = handles(Some(shared_handle), |_| None);
+        let mut a = args("pi");
+        a.cwd = Some(root.clone());
+        a.pid = Some(std::process::id());
+        report(
+            Some(&root),
+            &a,
+            &json!({"hook_event_name": "agent_start"}),
+            &h,
+        )
+        .unwrap();
+
+        assert!(
+            read_seat_status(&root, "old_task", "executor")
+                .unwrap()
+                .is_none(),
+            "stale exited seat on old_task must not shadow live seat"
+        );
+        let saved = read_seat_status(&root, "new_task", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, SeatRuntimeState::Working);
+        assert_eq!(saved.session_id, "executor/new");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

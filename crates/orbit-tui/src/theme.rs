@@ -385,12 +385,12 @@ impl Theme {
 
     pub fn state_color(&self, state: &str) -> Color {
         match state.trim().to_ascii_lowercase().as_str() {
-            "blocked" => self.warning,
+            "blocked" | "stalled" => self.warning,
             "review" => self.warning,
             "running" | "working" => self.accent,
             "queued" => self.info,
             "ready" | "done" | "live" => self.success,
-            "exited" | "error" | "failed" => self.error,
+            "crashed" | "exited" | "error" | "failed" => self.error,
             "idle" | "cancelled" | "archived" | "unbound" => self.muted,
             _ => self.muted,
         }

@@ -235,6 +235,26 @@ fn render_pending_cards_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fr
     frame.render_widget(Paragraph::new(lines).style(theme.panel_style()), area);
 }
 
+fn activity_label(
+    activity: RoleActivity,
+    compact: bool,
+    lang: crate::i18n::UiLang,
+    sep: &str,
+) -> String {
+    match activity {
+        RoleActivity::Stalled => {
+            let cause = if compact {
+                format!("{sep}compact")
+            } else {
+                String::new()
+            };
+            format!("[stalled{cause}{sep}{}]", lang.resume_seat())
+        }
+        RoleActivity::Crashed => "[crashed]".into(),
+        _ => activity.label().to_owned(),
+    }
+}
+
 fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
@@ -336,13 +356,19 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
         };
         let acp_perm_roles = crate::v5_adapter::pending_acp_permission_roles(v5);
 
-        let status_lbl = activity.label();
+        let status = state.live_runtime.seat_status_detail.get(&role);
+        let status_lbl = activity_label(
+            activity,
+            status.is_some_and(|s| s.last_event == "compact"),
+            state.lang,
+            sep,
+        );
         let icon = if activity == RoleActivity::Working {
             sym.working_spinner(state.anim_frame)
         } else {
-            sym.state_icon(status_lbl)
+            sym.state_icon(activity.label())
         };
-        let color = theme.state_color(status_lbl);
+        let color = theme.state_color(activity.label());
         let now_ms = orbit_core::v5::acp_events::now_epoch_ms();
         let mut row_spans = vec![
             Span::styled(
@@ -362,6 +388,18 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             ),
             Span::styled(transport_name, transport_style),
         ];
+        if status.is_some_and(|s| s.unacked) {
+            row_spans.insert(
+                2,
+                Span::styled(
+                    format!("[unacked wake]{sep}{} ", state.lang.retry_wake()),
+                    Style::default()
+                        .fg(theme.warning)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            );
+        }
         if !transport_detail.is_empty() {
             row_spans.push(Span::styled(
                 transport_detail,
@@ -785,4 +823,128 @@ pub fn render_markdown(md: &str) -> Text<'static> {
 /// Convert GFM Markdown into styled Ratatui lines sourced strictly from [`Theme`] and [`SymbolSet`].
 pub fn render_markdown_themed(md: &str, theme: &Theme, ascii: bool) -> Text<'static> {
     crate::markdown::render_markdown_themed(md, theme, ascii)
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use orbit_core::{
+        storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage},
+        v5::{
+            seat_status::{
+                SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, write_seat_status,
+            },
+            sessions::{BindRoleRequest, bind_role},
+        },
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+    #[test]
+    fn runtime_roster_renders_attention_and_unacked_without_board_writes() {
+        let now = orbit_core::v5::acp_events::now_epoch_ms();
+        let dir =
+            std::env::temp_dir().join(format!("orbit-runtime-roster-{}-{now}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("demo", "runtime", "planner/p"))
+            .unwrap();
+        for (role, kind) in [
+            ("executor", SeatRuntimeState::Stalled),
+            ("reviewer", SeatRuntimeState::Crashed),
+            ("tracker", SeatRuntimeState::Blocked),
+        ] {
+            let seat = bind_role(
+                &root,
+                BindRoleRequest {
+                    task_id: "demo".into(),
+                    role: role.into(),
+                    session_id: format!("{role}/x"),
+                    transport: Default::default(),
+                    harness: Some("codex".into()),
+                    pid: Some(std::process::id()),
+                    cwd: None,
+                    handle: None,
+                    host: None,
+                    acp_session_id: None,
+                    model: None,
+                    thinking: None,
+                    replace: false,
+                    liveness_override: None,
+                },
+                2.0,
+            )
+            .unwrap();
+            let mut s = SeatRuntimeStatus::new(
+                &seat,
+                kind,
+                if role == "tracker" {
+                    SeatStatusSource::Hook
+                } else {
+                    SeatStatusSource::Daemon
+                },
+                now,
+            );
+            s.last_event = "compact".into();
+            s.unacked = role == "tracker";
+            write_seat_status(&root, &s).unwrap();
+        }
+        let path = root.join(".orbit/tasks/demo/state.md");
+        let before = std::fs::read(&path).unwrap();
+        let status = crate::v5_adapter::load_status_auto(&root).unwrap();
+        let mut app = AppState::new(
+            root.clone(),
+            status,
+            Some("demo".into()),
+            true,
+            false,
+            (120, 24),
+        );
+        app.lang = crate::i18n::UiLang::En;
+        let task = db.get_task("demo").unwrap();
+        app.live.refresh(
+            &root,
+            Some("demo"),
+            &app.selected_task_sessions,
+            &app.live_runtime,
+        );
+        let rows = app.live.build_nav_rows();
+        for expected in ["blocked", "stalled", "crashed"] {
+            assert!(
+                rows.iter().any(|row| row
+                    .status_hint
+                    .as_deref()
+                    .is_some_and(|hint| hint.starts_with(expected))),
+                "{expected} missing from {rows:?}"
+            );
+        }
+        for ascii in [true, false] {
+            app.ascii = ascii;
+            let mut term = Terminal::new(TestBackend::new(80, 6)).unwrap();
+            term.draw(|f| render_role_roster_strip(&app, &task, f, f.area()))
+                .unwrap();
+            let text: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(
+                text.contains(if ascii {
+                    "[stalled | compact | w: resume]"
+                } else {
+                    "[stalled · compact · w: resume]"
+                }),
+                "{text}"
+            );
+            assert!(
+                text.contains("[crashed]")
+                    && text.contains("blocked")
+                    && text.contains("[unacked wake]"),
+                "{text}"
+            );
+        }
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

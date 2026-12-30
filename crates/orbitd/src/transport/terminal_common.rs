@@ -21,6 +21,14 @@ use crate::transport::{
     truncate_single_line,
 };
 
+/// Returns true when the seat's declared harness resolves to Codex CLI.
+pub fn is_codex_harness(harness: Option<&str>) -> bool {
+    harness
+        .and_then(orbit_core::v5::acp_catalog::canonicalize_harness_id)
+        .as_deref()
+        == Some("codex")
+}
+
 /// Returns true when the seat's declared harness is a known interactive agent CLI
 /// (meaning dropping back to a bare shell like `zsh` or `bash` indicates the agent exited).
 pub fn is_known_agent_harness(harness: Option<&str>) -> bool {
@@ -43,6 +51,55 @@ pub fn is_bare_shell_command(cmd: &str) -> bool {
         base.as_str(),
         "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "csh" | "tcsh" | "nu" | "pwsh"
     )
+}
+
+/// Returns true when at least one foreground command candidate represents a live agent process
+/// matching `harness` (or any non-shell process when `harness` is unspecified).
+pub fn foreground_matches_harness(cmds: &[&str], harness: Option<&str>) -> bool {
+    let bases: Vec<String> = cmds
+        .iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim().trim_start_matches('-');
+            let base = trimmed.rsplit('/').next().unwrap_or("").trim();
+            (!base.is_empty()).then(|| base.to_ascii_lowercase())
+        })
+        .collect();
+    if bases.is_empty()
+        || bases
+            .iter()
+            .all(|b| is_bare_shell_command(b) || b == "login")
+    {
+        return false;
+    }
+    let Some(raw_harness) = harness.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let canonical = orbit_core::v5::acp_catalog::canonicalize_harness_id(raw_harness)
+        .unwrap_or_else(|| raw_harness.to_ascii_lowercase());
+    let matches_token = |base: &str, tok: &str| -> bool {
+        base == tok || base.starts_with(&format!("{tok}.")) || base.starts_with(&format!("{tok}-"))
+    };
+    bases.iter().any(|base| {
+        if is_bare_shell_command(base) || base == "login" {
+            return false;
+        }
+        match canonical.as_str() {
+            "pi" => matches_token(base, "pi") || matches_token(base, "node"),
+            "antigravity" => matches_token(base, "agy") || matches_token(base, "antigravity"),
+            "codex" => matches_token(base, "codex") || matches_token(base, "node"),
+            "claude-code" => {
+                matches_token(base, "claude")
+                    || matches_token(base, "claude-code")
+                    || matches_token(base, "node")
+            }
+            "opencode" => {
+                matches_token(base, "opencode")
+                    || matches_token(base, "bun")
+                    || matches_token(base, "node")
+            }
+            other => matches_token(base, other),
+        }
+    })
 }
 
 /// Read a bounded millisecond delay/duration override from an environment variable.
@@ -190,13 +247,14 @@ pub struct VerifiedDeliverySpec<'a> {
     pub enter_fail_prefix: &'a str,
     pub enter_fail_detail: &'a str,
     pub submit_delay_ms: u64,
+    pub codex: bool,
     pub verify_delay_ms: u64,
     pub default_payload: Value,
 }
 
 /// Shared verified delivery flow:
 /// send literal prompt → optional submit settle delay → send Enter → optional verify delay →
-/// capture once and retry Enter at most once if the wake prompt text is still unsent.
+/// retry Enter only while a fresh capture proves the prompt is still unsent.
 pub async fn deliver_with_verify<FS, FSFut, FE, FEFut, FC, FCFut>(
     spec: VerifiedDeliverySpec<'_>,
     prompt_text: &str,
@@ -204,14 +262,14 @@ pub async fn deliver_with_verify<FS, FSFut, FE, FEFut, FC, FCFut>(
     readiness: ReadinessReport,
     send_literal: FS,
     mut send_enter: FE,
-    verify_capture: FC,
+    mut verify_capture: FC,
 ) -> DeliveryReceipt
 where
     FS: FnOnce(String) -> FSFut,
     FSFut: Future<Output = SendOutcome>,
     FE: FnMut() -> FEFut,
     FEFut: Future<Output = SendOutcome>,
-    FC: FnOnce() -> FCFut,
+    FC: FnMut() -> FCFut,
     FCFut: Future<Output = Option<String>>,
 {
     let safe_prompt = truncate_single_line(prompt_text, 280);
@@ -265,19 +323,29 @@ where
         }
     }
 
-    // Post-submit verification + single-retry Enter guard (never re-type prompt text!).
-    let mut enter_retried = false;
+    // Codex can absorb the first Enter into a paste burst. Never resend literal text.
+    let mut retries = 0;
     if spec.verify_delay_ms > 0 {
-        tokio::time::sleep(Duration::from_millis(spec.verify_delay_ms)).await;
-        let wake_prefix = format!("[Orbit wake task={task_id}");
-        if let Some(after_text) = verify_capture().await
-            && prompt_contains_unsent_text(&after_text, &wake_prefix)
-        {
-            let _ = send_enter().await;
-            enter_retried = true;
+        let wake_prefix = if prompt_text.trim_start().starts_with("[Orbit notify") {
+            format!("[Orbit notify task={task_id}")
+        } else {
+            format!("[Orbit wake task={task_id}")
+        };
+        for _ in 0..if spec.codex { 2 } else { 1 } {
+            tokio::time::sleep(Duration::from_millis(spec.verify_delay_ms)).await;
+            if !verify_capture()
+                .await
+                .is_some_and(|text| prompt_contains_unsent_text(&text, &wake_prefix))
+            {
+                break;
+            }
+            retries += 1;
+            if !matches!(send_enter().await, SendOutcome::Ok) {
+                break;
+            }
         }
     }
-
+    let enter_retried = retries > 0;
     let mut payload = readiness.payload.unwrap_or(spec.default_payload);
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
@@ -290,8 +358,9 @@ where
         status: DeliveryStatus::Delivered,
         detail: if enter_retried {
             format!(
-                "{} verified clean draft_wait and injected wake prompt (retried Enter once)",
-                spec.label
+                "{} verified clean draft_wait and injected wake prompt (retried Enter {})",
+                spec.label,
+                if retries == 1 { "once" } else { "twice" }
             )
         } else {
             format!(
@@ -300,5 +369,47 @@ where
             )
         },
         response_payload: Some(payload),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    #[tokio::test]
+    async fn codex_rechecks_each_enter_and_never_retypes() {
+        for stuck in 0..=3 {
+            let literals = Cell::new(0);
+            let enters = Cell::new(0);
+            let captures = Cell::new(0);
+            let spec = VerifiedDeliverySpec {
+                transport: TransportKind::TmuxPane,
+                label: "test".into(),
+                literal_fail_prefix: "",
+                literal_fail_detail: "",
+                enter_fail_prefix: "",
+                enter_fail_detail: "",
+                submit_delay_ms: 0,
+                verify_delay_ms: 1,
+                codex: true,
+                default_payload: Value::Null,
+            };
+            let ready = ReadinessReport {
+                state: ReadinessState::Ready,
+                detail: String::new(),
+                payload: None,
+            };
+            let receipt=deliver_with_verify(spec,"[Orbit wake task=test role=executor]","test",ready,
+            |_|async{literals.set(literals.get()+1);SendOutcome::Ok},
+            ||async{enters.set(enters.get()+1);SendOutcome::Ok},
+            ||async{
+                captures.set(captures.get()+1);
+                Some(if captures.get()<=stuck {"› [Orbit wake task=test role=executor]\n  wrapped text\n← for agents · ? for shortcuts"}else{"› Ask Codex to do anything"}.into())
+            }).await;
+            assert_eq!(receipt.status, DeliveryStatus::Delivered);
+            assert_eq!(literals.get(), 1);
+            assert_eq!(enters.get(), 1 + stuck.min(2));
+            assert_eq!(captures.get(), (stuck + 1).min(2));
+        }
     }
 }

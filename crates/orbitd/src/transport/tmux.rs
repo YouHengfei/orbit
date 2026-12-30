@@ -8,7 +8,7 @@
 //!    OSC 7577 (`draft=1`) + harness-aware TUI parsing (`pi`, `agy`, `claude`, `codex`) +
 //!    2-sample screen stability check when no explicit OSC settled signal is present.
 //! 3. Reliable submit: bounded single-line `send-keys -l`, settle delay, `Enter`, plus
-//!    post-submit capture verifying the prompt left the input box (at most ONE retry `Enter`,
+//!    post-submit capture verifying the prompt left the input box (at most two verified retries of `Enter`,
 //!    never re-typing the prompt text).
 
 use std::time::Duration;
@@ -38,9 +38,11 @@ pub struct TmuxPaneMeta {
     pub current_path: Option<String>,
     pub session_name: Option<String>,
     pub window_index: Option<String>,
+    pub pane_width: Option<u16>,
+    pub pane_height: Option<u16>,
 }
 
-const TMUX_META_FORMAT: &str = "#{pane_dead}|#{pane_in_mode}|#{pane_current_command}|#{pane_pid}|#{pane_current_path}|#{session_name}|#{window_index}";
+const TMUX_META_FORMAT: &str = "#{pane_dead}|#{pane_in_mode}|#{pane_current_command}|#{pane_pid}|#{pane_current_path}|#{session_name}|#{window_index}|#{pane_width}|#{pane_height}";
 
 pub fn parse_tmux_pane_meta(raw: &str) -> Option<TmuxPaneMeta> {
     let line = raw.lines().next()?.trim();
@@ -69,9 +71,58 @@ pub fn parse_tmux_pane_meta(raw: &str) -> Option<TmuxPaneMeta> {
         current_path,
         session_name,
         window_index,
+        pane_width: parts.get(7).and_then(|s| s.trim().parse().ok()),
+        pane_height: parts.get(8).and_then(|s| s.trim().parse().ok()),
     })
 }
 
+fn cramped_pane(
+    meta: &TmuxPaneMeta,
+    pane: &str,
+    min_width: u16,
+    min_height: u16,
+) -> Option<ReadinessReport> {
+    let (w, h) = (meta.pane_width?, meta.pane_height?);
+    (w<min_width || h<min_height).then(||ReadinessReport{
+        state:ReadinessState::Deferred,
+        detail:format!("pane_too_small=true ({w}x{h} < {min_width}x{min_height}); enlarge/zoom pane or enable agent hooks"),
+        payload:Some(json!({"pane":pane,"pane_too_small":true,"pane_width":w,"pane_height":h})),
+    })
+}
+
+pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Option<String> {
+    let meta =
+        TmuxPaneTransport::query_meta(&resolve_tmux_bin(Some(cfg)), handle, Duration::from_secs(1))
+            .await
+            .ok()??;
+    if meta.pane_dead {
+        return Some("agent process exited".into());
+    }
+    let cmd = meta.current_command;
+    is_bare_shell_command(&cmd).then(|| format!("pane returned to bare shell '{cmd}'"))
+}
+
+/// Probe a local tmux pane for a live foreground agent matching `harness` (for in-place
+/// recovery when an agent is quit and reopened inside the same bound pane).
+pub(crate) async fn live_agent_pid(
+    handle: &str,
+    harness: Option<&str>,
+    cfg: &TransportConfig,
+) -> Option<u32> {
+    let meta =
+        TmuxPaneTransport::query_meta(&resolve_tmux_bin(Some(cfg)), handle, Duration::from_secs(1))
+            .await
+            .ok()??;
+    if meta.pane_dead {
+        return None;
+    }
+    let pid = meta.pane_pid.filter(|&p| p > 0)?;
+    crate::transport::terminal_common::foreground_matches_harness(
+        &[meta.current_command.as_str()],
+        harness,
+    )
+    .then_some(pid)
+}
 fn resolve_tmux_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_TMUX_BIN")
         && !env_bin.trim().is_empty()
@@ -213,7 +264,7 @@ impl WakeTransport for TmuxPaneTransport {
             let tmux_bin = resolve_tmux_bin(Some(cfg));
             let timeout = Duration::from_secs(2);
             let current_pane = std::env::var("TMUX_PANE").ok();
-            let fmt = "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{pane_current_path}|#{session_name}|#{window_index}";
+            let fmt = "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{pane_current_path}|#{session_name}|#{window_index}|#{pane_width}|#{pane_height}";
             let Ok(out) =
                 run_tmux_with_timeout(&tmux_bin, &["list-panes", "-a", "-F", fmt], timeout).await
             else {
@@ -319,11 +370,35 @@ impl WakeTransport for TmuxPaneTransport {
                     };
                 }
             }
+            if let Some(report) = crate::watchdog::readiness(ctx) {
+                return report;
+            }
+            let hook_idle = crate::watchdog::has_fresh_authoritative_idle(ctx);
+            if let Some(ref m) = meta {
+                let limit = |key| std::env::var(key).ok().and_then(|v| v.parse::<u16>().ok());
+                if let Some(report) = cramped_pane(
+                    m,
+                    pane,
+                    limit("ORBIT_TMUX_MIN_WIDTH").unwrap_or(40),
+                    limit("ORBIT_TMUX_MIN_HEIGHT").unwrap_or(8),
+                ) {
+                    if hook_idle {
+                        return ReadinessReport {
+                            state: ReadinessState::Ready,
+                            detail: format!(
+                                "tmux pane {pane} ready via authoritative hook idle (skipping cramped-pane screen scrape)"
+                            ),
+                            payload: Some(json!({ "pane": pane, "hook_idle": true, "meta": m })),
+                        };
+                    }
+                    return report;
+                }
+            }
 
             // 2. Capture visible pane & run Layer 1 + Layer 2 OSC / TUI heuristics
             let capture = match run_tmux_with_timeout(
                 &tmux_bin,
-                &["capture-pane", "-p", "-e", "-t", pane],
+                &["capture-pane", "-p", "-e", "-J", "-t", pane],
                 tmux_timeout,
             )
             .await
@@ -395,7 +470,7 @@ impl WakeTransport for TmuxPaneTransport {
                     || async {
                         run_tmux_with_timeout(
                             &tmux_bin,
-                            &["capture-pane", "-p", "-e", "-t", pane],
+                            &["capture-pane", "-p", "-e", "-J", "-t", pane],
                             tmux_timeout,
                         )
                         .await
@@ -475,7 +550,13 @@ impl WakeTransport for TmuxPaneTransport {
             let cfg = TransportConfig::for_root(Some(&ctx.root));
             let tmux_bin = resolve_tmux_bin(Some(&cfg));
             let tmux_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
-            let submit_delay_ms = env_ms("ORBIT_TMUX_SUBMIT_DELAY_MS", 150, 2000);
+            let codex =
+                crate::transport::terminal_common::is_codex_harness(ctx.session.harness.as_deref());
+            let submit_delay_ms = env_ms(
+                "ORBIT_TMUX_SUBMIT_DELAY_MS",
+                if codex { 300 } else { 150 },
+                2000,
+            );
             let verify_delay_ms = env_ms("ORBIT_TMUX_VERIFY_DELAY_MS", 250, 2000);
             let tmux_bin_ref = tmux_bin.as_str();
             let spec = VerifiedDeliverySpec {
@@ -487,6 +568,7 @@ impl WakeTransport for TmuxPaneTransport {
                 enter_fail_detail: "send-keys Enter failed",
                 submit_delay_ms,
                 verify_delay_ms,
+                codex,
                 default_payload: json!({ "pane": pane }),
             };
             deliver_with_verify(
@@ -517,7 +599,7 @@ impl WakeTransport for TmuxPaneTransport {
                 || async {
                     run_tmux_with_timeout(
                         tmux_bin_ref,
-                        &["capture-pane", "-p", "-e", "-t", pane],
+                        &["capture-pane", "-p", "-e", "-J", "-t", pane],
                         tmux_timeout,
                     )
                     .await
@@ -593,9 +675,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cramped_dimensions_defer_before_draft_detection() {
+        for (w, h) in [(30, 10), (80, 5), (40, 8)] {
+            let meta = parse_tmux_pane_meta(&format!("0|0|pi|1|/tmp|s|0|{w}|{h}")).unwrap();
+            assert_eq!((meta.pane_width, meta.pane_height), (Some(w), Some(h)));
+            let report = cramped_pane(&meta, "%1", 40, 8);
+            if w == 40 {
+                assert!(report.is_none());
+                continue;
+            }
+            let report = report.unwrap();
+            assert!(matches!(report.state, ReadinessState::Deferred));
+            assert_eq!(report.payload.unwrap()["pane_too_small"], true);
+            assert!(!report.detail.contains("draft"));
+        }
+    }
+
+    #[test]
     fn parses_tmux_meta_and_bare_shell_guards() {
         let meta =
             parse_tmux_pane_meta("0|1|zsh|474|/Users/demo/repo|orbit|1\n").expect("valid meta");
+        assert_eq!((meta.pane_width, meta.pane_height), (None, None));
         assert!(!meta.pane_dead);
         assert!(meta.pane_in_mode);
         assert_eq!(meta.current_command, "zsh");

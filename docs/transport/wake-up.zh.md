@@ -221,5 +221,102 @@ orbit wake --task <task_id> --role <role> --msg "Resume now" --force --format te
 | `ORBIT_REX_SUBMIT_DELAY_MS` | `150` | `0..=2000` | `rex_block` `send` 与 `send-key enter` 之间的等待时长 |
 | `ORBIT_HERDR_SUBMIT_DELAY_MS` | `250` | `0..=2000` | `herdr_pane` `send-text` 与 `send-keys enter` 之间的等待时长 |
 | `ORBIT_{TMUX,REX,HERDR}_VERIFY_DELAY_MS` | `250` | `0..=2000` | 回车后复查延迟，未发出时最多补发一次 `Enter`（`0` 跳过） |
+| `ORBIT_WAKE_ACK_GRACE_SECS` | `20` | `1..=3600` | 唤醒投递后未确认（`unacked`）的宽限切换窗口（秒） |
+| `ORBIT_STALL_DEBOUNCE_SECS` | `20` | `1..=3600` | 压缩后空闲多久判定为 `stalled after compact`（秒） |
+| `ORBIT_TMUX_MIN_WIDTH` | `40` | `10..=500` | `tmux` 窗格最小宽度，低于则延后并标记 `pane_too_small` |
+| `ORBIT_TMUX_MIN_HEIGHT` | `8` | `3..=200` | `tmux` 窗格最小高度，低于则延后并标记 `pane_too_small` |
+
+---
+
+## 8. 统一席位状态、唤醒握手与故障检测
+
+### 8.1 统一席位状态（单一只读快照）
+
+Agent Hook 与唤醒传输协议位于**不同分层并协同工作**：
+
+```text
+Agent CLI（agy / pi / codex / claude / opencode）
+   │  (1) 遥测层（正交的状态观测侧通道）
+   ▼
+Agent Hooks ──▶ `orbit hook report` ──▶ .orbit/seat-status/<task>/<seat>.json
+                                              │
+                     ┌────────────────────────┴────────────────────────┐
+                     ▼                                                 ▼
+           orbit tui / orbit seats                                  orbitd
+           （纯只读展示：                                   （唤醒调度器与看门狗）
+            ACP > hook > probe）                                       │
+                                    (2) 传输层（消息投递）              ▼
+                                                      rex_block / herdr_pane / tmux_pane / acp
+```
+
+传输层（`rex_block`、`herdr_pane`、`tmux_pane`、`acp`）负责**如何**投递唤醒提示；
+Hook 层负责汇报窗格内 Agent **正在做什么**。即便通过 `--no-hooks` 关闭 Hook，
+交互式传输仍可通过内置 OSC / 截屏启发式（`probe`）正常兜底工作。
+
+每个席位的易失性运行状态会原子写入 `.orbit/seat-status/<task_id>/<seat_key>.json`
+（`SeatRuntimeStatus`），写入方包括 Agent Hook（`orbit hook report --harness <id>`）、
+`orbitd` 看门狗与 probe 兜底：
+
+- **零 `board_revision` 变动：** 运行状态遥测绝不修改 `state.md` 与 `events.jsonl`，
+  因此状态刷新不会让看板 CAS 版本号或待投递唤醒失效。
+- **优先级 `ACP > hook > probe`：** `orbit-tui`、`orbit seats` 与 `orbit daemon status` 严格按
+  `ACP`（无头 JSON-RPC 观测）> `Hook`（`orbit hook report`）> `Probe`（会话转录/截屏启发式）仲裁。
+  只要最新观测来自 `ACP` 或 `Hook`，即便 harness 不在 probe 支持列表或同目录存在歧义席位也直接采用。
+  `Daemon` 的 `crashed` / `stalled` 状态在比最近 Hook/ACP 更新时同样生效；经确认的 `Idle`
+  不会因为 `state.md` 写着 `State: running` 而被误改为 `Working`。
+- **状态枚举：** `working`、`blocked`、`idle`、`crashed`、`stalled`
+  （含 `stalled after compact` 细节）。`session_id` 与当前绑定席位不一致的旧状态文件会被忽略。
+- **只读消费方：** `orbit-tui` 对 `.orbit/seat-status/` 保持 100% 纯同步只读（零子进程、零写入）。
+
+### 8.2 唤醒握手状态机
+
+```text
+Pending ──投递──▶ Delivered ──Agent Hook Working/Blocked──▶ Working (acked) ──▶ Idle
+   │                   │
+   │                   └─ 超过 ORBIT_WAKE_ACK_GRACE_SECS 未确认 ─▶ unacked 告警
+   └─ 被合并/取代 ─▶ Superseded（0 字节注入）
+```
+
+- **`Pending`：** 位于 `.orbit/inbox/<role>.jsonl` / effect WAL，按
+  `(task_id, target_role, target_seat)` 合并。
+- **`Delivered`：** 传输层已注入单行唤醒提示，并记录 `pending_ack_ticket_id` / `delivered_at_ms`。
+- **`Working`（已确认）：** Agent 下一次 Hook 上报 `Working`（或 `Blocked`）时清除 `unacked`
+  并记录 `acked_ticket_id`。`Idle` / `stop` / `SessionEnd` / `compact` 上报**不会**确认待确认唤醒。
+- **`Idle`：** 来自 ACP、Hook 或 Probe 的已确认空闲是最终状态，不会因 `state.md` 的
+  `State: running` 被改写；一旦席位报告 `idle`，排队的唤醒会立即投递。
+- **`unacked` 告警：** 唤醒投递后若超过 `ORBIT_WAKE_ACK_GRACE_SECS`（默认 `20` 秒）仍未确认，
+  TUI / CLI 显示 `[unacked wake]`，且**不会重复注入**提示（幂等投递）。
+
+### 8.3 崩溃检测与裸 Shell 保护
+
+- 看门狗同时跟踪 Hook 上报的 Agent PID 与传输层前台进程信息。
+- 当 Agent 进程异常退出（`kill -9`、崩溃）或已知 harness 席位回落到裸 Shell（`zsh` / `bash` /
+  `fish` / `sh`）时，席位转为 `crashed` / `seat_agent_exited`，唤醒通道 fail-closed 到人工决策卡，
+  **绝不自动重试**。
+- 正常交互式 `SessionEnd` / `quit`、新进程启动或 `--replace` 重新绑定都不算崩溃；
+  用同一 `--session` 执行 `bind --replace` 会重置陈旧的 `crashed` 状态与已死 PID。
+- **同窗格重开自动恢复：** 当交互式席位（`rex_block` / `herdr_pane` / `tmux_pane`）的
+  Agent 退出变为 `exited` 后，若在同一绑定窗格内重新打开匹配该 Harness 的 Agent，
+  强句柄 Hook 上报（`orbit hook report`）与 `orbitd` 看门狗都会自动刷新 `.orbit/sessions.json`
+  中的存活 PID（零 `board_revision` 变动）并将 `.orbit/seat-status/` 恢复为 `idle`，
+  无需重新执行 `/bind-task --replace`；裸 Shell（`zsh`/`bash`）或无关命令（如 `vim`）不会误恢复。
+
+### 8.4 压缩后卡死（stalled after compact）检测
+
+- `PreCompact` / `session_before_compact` 保持席位 `working` 并带上 `compact` 标记；
+  `PostCompact` / `session.compacted` / 压缩后的 `SessionStart` 将席位恢复为 `idle` 同时保留 `compact` 标记。
+- 若压缩后的负责人一直空闲、未在 `ORBIT_STALL_DEBOUNCE_SECS`（默认 `20` 秒）内恢复 `working`，
+  看门狗将其标记为 `stalled` 且细节为 `stalled after compact`（需人工恢复，**不自动重试循环**）。
+  新的 `working` 回合会清除该标记。
+- 被延后的唤醒或手动绑定的 `Idle` 席位不会被误判为 stalled。
+
+### 8.5 `pane_too_small` 与延后原因优先级
+
+- `tmux_pane` 在输入框启发式检查之前先检查窗格尺寸：若
+  `width < ORBIT_TMUX_MIN_WIDTH`（默认 `40`）或 `height < ORBIT_TMUX_MIN_HEIGHT`（默认 `8`），
+  唤醒以 `pane_too_small` 原因延后（放大窗格或依赖 Agent Hook）；已确认的 `Hook: Idle`
+  不会被该检查错误覆盖。
+- 软延后原因优先级固定为 **`busy > draft`**：Agent 仍在运行/流式输出时原因记为 `busy`；
+  只有输入框中存在未发送的用户草稿且 Agent 空闲时才记为 `draft`。
 
 延伸阅读：[CLI 命令参考](../reference/cli.md) · [配置文件说明](../reference/configuration.md) · [ACP Always-On 自动唤醒](../guides/acp-always-on.md) · [信任与安全](../reference/security.md)。

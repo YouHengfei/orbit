@@ -562,6 +562,12 @@ pub struct DoctorReport {
     pub broken_links: Vec<String>,
     pub issues: Vec<String>,
     pub warnings: Vec<String>,
+    /// Read-only per-harness hook adapter health for configured harnesses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harness_hooks: Vec<crate::setup::hooks::HarnessHookHealth>,
+    /// Non-fatal hook diagnostics (corrupt JSON, Codex `config.toml` hints).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_warnings: Vec<String>,
 }
 
 /// Strictly read-only repository health check.
@@ -579,6 +585,8 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
         broken_links: Vec::new(),
         issues: Vec::new(),
         warnings: Vec::new(),
+        harness_hooks: Vec::new(),
+        hook_warnings: Vec::new(),
     };
 
     // Check v5 tasks & torn JSONL tails without mutating disk.
@@ -793,6 +801,18 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
                 ));
             }
         }
+    }
+
+    // Read-only harness hook adapter health for configured harnesses (never mutates configs).
+    let global_paths = orbit_core::install::OrbitGlobalPaths::resolve(None);
+    let configured_harnesses = orbit_core::install::load_global_settings()
+        .map(|g| g.harnesses)
+        .unwrap_or_default();
+    if !configured_harnesses.is_empty() {
+        let (harness_hooks, hook_warnings) =
+            crate::setup::hooks::diagnose_hooks(&global_paths, &configured_harnesses);
+        report.harness_hooks = harness_hooks;
+        report.hook_warnings = hook_warnings;
     }
 
     // Warn if an index.sqlite was mistakenly placed inside .orbit/

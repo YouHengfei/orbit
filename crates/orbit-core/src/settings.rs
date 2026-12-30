@@ -237,6 +237,10 @@ pub struct GlobalSettingsV5 {
     pub enable_tui_popup: bool,
     #[serde(default)]
     pub enable_global_router: bool,
+    /// Install non-destructive agent hook/extension adapters during `orbit install` / `orbit update`
+    /// (default `true`; opt out with `--no-hooks`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_agent_hooks: Option<bool>,
     pub updated_at: String,
 }
 
@@ -257,6 +261,7 @@ impl GlobalSettingsV5 {
             skills: Vec::new(),
             enable_tui_popup: false,
             enable_global_router: false,
+            enable_agent_hooks: None,
             updated_at: now_board_timestamp(),
         }
     }

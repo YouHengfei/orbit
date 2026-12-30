@@ -160,6 +160,7 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
     let enable_global_router = prev_settings
         .as_ref()
         .is_some_and(|s| s.enable_global_router);
+    let prev_enable_agent_hooks = prev_settings.as_ref().and_then(|s| s.enable_agent_hooks);
     let prev_lang = prev_settings.and_then(|s| s.language);
 
     let install_report = install_global(InstallGlobalRequest {
@@ -169,6 +170,7 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
         skills: skills.clone(),
         enable_tui_popup,
         enable_global_router,
+        enable_agent_hooks: prev_enable_agent_hooks,
         save_acp_harnesses: false,
         language: prev_lang,
         default_transport: None,

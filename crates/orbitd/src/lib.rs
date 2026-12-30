@@ -16,6 +16,7 @@ pub mod hooks;
 pub mod lanes;
 pub mod remote;
 pub mod transport;
+mod watchdog;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -95,6 +96,12 @@ pub struct DaemonStatusReport {
     pub inbox_errors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_wakes: Vec<DeferredWakeSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unacked_wakes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crashed_seats: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_seats: Option<usize>,
     pub total_effects: usize,
 }
 
@@ -139,17 +146,58 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
         }
     }
 
-    let active_task_ids: std::collections::HashSet<String> = ro
+    use orbit_core::v5::seat_status::{SeatRuntimeState, list_seat_statuses};
+    let mut unacked = 0;
+    let mut crashed = 0;
+    let mut stalled = 0;
+    let mut live = BTreeMap::new();
+    let mut active_task_ids = std::collections::HashSet::new();
+    for task in ro
         .list_tasks(false)
         .unwrap_or_default()
         .into_iter()
         .filter(|t| !t.state.is_terminal())
-        .map(|t| t.task_id)
-        .collect();
+    {
+        for s in list_seat_statuses(&canonical, &task.task_id).unwrap_or_default() {
+            let Some(seat) = task
+                .seats
+                .get(&s.seat_key)
+                .filter(|seat| seat.session_id == s.session_id)
+            else {
+                continue;
+            };
+            unacked += usize::from(s.unacked);
+            crashed += usize::from(s.state == SeatRuntimeState::Crashed);
+            stalled += usize::from(s.state == SeatRuntimeState::Stalled);
+            if let Some(d) = s.deferred
+                && latest
+                    .get(&d.ticket_id)
+                    .is_none_or(|r| r.status == EffectStatus::Deferred && r.task_id == task.task_id)
+            {
+                live.insert(
+                    d.ticket_id.clone(),
+                    DeferredWakeSummary {
+                        ticket_id: d.ticket_id,
+                        task_id: task.task_id.clone(),
+                        target_role: seat.role.clone(),
+                        transport: seat.transport.clone().unwrap_or_default(),
+                        reason: d.reason,
+                        detail: d.detail,
+                        deferred_since_ms: Some(d.deferred_since_ms),
+                        next_retry_at_ms: Some(d.next_retry_at_ms),
+                        consecutive_defers: Some(d.consecutive_defers),
+                    },
+                );
+            }
+        }
+        active_task_ids.insert(task.task_id);
+    }
     let mut deferred_wakes: Vec<DeferredWakeSummary> = latest
         .values()
         .filter(|rec| {
-            rec.status == EffectStatus::Deferred && active_task_ids.contains(&rec.task_id)
+            rec.status == EffectStatus::Deferred
+                && active_task_ids.contains(&rec.task_id)
+                && !live.contains_key(&rec.ticket_id)
         })
         .map(|rec| DeferredWakeSummary {
             ticket_id: rec.ticket_id.clone(),
@@ -166,6 +214,7 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
             detail: rec.detail.clone(),
         })
         .collect();
+    deferred_wakes.extend(live.into_values());
     deferred_wakes.sort_by(|a, b| {
         a.task_id
             .cmp(&b.task_id)
@@ -182,6 +231,9 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
         pending_inbox_by_role,
         inbox_errors,
         deferred_wakes,
+        unacked_wakes: (unacked > 0).then_some(unacked),
+        crashed_seats: (crashed > 0).then_some(crashed),
+        stalled_seats: (stalled > 0).then_some(stalled),
         total_effects: effects.len(),
     })
 }
@@ -404,6 +456,80 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn runtime_counts_and_deferral_require_current_session() {
+        use orbit_core::{
+            storage::CreateTaskRequest,
+            v5::{
+                seat_status::{
+                    LiveDeferralState, SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource,
+                    write_seat_status,
+                },
+                sessions::{BindRoleRequest, bind_role},
+            },
+        };
+        let root = temp_root("runtime");
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("demo", "runtime", "planner/p"))
+            .unwrap();
+        let seat = bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "demo".into(),
+                role: "executor".into(),
+                session_id: "executor/a".into(),
+                pid: None,
+                transport: Default::default(),
+                acp_session_id: None,
+                model: None,
+                harness: None,
+                cwd: None,
+                host: None,
+                thinking: None,
+                handle: None,
+                replace: false,
+                liveness_override: None,
+            },
+            2.0,
+        )
+        .unwrap();
+        let mut s = SeatRuntimeStatus::new(
+            &seat,
+            SeatRuntimeState::Stalled,
+            SeatStatusSource::Daemon,
+            10,
+        );
+        s.unacked = true;
+        s.deferred = Some(LiveDeferralState {
+            ticket_id: "w".into(),
+            reason: "busy".into(),
+            detail: "live".into(),
+            deferred_since_ms: 1,
+            next_retry_at_ms: 12345,
+            consecutive_defers: 10,
+        });
+        write_seat_status(&root, &s).unwrap();
+        let report = daemon_status(&root).unwrap();
+        assert_eq!(report.unacked_wakes, Some(1));
+        assert_eq!(report.stalled_seats, Some(1));
+        assert_eq!(report.deferred_wakes[0].next_retry_at_ms, Some(12345));
+        s.state = SeatRuntimeState::Crashed;
+        write_seat_status(&root, &s).unwrap();
+        assert_eq!(daemon_status(&root).unwrap().crashed_seats, Some(1));
+        s.session_id = "executor/replaced".into();
+        write_seat_status(&root, &s).unwrap();
+        let raw = serde_json::to_value(daemon_status(&root).unwrap()).unwrap();
+        for field in [
+            "crashed_seats",
+            "stalled_seats",
+            "unacked_wakes",
+            "deferred_wakes",
+        ] {
+            assert!(raw.get(field).is_none())
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

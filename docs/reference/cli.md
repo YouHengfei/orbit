@@ -11,7 +11,7 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | Command | What it does | Example |
 |---|---|---|
 | `orbit` *(bare)* | Print a workspace summary (inside an Orbit repo) or quick-start card (in an empty dir) | `orbit` |
-| `orbit install --global` | Interactive EN/ZH guided installer (`--yes`, `--profile full\|core\|minimal`, `--skills`, `--harnesses`, `--lang en\|zh`, `--dry-run`) | `orbit install --global` |
+| `orbit install --global` | Interactive EN/ZH guided installer (`--yes`, `--profile full\|core\|minimal`, `--skills`, `--harnesses`, `--lang en\|zh`, `--dry-run`, `--no-hooks` to skip agent hook adapters) | `orbit install --global` |
 | `orbit init` | Initialize `ORBIT.md` and `.orbit/` in any Git repo, linked worktree, or plain folder (`--vendor` adds Python `coord.py`) | `orbit init` |
 | `orbit update` | SHA256SUMS-verified online (or `--source-dir`) self-update with `CHANGELOG.md` delta (`--dry-run` / `--apply` / `--yes`) | `orbit update` |
 | `orbit uninstall` | Safe-by-default global or `--repo` uninstall (preserves `~/.config/orbit/` & repo `.orbit/tasks/` unless `--purge` / `--purge-tasks`) | `orbit uninstall --dry-run` |
@@ -65,7 +65,8 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | `orbit acp config` | View/set default ACP model/thinking profiles and Live tab settings (`--live-thoughts`, `--live-history`) |
 | `orbit acp logs --task <id>` | Print coalesced ACP live transcript blocks from `acp_events.jsonl` |
 | `orbit role list\|show\|register\|retire\|restore` | Inspect and manage the 4-layer `ROLE.md` registry (built-ins `planner`, `executor`, `reviewer`, `tracker`, `solo` + `--scope global\|repo\|task` custom roles, `--task <id>` for task scope) |
-| `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--role`, `--slot <name>` for multi-seat `<role>:<slot>`, `--notify` to ping a live planner on join, `--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`) |
+| `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--role`, `--slot <name>` for multi-seat `<role>:<slot>`, `--notify` to ping a live planner on join, `--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`). `orbit seats` is strictly read-only and merges `.orbit/seat-status/` runtime state (`ACP > hook > probe`): JSON adds skip-if-none `runtime_state`, `runtime_source`, `last_event`, `unacked`, and `runtime_detail`; text shows concise badges such as `[live · working]`, `[live · stalled (compact)]`, `[crashed]`, `[unacked]` |
+| `orbit hook report --harness <id>` | Single Rust SSOT hook consumer (stdin JSON payload or `--event`/`--state`/`--detail`/`--pid`/`--agent-session-id`/`--cwd`/`--handle`; harnesses `antigravity`/`agy`, `pi`, `codex`, `claude-code`, `opencode`). Writes volatile `.orbit/seat-status/<task_id>/<seat>.json` with zero `board_revision` churn; antigravity always prints `{}` |
 | `orbit seat retire` | Safely retire a seat (`--task`, `--seat <role\|role:slot>`): cancels queued wakes, blocks stale `Next` / active claims unless `--next` / `--release-claims` / `--force` |
 | `orbit mode` | Configure `auto-wake` (default; `always-on` accepted as alias) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` (`--by` optional, defaults to `human`) |
 | `orbit wake` | Explicitly enqueue a wake for a bound role (`--force` bypasses soft draft/busy deferrals while keeping policy & seat checks) |
@@ -79,3 +80,23 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | Command | Purpose |
 |---|---|
 | `orbit tui` | Launch the 4-tab Ratatui cockpit (`--theme terminal\|gray\|dark\|light`, `--ascii`, `--task <id>`, `--readonly`) |
+
+---
+
+## Seat Status, Hooks & Tuning Environment Variables
+
+### `orbit hook report` & unified seat status
+
+- `orbit hook report --harness <antigravity|pi|codex|claude-code|opencode> [--pid <pid>] [--event <name>] [--state working|blocked|idle|exited] [--detail <text>] [--cwd <dir>] [--handle <handle>]` reads an optional native JSON payload from stdin and updates the bound seat's volatile runtime snapshot under `.orbit/seat-status/<task_id>/<seat_key>.json` (`state`, `source`, `last_event`, `unacked`, `deferred`) without touching `state.md` / `board_revision`.
+- Consumers (`orbit tui`, `orbit seats`, `orbit daemon status`) arbitrate per seat with strict precedence **`ACP > hook > probe`**. Verified `idle` is preserved; `stalled` (`stalled after compact`), `crashed`, and `unacked` wake warnings are surfaced directly.
+- `orbit doctor` is read-only and reports per-harness hook health (`harness_hooks`: `installed` / `missing` / `unmanaged` / `invalid`) plus non-fatal `hook_warnings` (corrupt JSON configs, Codex `config.toml` `hooks = false` / pending `/hooks` trust).
+- Hook adapters are installed non-destructively by `orbit install --global` / `orbit update` (opt out with `--no-hooks`, persisted as `enable_agent_hooks: false` in `~/.config/orbit/settings.json`) and removed cleanly by `orbit uninstall`.
+
+### Tuning environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ORBIT_WAKE_ACK_GRACE_SECS` | `20` | Unacknowledged-wake (`unacked`) grace window after delivery |
+| `ORBIT_STALL_DEBOUNCE_SECS` | `20` | Idle time after compaction before `stalled after compact` |
+| `ORBIT_TMUX_MIN_WIDTH` | `40` | Minimum `tmux` pane width before `pane_too_small` deferral |
+| `ORBIT_TMUX_MIN_HEIGHT` | `8` | Minimum `tmux` pane height before `pane_too_small` deferral |

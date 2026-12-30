@@ -1,8 +1,14 @@
 use super::*;
+use orbit_core::v5::seat_status::{
+    SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, list_seat_statuses,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleActivity {
     Working,
+    Blocked,
+    Stalled,
+    Crashed,
     Review,
     Queued,
     Idle,
@@ -15,6 +21,9 @@ impl RoleActivity {
     pub fn label(self) -> &'static str {
         match self {
             Self::Working => "working",
+            Self::Blocked => "blocked",
+            Self::Stalled => "stalled",
+            Self::Crashed => "crashed",
             Self::Review => "review",
             Self::Queued => "queued",
             Self::Idle => "idle",
@@ -99,14 +108,19 @@ impl DeferredWakeInfo {
     }
 }
 
+type RuntimeIndex = std::sync::Arc<BTreeMap<String, Vec<SeatRuntimeStatus>>>;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveRuntimeState {
+    /// Shared across tasks and the Live sidebar for one refresh.
+    pub seat_reports: RuntimeIndex,
     pub daemon_running: bool,
     pub daemon_pid: Option<u32>,
+    pub seat_status_detail: BTreeMap<String, SeatRuntimeStatus>,
     pub role_activity: BTreeMap<String, RoleActivity>,
     pub pending_inbox: BTreeMap<String, usize>,
     pub deferred_wakes: BTreeMap<String, DeferredWakeInfo>,
-    /// Repo-wide active deferred wakes keyed by `(task_id, role)` for multi-task Live views.
+    /// Repo-wide active deferred wakes keyed by `(task_id, role or seat)` for multi-task Live views.
     pub all_deferred_wakes: BTreeMap<(String, String), DeferredWakeInfo>,
     pub in_flight_roles: Vec<String>,
     pub waiting_user_roles: Vec<String>,
@@ -114,6 +128,15 @@ pub struct LiveRuntimeState {
 }
 
 impl LiveRuntimeState {
+    pub fn attention(&self) -> Option<RoleActivity> {
+        [
+            RoleActivity::Crashed,
+            RoleActivity::Stalled,
+            RoleActivity::Blocked,
+        ]
+        .into_iter()
+        .find(|a| self.role_activity.values().any(|v| v == a))
+    }
     pub fn is_any_role_working(&self) -> bool {
         self.role_activity
             .values()
@@ -122,6 +145,10 @@ impl LiveRuntimeState {
     }
 
     pub fn is_any_role_waiting_user(&self) -> bool {
+        self.needs_review() || self.attention().is_some()
+    }
+
+    pub fn needs_review(&self) -> bool {
         self.role_activity
             .values()
             .any(|a| *a == RoleActivity::Review)
@@ -132,6 +159,8 @@ impl LiveRuntimeState {
 /// Repo-wide daemon + inbox snapshot read once per sync tick and shared across all tasks.
 #[derive(Debug, Clone, Default)]
 pub struct DaemonRuntimeSnapshot {
+    /// Shared across tasks and the Live sidebar for one refresh.
+    pub seat_reports: RuntimeIndex,
     pub daemon_running: bool,
     pub daemon_pid: Option<u32>,
     /// `ticket_id -> (task_id, target_role, latest_status)`
@@ -304,6 +333,13 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
         Err(e) => snap.inbox_errors.push(format!("storage: {e}")),
     }
 
+    let mut reports = BTreeMap::new();
+    for seat in load_all_sessions(root) {
+        reports
+            .entry(seat.task_id)
+            .or_insert_with_key(|tid| list_seat_statuses(root, tid).unwrap_or_default());
+    }
+    snap.seat_reports = reports.into();
     snap
 }
 
@@ -367,6 +403,123 @@ pub(super) fn unclaimed_fallback_bucket(
     }
 }
 
+// The writer arbitrates ACP vs hook and sequence-checks watchdog transitions.
+// Never revive a replaced session, or let a probe-only delivery stamp hide a transcript.
+pub(crate) fn runtime_activity(s: &SeatRuntimeStatus, now: u64) -> Option<RoleActivity> {
+    if s.source == SeatStatusSource::Daemon {
+        return match s.state {
+            SeatRuntimeState::Crashed => Some(RoleActivity::Crashed),
+            SeatRuntimeState::Stalled => Some(RoleActivity::Stalled),
+            _ => None,
+        };
+    }
+    let ttl = std::env::var("ORBIT_SEAT_STATUS_STALE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(600);
+    if now.saturating_sub(s.updated_at_ms) > ttl.saturating_mul(1000)
+        || (s.source == SeatStatusSource::Probe && s.last_event.is_empty())
+    {
+        return None;
+    }
+    Some(match s.state {
+        SeatRuntimeState::Working => RoleActivity::Working,
+        SeatRuntimeState::Blocked => RoleActivity::Blocked,
+        SeatRuntimeState::Idle => RoleActivity::Idle,
+        SeatRuntimeState::Stalled => RoleActivity::Stalled,
+        SeatRuntimeState::Crashed => RoleActivity::Crashed,
+    })
+}
+
+fn with_transcript(
+    direct: Option<RoleActivity>,
+    agy_permission: bool,
+    probe: impl FnOnce() -> HarnessTurnState,
+) -> Option<RoleActivity> {
+    if direct.is_some() && !agy_permission {
+        return direct;
+    }
+    match probe() {
+        HarnessTurnState::WaitingUser => Some(RoleActivity::Review),
+        HarnessTurnState::Working => Some(RoleActivity::Working),
+        HarnessTurnState::Idle if !agy_permission => Some(RoleActivity::Idle),
+        _ => direct,
+    }
+}
+
+fn merge_seat_status(rt: &mut LiveRuntimeState, s: SeatRuntimeStatus) {
+    if let Some(d) = &s.deferred
+        && !rt.settled_tickets.contains(&d.ticket_id)
+    {
+        let role = s
+            .seat_key
+            .split(':')
+            .next()
+            .unwrap_or(&s.seat_key)
+            .to_owned();
+        let dw = DeferredWakeInfo {
+            ticket_id: d.ticket_id.clone(),
+            task_id: s.task_id.clone(),
+            target_role: role.clone(),
+            target_seat: Some(s.session_id.clone()),
+            reason: d.reason.clone(),
+            detail: d.detail.clone(),
+            deferred_since_ms: Some(d.deferred_since_ms),
+            next_retry_at_ms: Some(d.next_retry_at_ms),
+            consecutive_defers: Some(d.consecutive_defers),
+        };
+        rt.deferred_wakes.retain(|_, v| v.ticket_id != d.ticket_id);
+        rt.deferred_wakes.insert(s.seat_key.clone(), dw.clone());
+        for key in [role, s.seat_key.clone()] {
+            let k = (s.task_id.clone(), key);
+            if rt
+                .all_deferred_wakes
+                .get(&k)
+                .is_none_or(|v| v.ticket_id == d.ticket_id || v.sort_key() <= dw.sort_key())
+            {
+                rt.all_deferred_wakes.insert(k, dw.clone());
+            }
+        }
+    }
+    rt.seat_status_detail.insert(s.seat_key.clone(), s);
+}
+
+pub(crate) fn background_runtime(
+    tid: &str,
+    seats: &[&SessionRecord],
+    selected: &LiveRuntimeState,
+) -> LiveRuntimeState {
+    let mut rt = LiveRuntimeState {
+        daemon_running: selected.daemon_running,
+        daemon_pid: selected.daemon_pid,
+        settled_tickets: selected.settled_tickets.clone(),
+        ..Default::default()
+    };
+    let now = orbit_core::v5::acp_events::now_epoch_ms();
+    for s in selected.seat_reports.get(tid).into_iter().flatten() {
+        if let Some(seat) = seats
+            .iter()
+            .find(|seat| seat.session_id == s.session_id && seat.seat_key() == s.seat_key)
+        {
+            let activity = match runtime_activity(s, now) {
+                Some(a @ (RoleActivity::Crashed | RoleActivity::Stalled)) => a,
+                _ if seat.liveness == LivenessState::Exited => RoleActivity::Exited,
+                a => a.unwrap_or(RoleActivity::Idle),
+            };
+            rt.role_activity.insert(s.seat_key.clone(), activity);
+            merge_seat_status(&mut rt, s.clone());
+        }
+    }
+    for (key, d) in &selected.all_deferred_wakes {
+        if key.0 == tid {
+            rt.all_deferred_wakes
+                .entry(key.clone())
+                .or_insert_with(|| d.clone());
+        }
+    }
+    rt
+}
+
 /// Strictly read-only live runtime probe (`<1ms`) for a single task, reusing a pre-loaded
 /// [`DaemonRuntimeSnapshot`], repo-wide `all_claimed_sids`, and `ambiguous_unclaimed_buckets`.
 pub fn compute_task_live_runtime(
@@ -379,6 +532,7 @@ pub fn compute_task_live_runtime(
     ambiguous_unclaimed_buckets: &HashSet<String>,
 ) -> LiveRuntimeState {
     let mut rt = LiveRuntimeState {
+        seat_reports: daemon.seat_reports.clone(),
         daemon_running: daemon.daemon_running,
         daemon_pid: daemon.daemon_pid,
         settled_tickets: daemon.settled_tickets.clone(),
@@ -433,41 +587,82 @@ pub fn compute_task_live_runtime(
         in_flight_roles.remove(&sender_role);
     }
 
-    // Probe local harness session transcript files (Antigravity `transcript.jsonl`, Pi session
-    // `.jsonl`, Claude Code `.jsonl`) for non-exited seats — using exact `acp_session_id` even
-    // when OS PID liveness is `Unverifiable` (e.g. `rex_block`/`herdr_pane`/`tmux_pane` bound
-    // inside a sandbox), or unclaimed fallback for `Live` seats when unambiguous.
-    let mut transcript_states: BTreeMap<String, HarnessTurnState> = BTreeMap::new();
-    let mut waiting_user_roles: HashSet<String> = HashSet::new();
-    for seat in sessions {
-        if seat.liveness == LivenessState::Exited {
-            continue;
-        }
-        let t_state = probe_harness_session_state_scoped(
-            seat,
-            all_claimed_sids,
-            ambiguous_unclaimed_buckets,
-            Some(root),
-        );
-        let role_key = seat.seat_key();
-        transcript_states.insert(role_key.clone(), t_state);
-        if role_key != seat.role {
-            transcript_states
-                .entry(seat.role.clone())
-                .or_insert(t_state);
-        }
-        match t_state {
-            HarnessTurnState::Working => {
-                in_flight_roles.insert(role_key);
+    if let Some(tid) = task_id
+        && !v5.is_some_and(|t| t.state.is_terminal())
+    {
+        let reports = daemon
+            .seat_reports
+            .get(tid)
+            .cloned()
+            .unwrap_or_else(|| list_seat_statuses(root, tid).unwrap_or_default());
+        for mut s in reports {
+            if s.deferred.as_ref().is_some_and(|d| {
+                daemon
+                    .ticket_latest_status
+                    .get(&d.ticket_id)
+                    .is_some_and(|(task, _, state)| task != tid || state != "deferred")
+            }) {
+                s.deferred = None;
             }
-            HarnessTurnState::WaitingUser => {
-                in_flight_roles.remove(&role_key);
-                in_flight_roles.remove(&seat.role);
-                waiting_user_roles.insert(role_key);
+            let bound = sessions
+                .iter()
+                .find(|seat| seat.task_id == tid && seat.seat_key() == s.seat_key)
+                .map(|seat| &seat.session_id)
+                .or_else(|| v5?.seats.get(&s.seat_key).map(|seat| &seat.session_id));
+            if bound == Some(&s.session_id) {
+                merge_seat_status(&mut rt, s)
             }
-            HarnessTurnState::Idle | HarnessTurnState::Unavailable => {}
         }
     }
+    let now = orbit_core::v5::acp_events::now_epoch_ms();
+    let mut verified: BTreeMap<_, _> = rt
+        .seat_status_detail
+        .iter()
+        .filter_map(|(key, s)| runtime_activity(s, now).map(|a| (key.clone(), a)))
+        .collect();
+    let mut waiting_user_roles = HashSet::new();
+    for seat in sessions {
+        let key = seat.seat_key();
+        let direct = verified.get(&key).copied();
+        let agy_permission = direct == Some(RoleActivity::Working)
+            && rt.seat_status_detail.get(&key).is_some_and(|st| {
+                st.source == SeatStatusSource::Hook
+                    && matches!(
+                        seat.harness.as_deref().unwrap_or(st.harness.as_str()),
+                        "antigravity" | "agy"
+                    )
+            });
+        if seat.liveness != LivenessState::Exited
+            && let Some(a) = with_transcript(direct, agy_permission, || {
+                probe_harness_session_state_scoped(
+                    seat,
+                    all_claimed_sids,
+                    ambiguous_unclaimed_buckets,
+                    Some(root),
+                )
+            })
+        {
+            verified.insert(key.clone(), a);
+        }
+        if let Some(activity) = verified.get(&key) {
+            if *activity == RoleActivity::Working && seat.liveness != LivenessState::Exited {
+                in_flight_roles.insert(key.clone());
+            } else {
+                in_flight_roles.remove(&key);
+            }
+            if *activity == RoleActivity::Review {
+                waiting_user_roles.insert(key);
+            }
+        }
+    }
+    // A role-level journal entry cannot overrule verified slotted seats.
+    in_flight_roles.retain(|key| {
+        !sessions.iter().any(|s| s.role == *key && s.slot.is_some())
+            || sessions
+                .iter()
+                .any(|s| s.role == *key && !verified.contains_key(&s.seat_key()))
+            || verified.get(key) == Some(&RoleActivity::Working)
+    });
 
     // Any role blocked on a pending ACP permission Decision Card is waiting for human approval
     // (`RoleActivity::Review`), NOT actively working — even though `effects.jsonl` keeps the
@@ -523,7 +718,11 @@ pub fn compute_task_live_runtime(
     // Derive live activity per role/seat combining OS PID liveness, local transcript state,
     // daemon effects, inbox & task state.
     let task_running = v5.is_some_and(|t| t.state == WorkState::Running);
-    let next_role_hint = v5.map(|t| t.next.to_ascii_lowercase()).unwrap_or_default();
+    let next_role_hint = v5
+        .and_then(|t| t.next.split_whitespace().next())
+        .unwrap_or_default()
+        .trim_end_matches(':')
+        .to_ascii_lowercase();
 
     for role in &role_keys {
         let base_role = role.split(':').next().unwrap_or(role.as_str());
@@ -534,11 +733,7 @@ pub fn compute_task_live_runtime(
         } else {
             seat_fb.map(|s| s.liveness)
         };
-        let t_state = transcript_states
-            .get(role)
-            .or_else(|| transcript_states.get(base_role))
-            .copied()
-            .unwrap_or(HarnessTurnState::Unavailable);
+
         let owns_running_slice = v5.is_some_and(|t| {
             t.slices.iter().any(|s| {
                 s.state == WorkState::Running
@@ -547,71 +742,30 @@ pub fn compute_task_live_runtime(
                     })
             })
         });
-        let owns_running_next = task_running && next_role_hint.starts_with(role.as_str());
+        let owns_running_next = task_running
+            && (next_role_hint == *role
+                || live_rec.is_some_and(|s| s.session_id.eq_ignore_ascii_case(&next_role_hint)));
         let pending = rt.pending_inbox.get(role).copied().unwrap_or(0);
         let is_in_flight = in_flight_roles.contains(role) || in_flight_roles.contains(base_role);
 
         let is_waiting_user =
             waiting_user_roles.contains(role) || waiting_user_roles.contains(base_role);
-        let activity = match liveness {
-            None => RoleActivity::Unbound,
-            Some(LivenessState::Exited) => RoleActivity::Exited,
-            Some(LivenessState::Unverifiable) => {
-                if is_waiting_user {
-                    RoleActivity::Review
-                } else {
-                    match t_state {
-                        HarnessTurnState::WaitingUser => RoleActivity::Review,
-                        HarnessTurnState::Working => RoleActivity::Working,
-                        HarnessTurnState::Idle => {
-                            if is_in_flight {
-                                RoleActivity::Working
-                            } else if pending > 0 {
-                                RoleActivity::Queued
-                            } else {
-                                RoleActivity::Idle
-                            }
-                        }
-                        HarnessTurnState::Unavailable => {
-                            if is_in_flight {
-                                RoleActivity::Working
-                            } else if pending > 0 {
-                                RoleActivity::Queued
-                            } else {
-                                RoleActivity::Unverifiable
-                            }
-                        }
-                    }
-                }
+        let observed = verified.get(role).copied();
+        let activity = match (liveness, observed) {
+            (None, _) => RoleActivity::Unbound,
+            (_, Some(a @ (RoleActivity::Crashed | RoleActivity::Stalled))) => a,
+            (Some(LivenessState::Exited), _) => RoleActivity::Exited,
+            _ if is_waiting_user => RoleActivity::Review,
+            (_, Some(RoleActivity::Idle)) if is_in_flight => RoleActivity::Working,
+            (_, Some(RoleActivity::Idle)) if pending > 0 => RoleActivity::Queued,
+            (_, Some(a)) => a,
+            _ if is_in_flight => RoleActivity::Working,
+            (Some(LivenessState::Live), _) if owns_running_slice || owns_running_next => {
+                RoleActivity::Working
             }
-            Some(LivenessState::Live) => {
-                if is_waiting_user {
-                    RoleActivity::Review
-                } else {
-                    match t_state {
-                        HarnessTurnState::WaitingUser => RoleActivity::Review,
-                        HarnessTurnState::Working => RoleActivity::Working,
-                        HarnessTurnState::Idle => {
-                            if is_in_flight {
-                                RoleActivity::Working
-                            } else if pending > 0 {
-                                RoleActivity::Queued
-                            } else {
-                                RoleActivity::Idle
-                            }
-                        }
-                        HarnessTurnState::Unavailable => {
-                            if is_in_flight || owns_running_slice || owns_running_next {
-                                RoleActivity::Working
-                            } else if pending > 0 {
-                                RoleActivity::Queued
-                            } else {
-                                RoleActivity::Idle
-                            }
-                        }
-                    }
-                }
-            }
+            _ if pending > 0 => RoleActivity::Queued,
+            (Some(LivenessState::Unverifiable), _) => RoleActivity::Unverifiable,
+            (Some(LivenessState::Live), _) => RoleActivity::Idle,
         };
         rt.role_activity.insert(role.clone(), activity);
     }
@@ -620,7 +774,10 @@ pub fn compute_task_live_runtime(
     // slotted seats (`<role>:<slot>`) so Live-tab role groups never falsely render `Unbound`.
     let activity_rank = |a: RoleActivity| -> u8 {
         match a {
-            RoleActivity::Working => 6,
+            RoleActivity::Working => 9,
+            RoleActivity::Crashed => 8,
+            RoleActivity::Stalled => 7,
+            RoleActivity::Blocked => 6,
             RoleActivity::Review => 5,
             RoleActivity::Queued => 4,
             RoleActivity::Idle => 3,
@@ -642,7 +799,9 @@ pub fn compute_task_live_runtime(
                 .get(base)
                 .copied()
                 .unwrap_or(RoleActivity::Unbound);
-            if activity_rank(act) > activity_rank(cur) {
+            if !sessions.iter().any(|s| s.seat_key() == base)
+                && activity_rank(act) > activity_rank(cur)
+            {
                 rt.role_activity.insert(base.to_string(), act);
             }
         }
@@ -762,4 +921,167 @@ fn last_handoff_actor_role(root: &Path, task_id: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use orbit_core::{
+        storage::CreateTaskRequest,
+        v5::{
+            acp_events::now_epoch_ms,
+            seat_status::{LiveDeferralState, upsert_seat_status, write_seat_status},
+            sessions::{BindRoleRequest, TransportKind, bind_role},
+        },
+    };
+
+    #[test]
+    fn runtime_separates_slots_and_overrides_frozen_countdowns() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-seat-ui-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("demo", "runtime", "planner/p"))
+            .unwrap();
+        let seats = ["a", "b"].map(|slot| {
+            bind_role(
+                &root,
+                BindRoleRequest {
+                    task_id: "demo".into(),
+                    role: format!("executor:{slot}"),
+                    session_id: format!("executor/{slot}"),
+                    transport: TransportKind::TmuxPane,
+                    harness: Some("codex".into()),
+                    pid: Some(std::process::id()),
+                    cwd: Some(root.display().to_string()),
+                    handle: None,
+                    host: None,
+                    acp_session_id: None,
+                    model: None,
+                    thinking: None,
+                    replace: false,
+                    liveness_override: None,
+                },
+                2.0,
+            )
+            .unwrap()
+        });
+        let mut task = db.get_task("demo").unwrap();
+        let now = now_epoch_ms();
+        let mut a = SeatRuntimeStatus::new(
+            &seats[0],
+            SeatRuntimeState::Working,
+            SeatStatusSource::Hook,
+            now,
+        );
+        let mut b = SeatRuntimeStatus::new(
+            &seats[1],
+            SeatRuntimeState::Idle,
+            SeatStatusSource::Hook,
+            now,
+        );
+        a.deferred = Some(LiveDeferralState {
+            ticket_id: "ticket".into(),
+            reason: "busy".into(),
+            detail: "busy".into(),
+            deferred_since_ms: now - 30000,
+            next_retry_at_ms: now + 3000,
+            consecutive_defers: 10,
+        });
+        write_seat_status(&root, &a).unwrap();
+        write_seat_status(&root, &b).unwrap();
+        let mut daemon = DaemonRuntimeSnapshot {
+            daemon_running: true,
+            ..Default::default()
+        };
+        daemon.deferred_by_ticket.insert(
+            "ticket".into(),
+            DeferredWakeInfo {
+                ticket_id: "ticket".into(),
+                task_id: "demo".into(),
+                target_role: "executor".into(),
+                target_seat: Some(seats[0].session_id.clone()),
+                reason: "busy".into(),
+                detail: String::new(),
+                deferred_since_ms: Some(now - 30000),
+                next_retry_at_ms: Some(now - 5000),
+                consecutive_defers: Some(1),
+            },
+        );
+        let snapshot = |task: &TaskStateV5| {
+            compute_task_live_runtime(
+                &root,
+                Some("demo"),
+                Some(task),
+                &seats,
+                &daemon,
+                &HashSet::new(),
+                &HashSet::from(["codex".into()]),
+            )
+        };
+        let rt = snapshot(&task);
+        assert_eq!(rt.role_activity["executor:a"], RoleActivity::Working);
+        assert_eq!(rt.role_activity["executor:b"], RoleActivity::Idle);
+        assert_eq!(rt.role_activity["executor"], RoleActivity::Working);
+        assert_eq!(
+            rt.deferred_wakes["executor:a"].compact_label(now, true, false),
+            "deferred (busy) · retry in 3s"
+        );
+        assert_eq!(
+            rt.all_deferred_wakes[&("demo".into(), "executor".into())].consecutive_defers,
+            Some(10)
+        );
+        task.next = "executor:b — run".into();
+        task.state = WorkState::Running;
+        assert_eq!(
+            snapshot(&task).role_activity["executor:b"],
+            RoleActivity::Idle
+        );
+        a.source = SeatStatusSource::Acp;
+        a.state = SeatRuntimeState::Blocked;
+        assert!(upsert_seat_status(&root, a.clone()).unwrap());
+        a.source = SeatStatusSource::Hook;
+        a.state = SeatRuntimeState::Working;
+        assert!(!upsert_seat_status(&root, a).unwrap());
+        assert_eq!(
+            snapshot(&task).role_activity["executor:a"],
+            RoleActivity::Blocked
+        );
+        let direct = runtime_activity(&b, now);
+        assert_eq!(
+            with_transcript(direct, false, || panic!("fresh hook must bypass probe")),
+            Some(RoleActivity::Idle)
+        );
+        b.updated_at_ms = 0;
+        assert_eq!(
+            with_transcript(runtime_activity(&b, now), false, || {
+                HarnessTurnState::Working
+            }),
+            Some(RoleActivity::Working)
+        );
+        assert_eq!(
+            with_transcript(Some(RoleActivity::Working), true, || {
+                HarnessTurnState::WaitingUser
+            }),
+            Some(RoleActivity::Review)
+        );
+        b.session_id = "executor/old".into();
+        b.state = SeatRuntimeState::Crashed;
+        b.source = SeatStatusSource::Daemon;
+        write_seat_status(&root, &b).unwrap();
+        assert!(
+            !snapshot(&task)
+                .seat_status_detail
+                .contains_key("executor:b")
+        );
+        assert_eq!(
+            db.get_task("demo").unwrap().board_revision,
+            task.board_revision
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

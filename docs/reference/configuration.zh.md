@@ -64,6 +64,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
   ],
   "enable_tui_popup": false,
   "enable_global_router": true,
+  "enable_agent_hooks": true,
   "updated_at": "2026-12-25 22:00"
 }
 ```
@@ -76,6 +77,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 - **`transport`**：唤醒传输协议配置（`default`、`fallback_order` 以及各后端 `backends.<name>.{enabled, bin, socket}`）。可在安装向导配置（`orbit install --global --transport <backend>`），或随时通过 `orbit transport use` / `orbit transport config` / `orbit transport doctor` 管理。交互式终端席位（`herdr_pane`、`rex_block`、`tmux_pane`）支持 `orbit watch` 同会话实时观察；无头 ACP 席位（`acp`）通过 stdio JSON-RPC 运行并在 `orbit tui` `Live` 监控。
 - **`live_history_lines` / `live_show_thoughts`**：`orbit tui` Live 标签内存保留行数（`50..=10000`，默认 `500`）与默认是否展开 `[THOUGHT]`。
 - **`enable_global_router`**：安装 ~28 词条件全局路由，仅在存在 `ORBIT.md` 的仓库中生效。
+- **`enable_agent_hooks`**：默认 `true`（传 `orbit install --global --no-hooks` 设为 `false`，并在 `orbit update` 与 `--refresh` 间持久保留）。为所选 `harnesses`（`antigravity`、`pi`、`codex`、`claude-code`、`opencode`）非破坏性安装席位状态 Hook/扩展适配器，绝不触碰已有用户/Herdr/Orca Hook 或 `~/.codex/config.toml`；由 `orbit uninstall` 干净移除、`orbit doctor` 只读体检。
 - **历史字段 `enable_local_index`**：已随 SQLite 查询缓存一并移除。仍包含该字段的旧 `settings.json` 可正常读取（该字段被忽略），下次保存时不再写入。
 
 ---
@@ -93,6 +95,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 | **`.orbit/install-manifest.json`** | Schema v3 仓库安装清单 |
 | **`.orbit/project-profile.md`** *（可选）* | 仓库画像与 `<!-- orbit:learned:start/end -->` 块（升级时完整保留） |
 | **`.orbit/daemon/`** | `orbitd` 运行时的 `pid.json`、`daemon.log`、`effects.jsonl` |
+| **`.orbit/seat-status/<task>/<seat>.json`** | 易失性席位运行状态快照（`working`、`blocked`、`idle`、`crashed`、`stalled`、唤醒确认与实时延后倒计时），由 `orbit hook report` 与 `orbitd` 原子写入，零 `board_revision` 变动 |
 | **`.orbit/tasks/<id>/`** | 单个任务工作单元：`events.jsonl`、`state.json`、自动投影的 `state.md`（含 `## Team` 表）、本地 `roster-seen/<seat>.json` 团队变更已读快照（不计入修订号）、`records.md` / `README.md`、`stages/`、`assets/`、`runs/` |
 | **`.orbit/shared/`** | 跨任务资源锁 `README.md`、共享脚本/基线与 `findings.md` |
 

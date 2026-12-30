@@ -48,6 +48,9 @@ pub fn detect_harnesses(home_dir: &Path) -> Vec<String> {
     if home_dir.join(".claude").exists() {
         found.push("claude-code".to_string());
     }
+    if home_dir.join(".config").join("opencode").exists() {
+        found.push("opencode".to_string());
+    }
     if found.is_empty() {
         found.push("pi".to_string());
         found.push("antigravity".to_string());
@@ -139,6 +142,8 @@ pub struct InstallGlobalRequest {
     pub skills: Vec<String>,
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
+    /// Install agent hook/extension adapters (default `true`; `Some(false)` via `--no-hooks`).
+    pub enable_agent_hooks: Option<bool>,
     /// When `true`, saves the chosen harnesses as default `acp_harnesses` in global `settings.json`.
     pub save_acp_harnesses: bool,
     /// Optional preferred UI/guide language (`"en"` or `"zh"`).
@@ -159,6 +164,12 @@ pub struct InstallGlobalReport {
     pub skills: Vec<String>,
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_agent_hooks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installed_hooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +311,11 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         .and_then(|g| g.default_execution_mode)
         .unwrap_or_default();
     let preserved_daemon_auto_start = existing_global.as_ref().and_then(|g| g.daemon_auto_start);
+    let existing_enable_agent_hooks = existing_global.as_ref().and_then(|g| g.enable_agent_hooks);
+    let enable_agent_hooks = req
+        .enable_agent_hooks
+        .or(existing_enable_agent_hooks)
+        .unwrap_or(true);
     let resolved_lang = match req.language.as_deref() {
         Some(l) => Some(normalize_language(l)?),
         None => existing_global.and_then(|g| g.language),
@@ -319,6 +335,7 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         skills: skills.clone(),
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
+        enable_agent_hooks: Some(enable_agent_hooks),
         updated_at: now_board_timestamp(),
     };
     if !req.dry_run {
@@ -334,6 +351,16 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
     written_paths.push(paths.repos_file.display().to_string());
     written_paths.push(paths.trust_file.display().to_string());
 
+    // 6. Non-destructive harness hook / extension adapters (idempotent, opt-out respected).
+    let mut installed_hooks = Vec::new();
+    let mut hook_warnings = Vec::new();
+    if enable_agent_hooks {
+        let hook_outcome = crate::setup::hooks::install_hooks(&paths, &harnesses, req.dry_run);
+        written_paths.extend(hook_outcome.written_paths);
+        installed_hooks = hook_outcome.installed_harnesses;
+        hook_warnings = hook_outcome.warnings;
+    }
+
     Ok(InstallGlobalReport {
         dry_run: req.dry_run,
         home_dir: paths.home_dir.display().to_string(),
@@ -343,6 +370,9 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         skills,
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
+        enable_agent_hooks: Some(enable_agent_hooks),
+        installed_hooks,
+        hook_warnings,
         language: resolved_lang,
         default_transport: effective_default_transport,
         default_execution_mode: resolved_exec_mode,
@@ -613,6 +643,8 @@ pub struct UninstallGlobalReport {
     pub removed_paths: Vec<String>,
     pub updated_paths: Vec<String>,
     pub preserved_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_warnings: Vec<String>,
 }
 
 /// Safe-by-default global uninstaller (`orbit uninstall [--purge] [--dry-run]`).
@@ -692,7 +724,13 @@ pub fn uninstall_global(req: UninstallGlobalRequest) -> Result<UninstallGlobalRe
         }
     }
 
-    // 4. Remove disposable local cache dir (`~/.cache/orbit`).
+    // 4. Remove ONLY Orbit-owned harness hook entries / managed extension files.
+    let hook_outcome = crate::setup::hooks::uninstall_hooks(&paths, req.dry_run);
+    removed_paths.extend(hook_outcome.removed_paths);
+    updated_paths.extend(hook_outcome.updated_paths);
+    let hook_warnings = hook_outcome.warnings;
+
+    // 4b. Remove disposable local cache dir (`~/.cache/orbit`).
     if cache_dir.exists() {
         if !req.dry_run {
             let _ = fs::remove_dir_all(&cache_dir);
@@ -744,6 +782,7 @@ pub fn uninstall_global(req: UninstallGlobalRequest) -> Result<UninstallGlobalRe
         removed_paths,
         updated_paths,
         preserved_paths,
+        hook_warnings,
     })
 }
 
