@@ -22,6 +22,24 @@ All supported harnesses share one canonical `ORBIT.md` + `.orbit/` root—so you
 
 ---
 
+## Per-Harness Hook Ability & Behavior Matrix
+
+`orbit install --global` (enabled by default; opt out with `--no-hooks`, persisted as
+`enable_agent_hooks: false` in `~/.config/orbit/settings.json`) installs embedded,
+non-destructive seat-status adapters for five harnesses. All five route into the single Rust
+SSOT subcommand `orbit hook report --harness <id> --pid <pid>` (stdin JSON payload).
+`orbit uninstall` removes ONLY Orbit-tagged entries / managed files.
+
+| Harness | Config path | Subscribed events | Coverage (`working` / `blocked` / `idle` / `compact` / clean exit) | Subagent isolation | Fallback behavior | Known caveats |
+|---|---|---|---|---|---|---|
+| **Antigravity (`antigravity` / `agy`)** | `~/.gemini/config/hooks.json` (keyed upsert of top-level `"orbit-seat-status"` only) | `SessionStart`, `PreInvocation`, `Stop` | `PreInvocation`→`working`; `Stop` / `SessionStart`→`idle`; clean exit via `SessionStart`/`Stop` (no native `SessionEnd` hook) | n/a (single root agent) | `probe.rs` transcript/screen heuristics; `WaitingUser` may upgrade `working`→`blocked` | `PermissionRequest` hook is unavailable and is supplemented by transcript probe; wrapper always prints `{}` on fallback; Herdr/Orca keys untouched |
+| **Pi (`pi`)** | `~/.pi/agent/extensions/orbit-seat-status.ts` (managed `// managed by orbit` file) | `session_start`, `agent_start`, `agent_end` (250ms debounce + retryable-error hold), `session_before_compact`, `session_shutdown` | `agent_start`/`session_before_compact`→`working`; `agent_end`→`idle`; `session_before_compact` marks `compact`; `session_shutdown` emits exit only when `reason === "quit"` | Guarded by `ctx?.hasUI === true`; never runs in non-UI/headless | `probe.rs` + transcript fallback; async non-blocking spawn with 1.5s timeout, never fails Pi | Other extensions in `~/.pi/agent/extensions/` untouched; reload via `/reload` |
+| **Codex CLI (`codex`)** | `~/.codex/hooks.json` (marker-scoped hook array merge, marker `orbit hook report --harness codex`) | `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `Interrupt`, `PreCompact`, `Stop` | `UserPromptSubmit`/`PreCompact`→`working`; `PermissionRequest`→`blocked`; `Stop`/`Interrupt`→`idle`; `PreCompact`/post-compact `SessionStart` mark `compact`; clean `Stop` | Subagent events (`agent_id`, `SubagentStop`) ignored by `orbit hook report` | `probe.rs` screen heuristics; silent `|| true` wrapper with `--pid "$PPID"` | `~/.codex/config.toml` is inspected **read-only** (never rewritten): `hooks = false` and pending `/hooks` trust are flagged in install/upgrade/doctor hints |
+| **Claude Code (`claude-code`)** | `~/.claude/settings.json` (marker-scoped `hooks.<Event>` array merge only) | `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `Notification`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd` | `UserPromptSubmit`/`PreCompact`→`working`; `PermissionRequest`/`Notification`→`blocked`; `PostCompact`/`SessionEnd`/`Stop`→`idle`; `PreCompact`/`PostCompact`/compact `SessionStart` mark `compact`; clean `SessionEnd` | Subagent events (`agent_id`, `SubagentStop`) ignored | `probe.rs` fallback; silent `|| true` wrapper with `--pid "$PPID"` | Every other top-level key (`permissions`, `mcpServers`, `env`, `model`, …) and Herdr/Orca/user hooks preserved byte-semantically |
+| **OpenCode (`opencode`)** | `~/.config/opencode/plugins/orbit-seat-status.js` (managed `// managed by orbit` file) | `chat.message`, `session.status`, `session.idle`, `session.compacted`, `permission.asked`/`replied`, `question.asked`/`replied`/`rejected` | `chat.message`/`session.status(busy)`→`working`; `permission.asked`/`question.asked`→`blocked`; `session.idle`/`session.status(idle)`→`idle`; `session.compacted` marks `compact`; replies resume `working` | Tracks `childSessions` via `info.parentID`; subagent `idle`/`status` never clobbers the root seat, while subagent permission/question still reports `blocked` | `probe.rs`/ACP fallback; async non-blocking spawn with 1.5s timeout, passes `--pid ${process.pid}` | Detected from `~/.config/opencode`; `opencode.json` and other plugins untouched |
+
+---
+
 ## Additional ACP v1 Harnesses (10 built-in)
 
 Any ACP v1-compatible agent works out of the box with `orbit acp`, `orbit bind --transport acp`, `orbitd`, and `orbit tui` Tab `2` (`Live`):

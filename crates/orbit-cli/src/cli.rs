@@ -585,6 +585,9 @@ pub(crate) enum Commands {
         /// Write optional tmux display-popup helper snippet (`~/.config/orbit/tmux-popup.conf`)
         #[arg(long)]
         tui_popup: bool,
+        /// Skip installing non-destructive agent hook/extension adapters into harness configs
+        #[arg(long)]
+        no_hooks: bool,
         /// Deprecated transitional flag (SQLite search index was removed; prints a warning)
         #[arg(long)]
         no_local_index: bool,

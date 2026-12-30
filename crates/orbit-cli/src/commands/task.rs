@@ -682,6 +682,15 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     for w in &report.warnings {
                         println!("  WARN: {w}");
                     }
+                    for h in &report.harness_hooks {
+                        println!("  HOOK: {} [{}] {}", h.harness, h.status, h.path);
+                        for note in &h.notes {
+                            println!("        {note}");
+                        }
+                    }
+                    for w in &report.hook_warnings {
+                        println!("  HOOK-WARN: {w}");
+                    }
                 }
             }
             Ok(if report.ok { 0 } else { 1 })

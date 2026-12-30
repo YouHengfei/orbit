@@ -11,7 +11,7 @@
 | 命令 | 作用说明 | 示例 |
 |---|---|---|
 | `orbit` *（无参数）* | 在 Orbit 仓库内输出当前摘要，在空目录输出精简快速上手卡片 | `orbit` |
-| `orbit install --global` | 交互式中英文向导安装（`--yes`、`--profile full\|core\|minimal`、`--skills`、`--harnesses`、`--lang en\|zh`、`--dry-run`） | `orbit install --global` |
+| `orbit install --global` | 交互式中英文向导安装（`--yes`、`--profile full\|core\|minimal`、`--skills`、`--harnesses`、`--lang en\|zh`、`--dry-run`、`--no-hooks` 跳过 Agent Hook 适配器） | `orbit install --global` |
 | `orbit init` | 在任意 Git 仓库、worktree 或普通文件夹初始化 `ORBIT.md` 与 `.orbit/`（`--vendor` 附带 `coord.py`） | `orbit init` |
 | `orbit update` | 校验 `SHA256SUMS` 的在线（或 `--source-dir` 离线）自更新，附带 `CHANGELOG.md` 增量（`--dry-run` / `--apply` / `--yes`） | `orbit update` |
 | `orbit uninstall` | 安全优先的全局或 `--repo` 卸载（默认保留 `~/.config/orbit/` 与项目 `.orbit/tasks/`，传 `--purge` / `--purge-tasks` 才彻底删除） | `orbit uninstall --dry-run` |
@@ -65,7 +65,8 @@
 | `orbit acp config` | 查看/设置默认模型、思考档位及 Live 面板显示参数 |
 | `orbit acp logs --task <id>` | 输出合并后的 ACP 实时日志（`acp_events.jsonl`） |
 | `orbit role list\|show\|register\|retire\|restore` | 查看和管理 4 层 `ROLE.md` 角色注册表（内置 `planner`、`executor`、`reviewer`、`tracker`、`solo` 及 `--scope global\|repo\|task` 自定义角色，任务级配合 `--task <id>`） |
-| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--role`、`--slot <name>` 支持多席位 `<role>:<slot>`、`--notify` 绑定后立即通知在线 planner、`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`） |
+| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--role`、`--slot <name>` 支持多席位 `<role>:<slot>`、`--notify` 绑定后立即通知在线 planner、`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`）。`orbit seats` 严格只读并合并 `.orbit/seat-status/` 运行时状态（`ACP > hook > probe`）：JSON 新增 skip-if-none 字段 `runtime_state`、`runtime_source`、`last_event`、`unacked`、`runtime_detail`；文本显示 `[live · working]`、`[live · stalled (compact)]`、`[crashed]`、`[unacked]` 等简洁徽标 |
+| `orbit hook report --harness <id>` | 单一 Rust SSOT Hook 消费子命令（stdin JSON 负载或 `--event`/`--state`/`--detail`/`--pid`/`--agent-session-id`/`--cwd`/`--handle`；支持 `antigravity`/`agy`、`pi`、`codex`、`claude-code`、`opencode`），写入 `.orbit/seat-status/<task_id>/<seat>.json` 易失状态且不改变 `board_revision`；antigravity 始终输出 `{}` | `echo '{"hook_event_name":"Stop"}' \| orbit hook report --harness claude-code --pid "$PPID"` |
 | `orbit seat retire` | 安全退休席位（`--task`、`--seat <role\|role:slot>`）：取消排队唤醒，并在 `Next` 或资源锁未交接前拒绝退休（可用 `--next` / `--release-claims` / `--force` 显式处理） |
 | `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops`（`--by` 可省略，默认 `human`） |
 | `orbit wake` | 为已绑定角色显式入队唤醒（`--force` 可绕过草稿/忙碌软延迟，仍保留策略与席位检查） |
@@ -79,3 +80,29 @@
 | 命令 | 作用说明 |
 |---|---|
 | `orbit tui` | 启动原生 4 标签 Ratatui 终端驾驶舱（`--theme`、`--ascii`、`--task`、`--readonly`） |
+
+---
+
+## 席位状态、Hook 与可调环境变量
+
+### `orbit hook report` 与统一席位状态
+
+- `orbit hook report --harness <antigravity|pi|codex|claude-code|opencode> [--pid <pid>] [--event <name>] [--state working|blocked|idle|exited] [--detail <text>] [--cwd <dir>] [--handle <handle>]`
+  可选从 stdin 读取原生 JSON 负载，将绑定席位的易失运行状态写入
+  `.orbit/seat-status/<task_id>/<seat_key>.json`（`state`、`source`、`last_event`、`unacked`、`deferred`），
+  不改动 `state.md` 与 `board_revision`。
+- 消费方（`orbit tui`、`orbit seats`、`orbit daemon status`）按严格优先级 **`ACP > hook > probe`** 进行席位仲裁；
+  保留已确认的 `idle`，并直接呈现 `stalled`（`stalled after compact`）、`crashed` 与 `unacked` 唤醒告警。
+- `orbit doctor` 严格只读，报告各 Harness Hook 健康状态（`harness_hooks`：`installed` / `missing` / `unmanaged` / `invalid`）
+  及非致命 `hook_warnings`（损坏 JSON 配置、Codex `config.toml` 中 `hooks = false` 或待确认 `/hooks` 信任）。
+- Hook 适配器由 `orbit install --global` / `orbit update` 非破坏性安装（可用 `--no-hooks` 关闭，持久化为
+  `~/.config/orbit/settings.json` 的 `enable_agent_hooks: false`），并由 `orbit uninstall` 干净移除。
+
+### 可调环境变量
+
+| 环境变量 | 默认值 | 用途 |
+|---|---|---|
+| `ORBIT_WAKE_ACK_GRACE_SECS` | `20` | 唤醒投递后未确认（`unacked`）宽限窗口（秒） |
+| `ORBIT_STALL_DEBOUNCE_SECS` | `20` | 压缩后空闲多久标记 `stalled after compact`（秒） |
+| `ORBIT_TMUX_MIN_WIDTH` | `40` | `tmux` 窗格最小宽度，低于则延后并标记 `pane_too_small` |
+| `ORBIT_TMUX_MIN_HEIGHT` | `8` | `tmux` 窗格最小高度，低于则延后并标记 `pane_too_small` |

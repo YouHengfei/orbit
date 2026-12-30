@@ -206,6 +206,17 @@ pub(crate) fn print_install_text_report(report: &InstallGlobalReport) {
         if let Some(snippet) = &report.tmux_popup_snippet {
             println!("  tmux 配置：{snippet}");
         }
+        if report.enable_agent_hooks == Some(false) {
+            println!("  Hook 适配器：已禁用（enable_agent_hooks=false）");
+        } else if !report.installed_hooks.is_empty() {
+            println!(
+                "  Hook 适配器：{}（非破坏性，可用 --no-hooks 关闭）",
+                report.installed_hooks.join(", ")
+            );
+        }
+        for w in &report.hook_warnings {
+            println!("  {bold_yellow}Hook 提示：{reset}{w}");
+        }
         if !in_path && let Some(dir) = bin_parent {
             println!();
             println!(
@@ -272,6 +283,17 @@ pub(crate) fn print_install_text_report(report: &InstallGlobalReport) {
         );
         if let Some(snippet) = &report.tmux_popup_snippet {
             println!("  tmux snippet: {snippet}");
+        }
+        if report.enable_agent_hooks == Some(false) {
+            println!("  Hooks:     disabled (enable_agent_hooks=false)");
+        } else if !report.installed_hooks.is_empty() {
+            println!(
+                "  Hooks:     {} (non-destructive; opt out with --no-hooks)",
+                report.installed_hooks.join(", ")
+            );
+        }
+        for w in &report.hook_warnings {
+            println!("  {bold_yellow}Hook note:{reset} {w}");
         }
         if !in_path && let Some(dir) = bin_parent {
             println!();
@@ -417,6 +439,9 @@ pub(crate) fn print_uninstall_global_text_report(report: &UninstallGlobalReport,
                 println!("    = {p}");
             }
         }
+        for w in &report.hook_warnings {
+            println!("  Hook 提示：{w}");
+        }
         println!("  注：各项目仓库内的 .orbit/ 任务记录未被修改。");
     } else {
         println!(
@@ -445,6 +470,9 @@ pub(crate) fn print_uninstall_global_text_report(report: &UninstallGlobalReport,
             for p in &report.preserved_paths {
                 println!("    = {p}");
             }
+        }
+        for w in &report.hook_warnings {
+            println!("  Hook note: {w}");
         }
         println!("  Note: project-local .orbit/ task boards were not touched.");
     }

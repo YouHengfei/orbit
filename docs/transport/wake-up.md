@@ -227,5 +227,86 @@ orbit wake --task <task_id> --role <role> --msg "Resume now" --force --format te
 | `ORBIT_REX_SUBMIT_DELAY_MS` | `150` | `0..=2000` | Settle pause between `rex send` and `rex send-key enter` |
 | `ORBIT_HERDR_SUBMIT_DELAY_MS` | `250` | `0..=2000` | Settle pause between `pane send-text` and `pane send-keys enter` |
 | `ORBIT_{TMUX,REX,HERDR}_VERIFY_DELAY_MS` | `250` | `0..=2000` | Post-Enter verification delay before at most ONE retry `Enter` (`0` skips) |
+| `ORBIT_WAKE_ACK_GRACE_SECS` | `20` | `1..=3600` | Grace window after wake delivery before an unacknowledged wake is flagged `unacked` |
+| `ORBIT_STALL_DEBOUNCE_SECS` | `20` | `1..=3600` | Idle duration after compaction before the owner is marked `stalled after compact` |
+| `ORBIT_TMUX_MIN_WIDTH` | `40` | `10..=500` | Minimum `tmux` pane width before `pane_too_small` deferral |
+| `ORBIT_TMUX_MIN_HEIGHT` | `8` | `3..=200` | Minimum `tmux` pane height before `pane_too_small` deferral |
+
+---
+
+## 8. Unified Seat Status, Wake Handshake & Failure Detection
+
+### 8.1 Unified Seat Status (single read-only snapshot)
+
+Per-seat volatile runtime state is written atomically to
+`.orbit/seat-status/<task_id>/<seat_key>.json` (`SeatRuntimeStatus`) by agent hooks
+(`orbit hook report --harness <id>`), the `orbitd` watchdog, and probe fallbacks:
+
+- **Zero `board_revision` churn:** volatile runtime telemetry never mutates `state.md` or
+  `events.jsonl`, so status updates never invalidate board CAS revisions or pending wakes.
+- **Precedence `ACP > hook > probe`:** `orbit-tui`, `orbit seats`, and `orbit daemon status`
+  arbitrate strictly `ACP` (headless JSON-RPC observations) over `Hook`
+  (`orbit hook report`) over `Probe` (transcript/screen heuristics). `Daemon` `crashed` /
+  `stalled` transitions are honored when fresher than the last hook/ACP update; verified
+  `Idle` from any source is never overridden to `Working` just because `state.md` says
+  `State: running`.
+- **States:** `working`, `blocked`, `idle`, `crashed`, `stalled` (including
+  `stalled after compact`). Stale status files whose `session_id` no longer matches the bound
+  seat are ignored.
+- **Read-only consumers:** `orbit-tui` stays 100% pure synchronous read-only on
+  `.orbit/seat-status/` (zero subprocesses, zero writes).
+
+### 8.2 Wake Handshake State Machine
+
+```text
+Pending ──dispatch──▶ Delivered ──agent hook Working/Blocked──▶ Working (acked) ──▶ Idle
+   │                       │
+   │                       └─ no ack within ORBIT_WAKE_ACK_GRACE_SECS ─▶ unacked warning
+   └─ superseded/coalesced ─▶ Superseded (0 bytes injected)
+```
+
+- **`Pending`:** queued in `.orbit/inbox/<role>.jsonl` / the effect WAL; coalesced per
+  `(task_id, target_role, target_seat)`.
+- **`Delivered`:** the transport injected the single-line wake prompt and recorded
+  `pending_ack_ticket_id` / `delivered_at_ms`.
+- **`Working` (acked):** the agent's next hook `Working` (or `Blocked`) report clears `unacked`
+  and records `acked_ticket_id`. `Idle` / `stop` / `SessionEnd` / `compact` reports do **not**
+  acknowledge a pending wake (the `unacked` guard stays active).
+- **`Idle`:** verified idle (from ACP, hook, or probe) is never overridden to `Working` merely
+  because `state.md` says `State: running`; a queued wake dispatches immediately on `idle`.
+- **`unacked` warning:** if a delivered wake is not acked within `ORBIT_WAKE_ACK_GRACE_SECS`
+  (default `20`s), the seat is surfaced as `[unacked wake]` in TUI / CLI and **no duplicate
+  prompt is injected** (idempotent delivery).
+
+### 8.3 Crash Detection & Bare-Shell Guard
+
+- The watchdog tracks the agent PID reported by hooks plus transport foreground process info.
+- If the agent process dies (`kill -9`, crash exit) or a known harness seat drops back to a bare
+  shell (`zsh` / `bash` / `fish` / `sh`), the seat transitions to `crashed` /
+  `seat_agent_exited` and the wake lane fails closed into a Decision Card — never auto-retried.
+- A clean interactive `SessionEnd` / `quit`, a fresh process start, or a rebind (`--replace`) is
+  **not** a crash; binding `--replace` with the same session resets stale `crashed` state and
+  dead PIDs.
+
+### 8.4 Post-Compaction & Stalled-Owner Detection
+
+- `PreCompact` / `session_before_compact` keeps the seat in `working` with the `compact` marker;
+  `PostCompact` / `session.compacted` / post-compact `SessionStart` returns it to `idle` while
+  preserving the `compact` marker.
+- If the post-compact owner stays idle without resuming `working` for
+  `ORBIT_STALL_DEBOUNCE_SECS` (default `20`s), the watchdog marks it `stalled` with
+  `stalled after compact` (human-gated resume, **no auto-retry loop**). A fresh `working` turn
+  clears the marker.
+- Deferred wakes and manually bound `Idle` seats are never misclassified as stalled.
+
+### 8.5 `pane_too_small` & Defer Reason Priority
+
+- `tmux_pane` checks pane dimensions before input heuristics: if
+  `width < ORBIT_TMUX_MIN_WIDTH` (default `40`) or `height < ORBIT_TMUX_MIN_HEIGHT`
+  (default `8`), the wake defers with reason `pane_too_small` (enlarge/zoom the pane or rely
+  on agent hooks). A verified `Hook: Idle` is not hidden by this check.
+- Soft deferral reason priority is deterministic: **`busy > draft`** — while an agent is still
+  running/streaming the reason is `busy`; `draft` is only reported when the input box contains
+  an unsent user draft and the agent is otherwise idle.
 
 See also: [CLI Reference](../reference/cli.md) · [Configuration Files](../reference/configuration.md) · [ACP Always-On Wake-Ups](../guides/acp-always-on.md) · [Trust & Security](../reference/security.md).

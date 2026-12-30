@@ -1864,3 +1864,786 @@ fn scenario_09_no_local_index_flag_deprecation_and_legacy_settings_compat() {
     assert_eq!(saved["harnesses"], json!(["pi"]));
     assert_eq!(saved["skills"], json!(["bind-task"]));
 }
+
+fn write_update_staging(area: &TempArea, version: &str) -> PathBuf {
+    let staging = area.base.join(format!("hook-release-{version}"));
+    fs::create_dir_all(&staging).expect("create hook update staging");
+    let bytes = format!("fake-orbit-binary-v{version}-hook-payload").into_bytes();
+    fs::write(staging.join("orbit"), &bytes).expect("write candidate binary");
+    let hash = sha256_hex_bytes(&bytes);
+    fs::write(staging.join("SHA256SUMS"), format!("{hash}  orbit\n")).expect("write SHA256SUMS");
+    fs::write(
+        staging.join("CHANGELOG.md"),
+        format!("# Changelog\n\n## [{version}] - 2026-12-30\n- Hook refresh test\n"),
+    )
+    .expect("write CHANGELOG.md");
+    staging
+}
+
+#[test]
+fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_opt_out() {
+    let area = TempArea::new("agent-hooks");
+    fs::create_dir_all(area.home.join(".claude")).expect("claude home");
+    fs::create_dir_all(area.home.join(".codex")).expect("codex home");
+    fs::create_dir_all(area.home.join(".gemini/config")).expect("gemini home");
+    fs::create_dir_all(area.home.join(".pi/agent/extensions")).expect("pi ext home");
+    fs::create_dir_all(area.home.join(".config/opencode/plugins")).expect("opencode home");
+
+    let claude_path = area.home.join(".claude/settings.json");
+    let claude_seed = json!({
+        "permissions": {"allow": ["Bash(git *)"]},
+        "env": {"KEEP_ME": "1"},
+        "model": "opus",
+        "mcpServers": {"my-mcp": {"command": "mcp-server"}},
+        "hooks": {
+            "SessionStart": [
+                {"matcher": "", "hooks": [{"type": "command", "command": "herdr hook start"}]},
+                {"type": "command", "command": "orca hook start"}
+            ],
+            "Stop": [{"type": "command", "command": "my-stop-hook"}]
+        }
+    });
+    write_json(&claude_path, &claude_seed);
+
+    let codex_path = area.home.join(".codex/hooks.json");
+    let codex_seed = json!({
+        "hooks": {
+            "SessionStart": [{"type": "command", "command": "orca codex start"}],
+            "Stop": [{"type": "command", "command": "herdr codex stop"}]
+        },
+        "userKey": {"keep": true}
+    });
+    write_json(&codex_path, &codex_seed);
+
+    let agy_path = area.home.join(".gemini/config/hooks.json");
+    let agy_seed = json!({
+        "herdr-hooks": {"Stop": ["h"]},
+        "orca": {"enabled": true}
+    });
+    write_json(&agy_path, &agy_seed);
+
+    let codex_toml_path = area.home.join(".codex/config.toml");
+    let codex_toml = "[features]\nhooks = false\n\n[user]\nkeep = true\n";
+    fs::write(&codex_toml_path, codex_toml).expect("write codex config.toml");
+
+    let pi_other = area.home.join(".pi/agent/extensions/my-other.ts");
+    fs::write(&pi_other, "// user extension\n").expect("write user pi extension");
+    let oc_other = area.home.join(".config/opencode/plugins/my-other.js");
+    fs::write(&oc_other, "// user plugin\n").expect("write user opencode plugin");
+
+    let all_harnesses = "pi,antigravity,codex,claude-code,opencode";
+    let pi_hook = area.home.join(".pi/agent/extensions/orbit-seat-status.ts");
+    let oc_hook = area
+        .home
+        .join(".config/opencode/plugins/orbit-seat-status.js");
+
+    // 1. Dry-run install makes zero hook writes (planned paths reported only).
+    let dry = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--harnesses",
+            all_harnesses,
+            "--skills",
+            "bind-task",
+            "--dry-run",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(read_json(&claude_path), claude_seed);
+    assert_eq!(read_json(&codex_path), codex_seed);
+    assert_eq!(read_json(&agy_path), agy_seed);
+    assert!(!pi_hook.exists(), "dry-run must not write Pi extension");
+    assert!(!oc_hook.exists(), "dry-run must not write OpenCode plugin");
+    assert_eq!(
+        fs::read_to_string(&pi_other).unwrap(),
+        "// user extension\n"
+    );
+    assert_eq!(fs::read_to_string(&codex_toml_path).unwrap(), codex_toml);
+
+    // 2. Real install adds Orbit hooks exactly once and preserves every foreign entry.
+    let first = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--harnesses",
+            all_harnesses,
+            "--skills",
+            "bind-task",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(first["dry_run"], false);
+    assert_eq!(first["enable_agent_hooks"], true);
+    let harnesses_report = first["installed_hooks"]
+        .as_array()
+        .expect("installed_hooks array");
+    for h in ["pi", "antigravity", "codex", "claude-code", "opencode"] {
+        assert!(
+            harnesses_report.iter().any(|v| v == h),
+            "missing installed hook {h}: {first}"
+        );
+    }
+    let first_warnings = first["hook_warnings"]
+        .as_array()
+        .expect("hook_warnings array");
+    assert!(
+        first_warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("hooks = false")),
+        "expected non-destructive Codex config.toml hint: {first}"
+    );
+
+    // Claude Code: every other top-level key + user/Herdr/Orca hooks preserved; events merged.
+    let claude_after = read_json(&claude_path);
+    assert_eq!(claude_after["permissions"], claude_seed["permissions"]);
+    assert_eq!(claude_after["env"], claude_seed["env"]);
+    assert_eq!(claude_after["model"], claude_seed["model"]);
+    assert_eq!(claude_after["mcpServers"], claude_seed["mcpServers"]);
+    assert_eq!(
+        claude_after["hooks"]["SessionStart"][0],
+        claude_seed["hooks"]["SessionStart"][0]
+    );
+    assert_eq!(
+        claude_after["hooks"]["SessionStart"][1],
+        claude_seed["hooks"]["SessionStart"][1]
+    );
+    assert_eq!(
+        claude_after["hooks"]["Stop"][0],
+        claude_seed["hooks"]["Stop"][0]
+    );
+    for ev in [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "Notification",
+        "PreCompact",
+        "PostCompact",
+        "Stop",
+        "SessionEnd",
+    ] {
+        let arr = claude_after["hooks"][ev]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing claude event {ev}: {claude_after}"));
+        let marker = "orbit hook report --harness claude-code";
+        assert_eq!(
+            arr.iter()
+                .filter(|e| e.to_string().contains(marker))
+                .count(),
+            1,
+            "claude event {ev} must have one Orbit entry: {arr:?}"
+        );
+        assert!(
+            arr.iter().any(|e| e["command"]
+                .as_str()
+                .is_some_and(|c| c.contains("--pid \"$PPID\"") && c.contains("|| true"))),
+            "claude event {ev} must use silent fallback + $PPID: {arr:?}"
+        );
+    }
+
+    // Codex CLI: user hook entries + userKey preserved; events merged.
+    let codex_after = read_json(&codex_path);
+    assert_eq!(codex_after["userKey"], codex_seed["userKey"]);
+    assert_eq!(
+        codex_after["hooks"]["SessionStart"][0],
+        codex_seed["hooks"]["SessionStart"][0]
+    );
+    assert_eq!(
+        codex_after["hooks"]["Stop"][0],
+        codex_seed["hooks"]["Stop"][0]
+    );
+    for ev in [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "Interrupt",
+        "PreCompact",
+        "Stop",
+    ] {
+        let arr = codex_after["hooks"][ev]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing codex event {ev}: {codex_after}"));
+        let marker = "orbit hook report --harness codex";
+        assert_eq!(
+            arr.iter()
+                .filter(|e| e.to_string().contains(marker))
+                .count(),
+            1,
+            "codex event {ev}"
+        );
+        assert!(
+            arr.iter().any(|e| e["command"]
+                .as_str()
+                .is_some_and(|c| c.contains("--pid \"$PPID\"") && c.contains("|| true"))),
+            "codex event {ev} must use silent fallback + $PPID: {arr:?}"
+        );
+    }
+
+    // Antigravity: only the keyed block added; Herdr/Orca keys preserved; wrapper always prints {}.
+    let agy_after = read_json(&agy_path);
+    assert_eq!(agy_after["herdr-hooks"], agy_seed["herdr-hooks"]);
+    assert_eq!(agy_after["orca"], agy_seed["orca"]);
+    for ev in ["SessionStart", "PreInvocation", "Stop"] {
+        let arr = agy_after["orbit-seat-status"][ev]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing agy event {ev}: {agy_after}"));
+        let cmd = arr[0]["command"].as_str().expect("agy hook command");
+        assert!(
+            cmd.contains("orbit hook report --harness antigravity"),
+            "{cmd}"
+        );
+        assert!(
+            cmd.contains("printf '{}'"),
+            "agy wrapper must print {{}} on fallback: {cmd}"
+        );
+    }
+
+    // Pi managed extension file.
+    let pi_text = fs::read_to_string(&pi_hook).expect("pi extension written");
+    for required in [
+        "// managed by orbit",
+        "session_start",
+        "agent_start",
+        "agent_end",
+        "session_before_compact",
+        "session_shutdown",
+        "reason !== \"quit\"",
+        "hasUI",
+        "250",
+        "process.pid",
+        "\"hook\", \"report\"",
+        "\"--harness\", \"pi\"",
+    ] {
+        assert!(
+            pi_text.contains(required),
+            "Pi extension template missing {required:?}"
+        );
+    }
+    assert!(pi_text.contains(&area.home.join(".local/bin/orbit").display().to_string()));
+
+    // OpenCode managed plugin file + node --check syntax sanity.
+    let oc_text = fs::read_to_string(&oc_hook).expect("opencode plugin written");
+    for required in [
+        "// managed by orbit",
+        "chat.message",
+        "session.status",
+        "session.idle",
+        "session.compacted",
+        "permission.asked",
+        "question.asked",
+        "question.replied",
+        "question.rejected",
+        "parentID",
+        "childSessions",
+        "process.pid",
+        "\"hook\", \"report\"",
+        "\"--harness\", \"opencode\"",
+    ] {
+        assert!(
+            oc_text.contains(required),
+            "OpenCode plugin template missing {required:?}"
+        );
+    }
+    assert!(oc_text.contains(&area.home.join(".local/bin/orbit").display().to_string()));
+    if let Ok(version) = Command::new("node").arg("--version").output()
+        && version.status.success()
+    {
+        let check = Command::new("node")
+            .arg("--check")
+            .arg(&oc_hook)
+            .output()
+            .expect("run node --check");
+        assert!(
+            check.status.success(),
+            "node --check failed on OpenCode plugin: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+
+    // Unrelated extensions/plugins and config.toml untouched byte-for-byte.
+    assert_eq!(
+        fs::read_to_string(&pi_other).unwrap(),
+        "// user extension\n"
+    );
+    assert_eq!(fs::read_to_string(&oc_other).unwrap(), "// user plugin\n");
+    assert_eq!(fs::read_to_string(&codex_toml_path).unwrap(), codex_toml);
+
+    // 3. Second install + `orbit update --apply` are idempotent (zero duplicates, byte-stable).
+    let claude_once = fs::read(&claude_path).unwrap();
+    let codex_once = fs::read(&codex_path).unwrap();
+    let agy_once = fs::read(&agy_path).unwrap();
+    let second = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--harnesses",
+            all_harnesses,
+            "--skills",
+            "bind-task",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(fs::read(&claude_path).unwrap(), claude_once);
+    assert_eq!(fs::read(&codex_path).unwrap(), codex_once);
+    assert_eq!(fs::read(&agy_path).unwrap(), agy_once);
+    assert_eq!(fs::read_to_string(&pi_hook).unwrap(), pi_text);
+    assert_eq!(fs::read_to_string(&oc_hook).unwrap(), oc_text);
+    assert!(
+        second.get("installed_hooks").is_none(),
+        "unchanged second install must not rewrite hooks: {second}"
+    );
+
+    let staging = write_update_staging(&area, "99.2.0");
+    let staging_arg = staging.to_string_lossy().into_owned();
+    let updated = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "update",
+            "--apply",
+            "--source-dir",
+            &staging_arg,
+            "--target-version",
+            "99.2.0",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(updated["applied"], true);
+    assert_eq!(fs::read(&claude_path).unwrap(), claude_once);
+    assert_eq!(fs::read(&codex_path).unwrap(), codex_once);
+    assert_eq!(fs::read(&agy_path).unwrap(), agy_once);
+    assert_eq!(fs::read_to_string(&codex_toml_path).unwrap(), codex_toml);
+
+    // 4. Uninstall dry-run mutates nothing; real uninstall strips ONLY Orbit entries/files.
+    let uninstall_dry = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &["uninstall", "--dry-run", "--format", "json"],
+    ));
+    assert_eq!(uninstall_dry["dry_run"], true);
+    assert!(pi_hook.exists());
+    assert!(oc_hook.exists());
+    assert_eq!(fs::read(&claude_path).unwrap(), claude_once);
+
+    let uninstall = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &["uninstall", "--yes", "--format", "json"],
+    ));
+    assert_eq!(read_json(&claude_path), claude_seed);
+    assert_eq!(read_json(&codex_path), codex_seed);
+    assert_eq!(read_json(&agy_path), agy_seed);
+    assert!(!pi_hook.exists(), "managed Pi extension removed");
+    assert!(!oc_hook.exists(), "managed OpenCode plugin removed");
+    assert_eq!(
+        fs::read_to_string(&pi_other).unwrap(),
+        "// user extension\n"
+    );
+    assert_eq!(fs::read_to_string(&oc_other).unwrap(), "// user plugin\n");
+    assert_eq!(fs::read_to_string(&codex_toml_path).unwrap(), codex_toml);
+    let removed = uninstall["removed_paths"]
+        .as_array()
+        .expect("removed_paths");
+    assert!(
+        removed
+            .iter()
+            .any(|p| p.as_str() == Some(pi_hook.to_string_lossy().as_ref()))
+    );
+    let updated_paths = uninstall["updated_paths"]
+        .as_array()
+        .expect("updated_paths");
+    assert!(
+        updated_paths
+            .iter()
+            .any(|p| p.as_str() == Some(claude_path.to_string_lossy().as_ref()))
+    );
+    assert!(
+        updated_paths
+            .iter()
+            .any(|p| p.as_str() == Some(codex_path.to_string_lossy().as_ref()))
+    );
+    assert!(
+        updated_paths
+            .iter()
+            .any(|p| p.as_str() == Some(agy_path.to_string_lossy().as_ref()))
+    );
+
+    // 5. Corrupt JSON fail-safe: warn and leave every file byte-for-byte untouched.
+    let corrupt = TempArea::new("hook-corrupt");
+    fs::create_dir_all(corrupt.home.join(".claude")).unwrap();
+    fs::create_dir_all(corrupt.home.join(".codex")).unwrap();
+    fs::create_dir_all(corrupt.home.join(".gemini/config")).unwrap();
+    let corrupt_claude = corrupt.home.join(".claude/settings.json");
+    let corrupt_codex = corrupt.home.join(".codex/hooks.json");
+    let corrupt_agy = corrupt.home.join(".gemini/config/hooks.json");
+    let bad_bytes = b"{ this is not json";
+    fs::write(&corrupt_claude, bad_bytes).unwrap();
+    fs::write(&corrupt_codex, "[]").unwrap();
+    fs::write(&corrupt_agy, bad_bytes).unwrap();
+    let codex_arr_bytes = fs::read(&corrupt_codex).unwrap();
+    let corrupt_report = success_json(&orbit_in(
+        &corrupt,
+        &corrupt.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--harnesses",
+            "claude-code,codex,antigravity",
+            "--skills",
+            "bind-task",
+            "--format",
+            "json",
+        ],
+    ));
+    let warnings = corrupt_report["hook_warnings"]
+        .as_array()
+        .expect("hook_warnings for corrupt JSON");
+    assert!(
+        warnings.len() >= 3,
+        "expected warnings for all 3 corrupt files: {corrupt_report}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains(".claude/settings.json"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains(".codex/hooks.json"))
+    );
+    assert!(warnings.iter().any(|w| {
+        w.as_str()
+            .unwrap_or("")
+            .contains(".gemini/config/hooks.json")
+    }));
+    assert_eq!(fs::read(&corrupt_claude).unwrap(), bad_bytes);
+    assert_eq!(fs::read(&corrupt_codex).unwrap(), codex_arr_bytes);
+    assert_eq!(fs::read(&corrupt_agy).unwrap(), bad_bytes);
+
+    // 6. `--no-hooks` opt-out skips hook writes and is preserved across `orbit update`.
+    let opt = TempArea::new("hook-optout");
+    fs::create_dir_all(opt.home.join(".claude")).unwrap();
+    let opt_claude = opt.home.join(".claude/settings.json");
+    write_json(&opt_claude, &claude_seed);
+    let opt_install = success_json(&orbit_in(
+        &opt,
+        &opt.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--no-hooks",
+            "--harnesses",
+            "claude-code,pi",
+            "--skills",
+            "bind-task",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(opt_install["enable_agent_hooks"], false);
+    assert_eq!(read_json(&opt_claude), claude_seed);
+    assert!(
+        !opt.home
+            .join(".pi/agent/extensions/orbit-seat-status.ts")
+            .exists()
+    );
+    let opt_settings = read_json(&opt.config_dir.join("settings.json"));
+    assert_eq!(opt_settings["enable_agent_hooks"], false);
+
+    let opt_staging = write_update_staging(&opt, "99.2.1");
+    let opt_staging_arg = opt_staging.to_string_lossy().into_owned();
+    let opt_updated = success_json(&orbit_in(
+        &opt,
+        &opt.home,
+        &[
+            "update",
+            "--apply",
+            "--source-dir",
+            &opt_staging_arg,
+            "--target-version",
+            "99.2.1",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(opt_updated["applied"], true);
+    assert_eq!(read_json(&opt_claude), claude_seed);
+    assert!(
+        !opt.home
+            .join(".pi/agent/extensions/orbit-seat-status.ts")
+            .exists()
+    );
+    let opt_settings_after = read_json(&opt.config_dir.join("settings.json"));
+    assert_eq!(opt_settings_after["enable_agent_hooks"], false);
+}
+
+#[test]
+fn scenario_11_hook_report_end_to_end_all_five_harnesses_and_doctor_diagnostics() {
+    let area = TempArea::new("hook-report");
+    let repo = area.base.join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let repo_str = repo.to_string_lossy().into_owned();
+    success_json(&orbit_in(
+        &area,
+        &repo,
+        &[
+            "init",
+            "--harnesses",
+            "pi,antigravity,codex,claude-code,opencode",
+            "--format",
+            "json",
+        ],
+    ));
+    success_json(&orbit_in(
+        &area,
+        &repo,
+        &[
+            "init-task",
+            "--task",
+            "hooks_e2e",
+            "--goal",
+            "hook report e2e",
+            "--by",
+            "planner/p1",
+            "--format",
+            "json",
+        ],
+    ));
+
+    let status_path = repo.join(".orbit/seat-status/hooks_e2e/executor.json");
+    let seat_pid = std::process::id().to_string();
+    let bind_seat = |harness: &str| {
+        success_json(&orbit_root(
+            &area,
+            &repo,
+            &[
+                "bind",
+                "--task",
+                "hooks_e2e",
+                "--role",
+                "executor",
+                "--session",
+                "executor/hook1",
+                "--harness",
+                harness,
+                "--transport",
+                "external_card",
+                "--pid",
+                &seat_pid,
+                "--cwd",
+                &repo_str,
+                "--replace",
+                "--format",
+                "json",
+            ],
+        ));
+    };
+
+    let hook_report = |harness: &str, payload: &str| -> Output {
+        orbit_stdin(
+            &area,
+            &repo,
+            &["--root", &repo_str, "hook", "report", "--harness", harness],
+            payload,
+        )
+    };
+    let assert_status = |expected_harness: &str, expected_state: &str, expected_event: &str| {
+        let status = read_json(&status_path);
+        assert_eq!(status["state"], expected_state, "status: {status}");
+        assert_eq!(status["source"], "hook", "status: {status}");
+        assert_eq!(status["last_event"], expected_event, "status: {status}");
+        assert_eq!(status["harness"], expected_harness, "status: {status}");
+    };
+
+    // Antigravity: always prints `{}` and maps PreInvocation -> working, Stop -> idle.
+    bind_seat("antigravity");
+    let agy_working = hook_report("antigravity", r#"{"hookEventName":"PreInvocation"}"#);
+    assert_exit(&agy_working, 0);
+    assert_eq!(String::from_utf8_lossy(&agy_working.stdout).trim(), "{}");
+    assert_status("antigravity", "working", "PreInvocation");
+    let agy_stop = hook_report("agy", r#"{"hookEventName":"Stop"}"#);
+    assert_exit(&agy_stop, 0);
+    assert_eq!(String::from_utf8_lossy(&agy_stop.stdout).trim(), "{}");
+    assert_status("antigravity", "idle", "stop");
+
+    // Pi: session_start / agent_start / agent_end / compact / post-compact idle payloads.
+    bind_seat("pi");
+    let pi_start = hook_report("pi", r#"{"hook_event_name":"SessionStart"}"#);
+    assert_exit(&pi_start, 0);
+    assert!(String::from_utf8_lossy(&pi_start.stdout).trim().is_empty());
+    assert_status("pi", "idle", "session_start");
+    assert_exit(
+        &hook_report("pi", r#"{"hook_event_name":"agent_start"}"#),
+        0,
+    );
+    assert_status("pi", "working", "agent_start");
+    assert_exit(
+        &hook_report("pi", r#"{"hook_event_name":"session_before_compact"}"#),
+        0,
+    );
+    assert_status("pi", "working", "compact");
+    // Post-compact idle keeps the `compact` marker so the watchdog can surface
+    // `stalled after compact` if the owner never resumes working.
+    assert_exit(&hook_report("pi", r#"{"hook_event_name":"agent_end"}"#), 0);
+    assert_status("pi", "idle", "compact");
+    // A fresh working turn clears the post-compact marker.
+    assert_exit(
+        &hook_report("pi", r#"{"hook_event_name":"agent_start"}"#),
+        0,
+    );
+    assert_status("pi", "working", "agent_start");
+    assert_exit(&hook_report("pi", r#"{"hook_event_name":"agent_end"}"#), 0);
+    assert_status("pi", "idle", "stop");
+
+    // Codex: UserPromptSubmit -> working, PermissionRequest -> blocked, Stop/SessionEnd -> idle.
+    bind_seat("codex");
+    assert_exit(
+        &hook_report("codex", r#"{"hook_event_name":"UserPromptSubmit"}"#),
+        0,
+    );
+    assert_status("codex", "working", "UserPromptSubmit");
+    assert_exit(
+        &hook_report("codex", r#"{"hook_event_name":"PermissionRequest"}"#),
+        0,
+    );
+    assert_status("codex", "blocked", "PermissionRequest");
+    assert_exit(&hook_report("codex", r#"{"hook_event_name":"Stop"}"#), 0);
+    assert_status("codex", "idle", "stop");
+    assert_exit(
+        &hook_report("codex", r#"{"hook_event_name":"SessionEnd"}"#),
+        0,
+    );
+    assert_status("codex", "idle", "session_end");
+
+    // Claude Code: subagent events ignored; PermissionRequest -> blocked; compact -> idle compact.
+    bind_seat("claude-code");
+    assert_exit(
+        &hook_report("claude-code", r#"{"hook_event_name":"UserPromptSubmit"}"#),
+        0,
+    );
+    assert_status("claude-code", "working", "UserPromptSubmit");
+    let before_subagent = read_json(&status_path);
+    assert_exit(
+        &hook_report(
+            "claude-code",
+            r#"{"hook_event_name":"SubagentStop","agent_id":"sub-1"}"#,
+        ),
+        0,
+    );
+    assert_eq!(read_json(&status_path), before_subagent);
+    assert_exit(
+        &hook_report("claude-code", r#"{"hook_event_name":"PermissionRequest"}"#),
+        0,
+    );
+    assert_status("claude-code", "blocked", "PermissionRequest");
+    assert_exit(
+        &hook_report(
+            "claude-code",
+            r#"{"hook_event_name":"SessionStart","source":"compact"}"#,
+        ),
+        0,
+    );
+    assert_status("claude-code", "idle", "compact");
+
+    // OpenCode: adapter-mapped payloads (chat.message->UserPromptSubmit, permission/question, idle).
+    bind_seat("opencode");
+    assert_exit(
+        &hook_report("opencode", r#"{"hook_event_name":"UserPromptSubmit"}"#),
+        0,
+    );
+    assert_status("opencode", "working", "UserPromptSubmit");
+    assert_exit(
+        &hook_report("opencode", r#"{"hook_event_name":"PermissionRequest"}"#),
+        0,
+    );
+    assert_status("opencode", "blocked", "PermissionRequest");
+    // permission/question reply resumes Working.
+    assert_exit(
+        &hook_report("opencode", r#"{"hook_event_name":"working"}"#),
+        0,
+    );
+    assert_status("opencode", "working", "working");
+    assert_exit(&hook_report("opencode", r#"{"hook_event_name":"idle"}"#), 0);
+    assert_status("opencode", "idle", "idle");
+    assert_exit(
+        &hook_report("opencode", r#"{"hook_event_name":"session.compacted"}"#),
+        0,
+    );
+    assert_status("opencode", "idle", "compact");
+
+    // Doctor diagnostics: read-only hook health for configured harnesses + Codex config hint.
+    fs::create_dir_all(area.home.join(".codex")).unwrap();
+    let codex_cfg = area.home.join(".codex/config.toml");
+    let cfg_text = "[features]\nhooks = false\n";
+    fs::write(&codex_cfg, cfg_text).unwrap();
+    success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--harnesses",
+            "pi,antigravity,codex,claude-code,opencode",
+            "--skills",
+            "bind-task",
+            "--format",
+            "json",
+        ],
+    ));
+    let doctor = success_json(&orbit_root(&area, &repo, &["doctor", "--format", "json"]));
+    let hooks = doctor["harness_hooks"]
+        .as_array()
+        .expect("harness_hooks array");
+    for h in ["pi", "antigravity", "codex", "claude-code", "opencode"] {
+        let entry = hooks
+            .iter()
+            .find(|e| e["harness"] == h)
+            .unwrap_or_else(|| panic!("missing doctor hook health for {h}: {doctor}"));
+        assert_eq!(entry["status"], "installed", "entry for {h}: {entry}");
+    }
+    assert!(
+        doctor["hook_warnings"]
+            .as_array()
+            .expect("hook_warnings")
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("hooks = false")),
+        "doctor must flag Codex hooks = false: {doctor}"
+    );
+    assert_eq!(fs::read_to_string(&codex_cfg).unwrap(), cfg_text);
+
+    // Removing the Pi extension makes doctor report it missing (read-only, no writes).
+    let pi_hook = area.home.join(".pi/agent/extensions/orbit-seat-status.ts");
+    fs::remove_file(&pi_hook).unwrap();
+    let doctor_missing = success_json(&orbit_root(&area, &repo, &["doctor", "--format", "json"]));
+    assert!(!pi_hook.exists(), "doctor must never reinstall hooks");
+    assert!(
+        doctor_missing["harness_hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["harness"] == "pi" && e["status"] == "missing"),
+        "doctor must report missing Pi hook: {doctor_missing}"
+    );
+    let doctor_text = orbit_root(&area, &repo, &["doctor", "--format", "text"]);
+    assert_exit(&doctor_text, 0);
+    let doctor_text = String::from_utf8_lossy(&doctor_text.stdout);
+    assert!(doctor_text.contains("HOOK: pi [missing]"), "{doctor_text}");
+}
