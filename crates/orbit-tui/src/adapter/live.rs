@@ -625,8 +625,13 @@ pub fn compute_task_live_runtime(
         let key = seat.seat_key();
         let direct = verified.get(&key).copied();
         let agy_permission = direct == Some(RoleActivity::Working)
-            && matches!(seat.harness.as_deref(), Some("antigravity" | "agy"))
-            && rt.seat_status_detail[&key].source == SeatStatusSource::Hook;
+            && rt.seat_status_detail.get(&key).is_some_and(|st| {
+                st.source == SeatStatusSource::Hook
+                    && matches!(
+                        seat.harness.as_deref().unwrap_or(st.harness.as_str()),
+                        "antigravity" | "agy"
+                    )
+            });
         if seat.liveness != LivenessState::Exited
             && let Some(a) = with_transcript(direct, agy_permission, || {
                 probe_harness_session_state_scoped(
@@ -751,6 +756,8 @@ pub fn compute_task_live_runtime(
             (_, Some(a @ (RoleActivity::Crashed | RoleActivity::Stalled))) => a,
             (Some(LivenessState::Exited), _) => RoleActivity::Exited,
             _ if is_waiting_user => RoleActivity::Review,
+            (_, Some(RoleActivity::Idle)) if is_in_flight => RoleActivity::Working,
+            (_, Some(RoleActivity::Idle)) if pending > 0 => RoleActivity::Queued,
             (_, Some(a)) => a,
             _ if is_in_flight => RoleActivity::Working,
             (Some(LivenessState::Live), _) if owns_running_slice || owns_running_next => {

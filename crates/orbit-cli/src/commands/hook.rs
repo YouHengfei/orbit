@@ -17,12 +17,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn canonical(h: &str) -> &str {
-    match h {
-        "agy" => "antigravity",
-        "claude" => "claude-code",
-        other => other,
-    }
+fn canonical(h: &str) -> String {
+    orbit_core::v5::acp_catalog::canonicalize_harness_id(h)
+        .unwrap_or_else(|| h.trim().to_ascii_lowercase())
 }
 
 fn field<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
@@ -49,11 +46,8 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
     let (default, name) = match event {
         "SessionStart" if field(data, "source") == Some("compact") => (Idle, "compact"),
         "SessionStart" => (Idle, "session_start"),
-        "PreCompact"
-        | "PostCompact"
-        | "compact"
-        | "session_before_compact"
-        | "session.compacted" => (Idle, "compact"),
+        "PreCompact" | "session_before_compact" | "compact" => (Working, "compact"),
+        "PostCompact" | "session.compacted" => (Idle, "compact"),
         "SessionEnd" | "session_shutdown" | "exited" => (Idle, "session_end"),
         "Stop" | "StopFailure" | "Interrupt" | "agent_end" => (Idle, "stop"),
         "PreInvocation" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "agent_start"
@@ -113,7 +107,8 @@ fn select<'a>(
     let mut best = 0;
     let mut found = None;
     for s in sessions {
-        let harness_matches = s.harness.as_deref().map(canonical) == Some(target_harness);
+        let harness_matches =
+            s.harness.as_deref().map(canonical).as_deref() == Some(target_harness.as_str());
         let harness_conflicts = s
             .harness
             .as_deref()
@@ -169,7 +164,22 @@ fn report(
     let Ok(root) = resolve_root(root, Some(&cwd)) else {
         return Ok(());
     };
-    let sessions = list_sessions(&root, None)?;
+    let active_tasks: std::collections::HashSet<String> =
+        orbit_core::storage::JsonlDirStorage::open(&root, orbit_core::storage::OpenMode::ReadOnly)
+            .ok()
+            .and_then(|ro| orbit_core::storage::Storage::list_tasks(&ro, false).ok())
+            .map(|tasks| {
+                tasks
+                    .into_iter()
+                    .filter(|t| !t.state.is_terminal())
+                    .map(|t| t.task_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+    let sessions: Vec<SessionRecord> = list_sessions(&root, None)?
+        .into_iter()
+        .filter(|s| active_tasks.is_empty() || active_tasks.contains(&s.task_id))
+        .collect();
     let agent = args
         .agent_session_id
         .as_deref()
@@ -183,7 +193,7 @@ fn report(
     };
     let mut status = SeatRuntimeStatus::new(seat, state, SeatStatusSource::Hook, now_epoch_ms());
     if status.harness.is_empty() {
-        status.harness = canonical(&args.harness).to_string();
+        status.harness = canonical(&args.harness);
     }
     status.last_event = sanitize_line(event, 96);
     status.detail = sanitize_line(
@@ -214,10 +224,12 @@ pub(crate) fn dispatch(
     let targets = handles(args.handle.as_deref(), |key| {
         std::env::var(key).ok().filter(|v| !v.is_empty())
     });
-    report(cli.root.as_deref(), &args, &data, &targets)?;
+    let result = report(cli.root.as_deref(), &args, &data, &targets);
     if canonical(&args.harness) == "antigravity" {
-        println!("{{}}")
+        println!("{{}}");
+        return Ok(0);
     }
+    result?;
     Ok(0)
 }
 
@@ -265,7 +277,7 @@ mod tests {
             (
                 "pi",
                 json!({"event":"session_before_compact"}),
-                (Idle, "compact"),
+                (Working, "compact"),
             ),
             (
                 "pi",
@@ -275,7 +287,7 @@ mod tests {
             (
                 "codex",
                 json!({"hook_event_name":"PreCompact"}),
-                (Idle, "compact"),
+                (Working, "compact"),
             ),
             (
                 "codex",

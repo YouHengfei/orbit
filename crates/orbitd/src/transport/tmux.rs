@@ -351,6 +351,7 @@ impl WakeTransport for TmuxPaneTransport {
             if let Some(report) = crate::watchdog::readiness(ctx) {
                 return report;
             }
+            let hook_idle = crate::watchdog::has_fresh_authoritative_idle(ctx);
             if let Some(ref m) = meta {
                 let limit = |key| std::env::var(key).ok().and_then(|v| v.parse::<u16>().ok());
                 if let Some(report) = cramped_pane(
@@ -359,6 +360,15 @@ impl WakeTransport for TmuxPaneTransport {
                     limit("ORBIT_TMUX_MIN_WIDTH").unwrap_or(40),
                     limit("ORBIT_TMUX_MIN_HEIGHT").unwrap_or(8),
                 ) {
+                    if hook_idle {
+                        return ReadinessReport {
+                            state: ReadinessState::Ready,
+                            detail: format!(
+                                "tmux pane {pane} ready via authoritative hook idle (skipping cramped-pane screen scrape)"
+                            ),
+                            payload: Some(json!({ "pane": pane, "hook_idle": true, "meta": m })),
+                        };
+                    }
                     return report;
                 }
             }

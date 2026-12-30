@@ -421,10 +421,7 @@ pub fn bind_role(
     state.recompute_revision()?;
 
     append_and_persist_task(&canonical, &state, &mut events, &ev)?;
-    if existing_session
-        .as_ref()
-        .is_some_and(|id| id != &record.session_id)
-    {
+    if existing_session.is_some() {
         super::seat_status::remove_seat_status(&canonical, &req.task_id, &seat_key_str)?;
     }
     Ok(record)

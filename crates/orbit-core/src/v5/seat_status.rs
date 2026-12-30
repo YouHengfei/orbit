@@ -256,7 +256,10 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
     {
         return Ok(false);
     }
-    let compact = report.source == SeatStatusSource::Hook && report.last_event == "compact";
+    let pre_compact = report.source == SeatStatusSource::Hook
+        && report.last_event == "compact"
+        && report.state == SeatRuntimeState::Working;
+    let is_compact = report.source == SeatStatusSource::Hook && report.last_event == "compact";
     if let Some(old) = previous {
         let lower_source_blocked = !watchdog
             && report.source.priority() < old.source.priority()
@@ -264,12 +267,12 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
         if report.updated_at_ms < old.updated_at_ms || lower_source_blocked {
             return Ok(false);
         }
-        if compact {
+        if pre_compact {
             report.state = old.state
         } else if old.last_event == "compact"
             && report.source == SeatStatusSource::Hook
             && report.state == SeatRuntimeState::Idle
-            && report.last_event == "stop"
+            && matches!(report.last_event.as_str(), "stop" | "idle")
         {
             report.last_event = "compact".to_string();
         }
@@ -288,7 +291,7 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
         report.unacked = old.unacked;
         report.deferred = old.deferred;
     }
-    if !compact
+    if !is_compact
         && report.state == SeatRuntimeState::Working
         && let Some(ticket) = report.pending_ack_ticket_id.take()
     {
@@ -429,6 +432,45 @@ mod tests {
                 .last_event,
             "UserPromptSubmit"
         );
+
+        // Post-compact Idle (e.g. SessionStart(source="compact")) must transition Working -> Idle
+        // with last_event="compact" rather than staying stuck in Working.
+        let mut post_compact = SeatRuntimeStatus::new(&seat, Idle, Hook, 13);
+        post_compact.last_event = "compact".into();
+        assert!(upsert_seat_status(&root, post_compact).unwrap());
+        let after_post = read_seat_status(&root, TASK, KEY).unwrap().unwrap();
+        assert_eq!(after_post.state, Idle);
+        assert_eq!(after_post.last_event, "compact");
+
+        // bind --replace with the SAME session_id must still clear stale Crashed status + dead pid.
+        let mut crashed = after_post;
+        crashed.state = Crashed;
+        crashed.source = Daemon;
+        crashed.pid = Some(0);
+        crashed.updated_at_ms = 14;
+        assert!(upsert_seat_status(&root, crashed).unwrap());
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: TASK.into(),
+                role: KEY.into(),
+                session_id: seat.session_id.clone(),
+                harness: Some("pi".into()),
+                transport: Default::default(),
+                handle: None,
+                acp_session_id: None,
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: true,
+                liveness_override: None,
+            },
+            2.0,
+        )
+        .unwrap();
+        assert!(read_seat_status(&root, TASK, KEY).unwrap().is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

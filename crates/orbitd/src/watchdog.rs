@@ -12,8 +12,8 @@ use orbit_core::{
         acp_events::now_epoch_ms,
         evaluate_pid_liveness,
         schema::{
-            CardStatus, DecisionCardKind, EventKind, LivenessState, TaskStateV5, V5_EVENTS_FILE,
-            WorkState,
+            CardStatus, DecisionCardKind, EventKind, ExecutionMode, LivenessState, TaskStateV5,
+            V5_EVENTS_FILE, WorkState,
         },
         seat_status::{
             SeatRuntimeState as State, SeatRuntimeStatus as Status, SeatStatusSource as Source,
@@ -82,6 +82,16 @@ pub(crate) fn readiness(ctx: &WakeContext) -> Option<ReadinessReport> {
         detail: detail.into(),
         payload: Some(payload),
     })
+}
+
+pub(crate) fn has_fresh_authoritative_idle(ctx: &WakeContext) -> bool {
+    let Some(s) = current(&ctx.root, &ctx.session) else {
+        return false;
+    };
+    authoritative(&s)
+        && s.state == State::Idle
+        && now_epoch_ms().saturating_sub(s.updated_at_ms)
+            <= seconds("ORBIT_SEAT_STATUS_STALE_SECS", 600)
 }
 
 pub(crate) fn became_idle(
@@ -400,8 +410,8 @@ async fn inspect(
         && let Some(delivered) = s.delivered_at_ms
     {
         if (authoritative(&s)
-            && (s.updated_at_ms > delivered
-                || (s.updated_at_ms == delivered && s.state == State::Working)))
+            && matches!(s.state, State::Working | State::Blocked)
+            && s.updated_at_ms >= delivered)
             || (task.head_event_id != s.delivered_event_id
                 && acted(&db, seat, s.delivered_event_id.as_deref()))
         {
@@ -420,8 +430,10 @@ async fn inspect(
     if s.state == State::Stalled && !owner {
         transition(&mut next, State::Idle, now, String::new());
     } else if owner
+        && task.execution_mode == ExecutionMode::AlwaysOn
         && authoritative(&s)
         && next.pending_ack_ticket_id.is_none()
+        && s.deferred.is_none()
         && s.state == State::Idle
         && s.last_event != "session_start"
         && s.last_event != "session_end"
@@ -814,5 +826,33 @@ mod tests {
         f2.inspect().await;
         assert!(current(&f2.cfg.root, &f2.seat).is_none());
         assert!(f2.task().cards.is_empty());
+
+        // B1 regression: an Idle Stop hook arriving after Delivered must NOT ack the pending wake.
+        let mut f3 = Fixture::new("executor");
+        f3.enqueue();
+        crate::run_tick(&f3.cfg).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        f3.hook(State::Idle, "stop");
+        f3.inspect().await;
+        assert!(f3.status().unacked);
+        assert!(f3.status().acked_ticket_id.is_none());
+
+        // W1 regression: a seat with a live deferred wake must not be flagged Stalled while idle.
+        let f4 = Fixture::new("executor");
+        f4.hook(State::Idle, "stop");
+        update_wake_status(&f4.cfg.root, &f4.seat, now_epoch_ms(), |s, _| {
+            s.deferred = Some(orbit_core::v5::seat_status::LiveDeferralState {
+                ticket_id: "wake_pending".into(),
+                reason: "draft".into(),
+                detail: String::new(),
+                deferred_since_ms: 1,
+                next_retry_at_ms: 2,
+                consecutive_defers: 1,
+            });
+            true
+        })
+        .unwrap();
+        f4.inspect().await;
+        assert_eq!(f4.status().state, State::Idle);
     }
 }
