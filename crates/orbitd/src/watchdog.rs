@@ -406,7 +406,17 @@ async fn inspect(
             None,
             2.0,
         );
-        let _ = recover_seat_status(root, seat, new_pid, now, old.as_ref().map(|s| s.seq));
+        // Only reset seat-status when no status exists yet or the existing status is
+        // Crashed / carries a dead PID. Never downgrade a live authoritative Hook:Working
+        // report that raced ahead of a stale tick-start sessions snapshot.
+        let old_is_live_authoritative = old.as_ref().is_some_and(|s| {
+            matches!(s.source, Source::Acp | Source::Hook)
+                && s.state != State::Crashed
+                && !status_needs_recovery
+        });
+        if !old_is_live_authoritative {
+            let _ = recover_seat_status(root, seat, new_pid, now, old.as_ref().map(|s| s.seq));
+        }
         return Ok(());
     }
     if old.is_none() && seat.liveness == LivenessState::Exited {
@@ -985,5 +995,32 @@ mod tests {
         assert_eq!(f.status().last_event, "reopened");
         assert_eq!(f.status().pid, Some(live_pid));
         assert_eq!(f.task().board_revision, rev_before);
+
+        // W1 regression: if a concurrent Hook:Working already landed while the tick-start
+        // sessions snapshot still shows seat_dead, watchdog refreshes sessions.json PID
+        // WITHOUT downgrading Hook:Working to Probe:Idle("reopened") or wiping agent_session_id.
+        let mut live_hook = Status::new(
+            &f.seat,
+            State::Working,
+            Source::Hook,
+            f.status().updated_at_ms + 100,
+        );
+        live_hook.pid = Some(live_pid);
+        live_hook.agent_session_id = Some("live-agent-sid".into());
+        live_hook.last_event = "agent_start".into();
+        assert!(upsert_seat_status(&f.cfg.root, live_hook).unwrap());
+        let mut stale_seat = f.seat.clone();
+        stale_seat.liveness = LivenessState::Exited;
+        stale_seat.pid = Some(dead_pid);
+        inspect(&f.cfg, &tcfg, &stale_seat, now_epoch_ms() + 60_000)
+            .await
+            .unwrap();
+        let preserved = f.status();
+        assert_eq!(preserved.state, State::Working);
+        assert_eq!(preserved.source, Source::Hook);
+        assert_eq!(
+            preserved.agent_session_id.as_deref(),
+            Some("live-agent-sid")
+        );
     }
 }

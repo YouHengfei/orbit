@@ -562,3 +562,75 @@ fn unnormalized_next_role_and_wake_role_target_role_normalize_cleanly() {
     let final_state = fixture.state("normalize_task");
     assert!(final_state.hop_count >= 3);
 }
+
+#[test]
+fn handoff_wake_uses_refreshed_live_pid_from_sessions_json() {
+    let fixture = Fixture::new("refreshed_pid");
+    fixture.seed_always_on_task("refresh_task");
+
+    // Bind executor with a dead PID so state.json records dead pid=999_999.
+    orbit_core::v5::sessions::bind_role(
+        &fixture.root,
+        orbit_core::v5::sessions::BindRoleRequest {
+            task_id: "refresh_task".into(),
+            role: "executor".into(),
+            session_id: "executor/e1".into(),
+            harness: Some("pi".into()),
+            transport: orbit_core::v5::sessions::TransportKind::RexBlock,
+            handle: Some("rex://block:refresh-1".into()),
+            acp_session_id: None,
+            cwd: Some(fixture.root.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(999_999),
+            replace: false,
+            liveness_override: Some(orbit_core::v5::schema::LivenessState::Exited),
+        },
+        2.0,
+    )
+    .expect("bind exited executor");
+
+    // Simulate in-place reopened-agent PID refresh (updates sessions.json only, not state.json).
+    let refreshed = orbit_core::v5::sessions::refresh_seat_pid(
+        &fixture.root,
+        "refresh_task",
+        "executor",
+        "executor/e1",
+        std::process::id(),
+        None,
+        2.0,
+    )
+    .expect("refresh_seat_pid");
+    assert!(refreshed);
+
+    let res = handoff(
+        &fixture.root,
+        handoff_req(
+            "refresh_task",
+            "planner/p1",
+            "Handoff after in-place executor reopen",
+            Some(WorkState::Ready),
+            Some("executor — run tests"),
+            Vec::new(),
+            None,
+            WakeTriggerPolicy::default(),
+            None,
+            &fixture.trust_file,
+        ),
+        2.0,
+    )
+    .expect("handoff should enqueue wake for refreshed live seat");
+    assert!(
+        matches!(
+            res.wake,
+            WakeOutcome::Enqueued {
+                ref target_role,
+                ..
+            } if target_role == "executor"
+        ),
+        "handoff must sync refreshed sessions.json PID instead of opening seat_offline card: {:?}",
+        res.wake
+    );
+    assert_eq!(fixture.inbox("executor").len(), 1);
+}

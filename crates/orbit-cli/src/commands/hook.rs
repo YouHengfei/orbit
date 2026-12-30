@@ -106,7 +106,9 @@ fn select<'a>(
     let cwd = cwd.canonicalize().ok();
     let target_harness = canonical(harness);
     // Keep ties ambiguous until a strictly stronger identifier resolves them.
-    let mut best = 0;
+    // Prefer Live seats over Exited seats at the same rank so a stale Exited seat on
+    // another active task sharing the same pane handle cannot shadow a Live seat.
+    let mut best: (u8, bool) = (0, false);
     let mut found = None;
     for s in sessions {
         let harness_matches =
@@ -122,7 +124,7 @@ fn select<'a>(
         if exited && !allow_exited {
             continue;
         }
-        let rank = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
+        let rank: u8 = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
             4
         } else if agent.is_some() && s.acp_session_id.as_deref() == agent {
             3
@@ -141,10 +143,11 @@ fn select<'a>(
         } else {
             continue;
         };
-        if rank > best {
-            best = rank;
+        let score = (rank, !exited);
+        if score > best {
+            best = score;
             found = Some(s)
-        } else if rank == best {
+        } else if score == best {
             found = None
         }
     }
@@ -667,6 +670,90 @@ mod tests {
             rev_before,
             "in-place PID recovery must not churn board_revision"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_seat_beats_exited_seat_sharing_same_pane_handle_on_other_task() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-live-over-exited-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("old_task", "old", "planner/p"))
+            .unwrap();
+        db.create_task(CreateTaskRequest::simple("new_task", "new", "planner/p"))
+            .unwrap();
+        let shared_handle = "rex://block:shared-pane-1";
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "old_task".into(),
+                role: "executor".into(),
+                session_id: "executor/old".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some(shared_handle.into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(999_999),
+                replace: false,
+                liveness_override: Some(LivenessState::Exited),
+            },
+            2.0,
+        )
+        .unwrap();
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "new_task".into(),
+                role: "executor".into(),
+                session_id: "executor/new".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some(shared_handle.into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+
+        let h = handles(Some(shared_handle), |_| None);
+        let mut a = args("pi");
+        a.cwd = Some(root.clone());
+        a.pid = Some(std::process::id());
+        report(
+            Some(&root),
+            &a,
+            &json!({"hook_event_name": "agent_start"}),
+            &h,
+        )
+        .unwrap();
+
+        assert!(
+            read_seat_status(&root, "old_task", "executor")
+                .unwrap()
+                .is_none(),
+            "stale exited seat on old_task must not shadow live seat"
+        );
+        let saved = read_seat_status(&root, "new_task", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, SeatRuntimeState::Working);
+        assert_eq!(saved.session_id, "executor/new");
         std::fs::remove_dir_all(root).unwrap();
     }
 }
