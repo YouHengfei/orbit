@@ -67,17 +67,20 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let state_str = t.map(|t| t.state.as_str()).unwrap_or("ready");
                     let is_selected_task = state.selected_task.as_deref() == Some(task_id.as_str());
                     let task_live = state.task_live.get(task_id);
-                    let task_waiting_user = !*closed
-                        && (task_live.is_some_and(|s| s.is_waiting_user())
-                            || (is_selected_task && state.live_runtime.is_any_role_waiting_user()));
-                    let task_working = !*closed
-                        && !task_waiting_user
-                        && (task_live.is_some_and(|s| s.is_working())
-                            || (is_selected_task && state.live_runtime.is_any_role_working()));
+                    let runtime = task_live
+                        .map(|s| &s.runtime)
+                        .or_else(|| is_selected_task.then_some(&state.live_runtime))
+                        .filter(|_| !*closed);
+                    let attention = runtime.and_then(|rt| rt.attention());
+                    let task_waiting_user = runtime.is_some_and(|rt| rt.needs_review());
+                    let task_working =
+                        !task_waiting_user && runtime.is_some_and(|rt| rt.is_any_role_working());
                     let display_state = if task_waiting_user {
                         "review"
                     } else if task_working {
                         "working"
+                    } else if let Some(a) = attention {
+                        a.label()
                     } else {
                         state_str
                     };
@@ -100,6 +103,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         theme.warning
                     } else if task_working {
                         theme.accent
+                    } else if let Some(a) = attention {
+                        theme.state_color(a.label())
                     } else if *needs_attention {
                         theme.warning
                     } else {
@@ -112,7 +117,13 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let fold_prefix = format!(" {fold_ic} ");
                     let state_prefix = format!("{icon} ");
-                    let right_state = format!(" {display_state}");
+                    let right_state = if let Some(a) = attention
+                        && (task_working || task_waiting_user)
+                    {
+                        format!(" {} {display_state}", sym.state_icon(a.label()))
+                    } else {
+                        format!(" {display_state}")
+                    };
                     let lead_w = UnicodeWidthStr::width(fold_prefix.as_str())
                         + UnicodeWidthStr::width(state_prefix.as_str());
                     let right_w = UnicodeWidthStr::width(right_state.as_str());

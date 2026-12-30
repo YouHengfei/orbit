@@ -2,6 +2,7 @@ use orbit_actions::WakeOutcome;
 use orbit_core::model::{GlobalStatus, TaskStatus};
 use orbit_core::v4::sanitize_line;
 use orbit_core::v5::schema::{ClaimRecordV5, ExecutionMode, TaskStateV5};
+use orbit_core::v5::seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource};
 use orbit_core::v5::sessions::SessionRecord;
 
 pub fn format_global_status_text(data: &GlobalStatus) -> String {
@@ -210,6 +211,75 @@ pub fn format_init_task_text(task: &TaskStateV5) -> String {
     lines.join("\n")
 }
 
+/// Flatten the original record so legacy consumers still see exactly the same
+/// fields when a seat has never reported activity.
+#[derive(serde::Serialize)]
+pub(crate) struct SeatRow<'a> {
+    #[serde(flatten)]
+    seat: &'a SessionRecord,
+    #[serde(flatten)]
+    runtime: Option<RuntimeFields>,
+}
+#[derive(serde::Serialize)]
+struct RuntimeFields {
+    runtime_state: SeatRuntimeState,
+    runtime_source: SeatStatusSource,
+    last_event: String,
+    unacked: bool,
+    runtime_detail: String,
+}
+
+impl<'a> SeatRow<'a> {
+    pub fn new(seat: &'a SessionRecord, status: Option<SeatRuntimeStatus>) -> Self {
+        let runtime = status
+            .filter(|s| {
+                s.session_id == seat.session_id
+                    && s.task_id == seat.task_id
+                    && s.seat_key == seat.seat_key()
+            })
+            .map(|s| RuntimeFields {
+                runtime_state: s.state,
+                runtime_source: s.source,
+                last_event: s.last_event,
+                unacked: s.unacked,
+                runtime_detail: s.detail,
+            });
+        Self { seat, runtime }
+    }
+
+    pub fn text(&self) -> String {
+        let s = self.seat;
+        let mut label = s.liveness.as_str().to_owned();
+        let mut warning = "";
+        if let Some(r) = &self.runtime {
+            let state = match r.runtime_state {
+                SeatRuntimeState::Working => "working",
+                SeatRuntimeState::Blocked => "blocked",
+                SeatRuntimeState::Idle => "idle",
+                SeatRuntimeState::Crashed => "crashed",
+                SeatRuntimeState::Stalled if r.last_event == "compact" => "stalled (compact)",
+                SeatRuntimeState::Stalled => "stalled",
+            };
+            if r.runtime_state == SeatRuntimeState::Crashed {
+                label = state.into()
+            } else {
+                label.push_str(" · ");
+                label.push_str(state)
+            }
+            if r.unacked {
+                warning = " [unacked]"
+            }
+        }
+        format!(
+            "{} {}={} [{label}]{warning} transport={}",
+            s.task_id,
+            s.seat_key(),
+            s.session_id,
+            s.transport.as_str()
+        )
+    }
+}
+
 pub fn format_bind_text(rec: &SessionRecord) -> String {
     let mut parts = vec![format!(
         "Bound {}/{} -> {} [{}] via {}",
@@ -366,4 +436,49 @@ pub fn format_release_text(claim: &ClaimRecordV5) -> String {
         claim.session,
         claim.resources.join(", ")
     )
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    #[test]
+    fn seats_omit_missing_or_replaced_status_and_show_current_activity() {
+        let seat: SessionRecord = serde_json::from_value(serde_json::json!({
+            "task_id":"demo","role":"executor","slot":"api","session_id":"executor/e",
+            "transport":"tmux_pane","liveness":"live","bound_at":"","updated_at":""
+        }))
+        .unwrap();
+        let mut s = SeatRuntimeStatus::new(
+            &seat,
+            SeatRuntimeState::Stalled,
+            SeatStatusSource::Daemon,
+            123,
+        );
+        s.last_event = "compact".into();
+        s.unacked = true;
+        s.detail = "stalled after compact".into();
+        let row = SeatRow::new(&seat, Some(s.clone()));
+        let data = serde_json::to_value(&row).unwrap();
+        assert_eq!(data["runtime_state"], "stalled");
+        assert_eq!(data["runtime_source"], "daemon");
+        assert_eq!(data["last_event"], "compact");
+        assert_eq!(data["runtime_detail"], "stalled after compact");
+        assert_eq!(data["unacked"], true);
+        assert_eq!(
+            row.text(),
+            "demo executor:api=executor/e [live · stalled (compact)] [unacked] transport=tmux_pane"
+        );
+        s.session_id = "executor/old".into();
+        for report in [None, Some(s)] {
+            let row = SeatRow::new(&seat, report);
+            assert_eq!(
+                serde_json::to_value(&row).unwrap(),
+                serde_json::to_value(&seat).unwrap()
+            );
+            assert_eq!(
+                row.text(),
+                "demo executor:api=executor/e [live] transport=tmux_pane"
+            );
+        }
+    }
 }

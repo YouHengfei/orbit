@@ -97,6 +97,18 @@ impl UiLang {
         }
     }
 
+    pub fn resume_seat(self) -> &'static str {
+        match self {
+            Self::En => "w: resume",
+            Self::Zh => "w: 恢复",
+        }
+    }
+    pub fn retry_wake(self) -> &'static str {
+        match self {
+            Self::En => "w: retry",
+            Self::Zh => "w: 重试",
+        }
+    }
     pub fn role_roster_title(self) -> &'static str {
         match self {
             Self::En => " Role Seat Roster",

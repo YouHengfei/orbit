@@ -985,27 +985,25 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
         Commands::Seats { task, format } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let seats = list_sessions(&root, task.as_deref())?;
+            let rows: Vec<_> = seats
+                .iter()
+                .map(|s| {
+                    let status = orbit_core::v5::seat_status::read_seat_status(
+                        &root,
+                        &s.task_id,
+                        &s.seat_key(),
+                    )
+                    .ok()
+                    .flatten();
+                    crate::format::SeatRow::new(s, status)
+                })
+                .collect();
             match resolve_output_format(format) {
-                OutputFormat::Json => print_json(&seats)?,
+                OutputFormat::Json => print_json(&rows)?,
+                OutputFormat::Text if rows.is_empty() => println!("(no bound seats)"),
                 OutputFormat::Text => {
-                    if seats.is_empty() {
-                        println!("(no bound seats)");
-                    } else {
-                        for s in &seats {
-                            let label = if s.slot.is_some() {
-                                s.seat_key()
-                            } else {
-                                s.role.clone()
-                            };
-                            println!(
-                                "{} {}={} [{}] transport={}",
-                                s.task_id,
-                                label,
-                                s.session_id,
-                                s.liveness.as_str(),
-                                s.transport.as_str()
-                            );
-                        }
+                    for row in rows {
+                        println!("{}", row.text());
                     }
                 }
             }
