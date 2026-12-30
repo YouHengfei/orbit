@@ -238,6 +238,28 @@ orbit wake --task <task_id> --role <role> --msg "Resume now" --force --format te
 
 ### 8.1 Unified Seat Status (single read-only snapshot)
 
+Agent hooks and wake transports sit on **separate, cooperating layers**:
+
+```text
+Agent CLI (agy / pi / codex / claude / opencode)
+   │  (1) Telemetry layer (orthogonal state observation)
+   ▼
+Agent Hooks ──▶ `orbit hook report` ──▶ .orbit/seat-status/<task>/<seat>.json
+                                              │
+                     ┌────────────────────────┴────────────────────────┐
+                     ▼                                                 ▼
+           orbit tui / orbit seats                                  orbitd
+           (read-only display:                            (wake scheduler & watchdog)
+            ACP > hook > probe)                                        │
+                                    (2) Transport layer (delivery)     ▼
+                                                      rex_block / herdr_pane / tmux_pane / acp
+```
+
+Transports (`rex_block`, `herdr_pane`, `tmux_pane`, `acp`) own **how** a wake prompt is
+delivered; hooks own **what** the agent inside that pane is doing. When hooks are disabled
+(`--no-hooks`), interactive transports continue working via their built-in OSC / screen-scrape
+(`probe`) fallback.
+
 Per-seat volatile runtime state is written atomically to
 `.orbit/seat-status/<task_id>/<seat_key>.json` (`SeatRuntimeStatus`) by agent hooks
 (`orbit hook report --harness <id>`), the `orbitd` watchdog, and probe fallbacks:
@@ -287,6 +309,12 @@ Pending ──dispatch──▶ Delivered ──agent hook Working/Blocked──
 - A clean interactive `SessionEnd` / `quit`, a fresh process start, or a rebind (`--replace`) is
   **not** a crash; binding `--replace` with the same session resets stale `crashed` state and
   dead PIDs.
+- **In-place reopened-agent recovery:** if an interactive agent (`rex_block` / `herdr_pane` /
+  `tmux_pane`) is quit (`exited`) and later reopened inside the exact same bound pane, both
+  strong-handle hook reports (`orbit hook report`) and the `orbitd` watchdog automatically
+  refresh the seat's live PID in `.orbit/sessions.json` (zero `board_revision` churn) and
+  recover `.orbit/seat-status/` back to `idle` without requiring `/bind-task --replace`. Bare
+  shells (`zsh` / `bash`) and unrelated commands (`vim`, etc.) never trigger false recovery.
 
 ### 8.4 Post-Compaction & Stalled-Owner Detection
 

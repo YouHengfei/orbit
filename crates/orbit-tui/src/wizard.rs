@@ -535,6 +535,8 @@ pub fn build_harnesses_picker(
             ("codex", UiLang::Zh) => "OpenAI Codex CLI · `.agents/skills` 与 `codex-acp`",
             ("claude-code", UiLang::En) => "Anthropic Claude Code · `.claude/skills` + adapter",
             ("claude-code", UiLang::Zh) => "Anthropic Claude Code · `.claude/skills` 与适配器",
+            ("opencode", UiLang::En) => "OpenCode CLI · `.config/opencode` plugin + ACP v1",
+            ("opencode", UiLang::Zh) => "OpenCode 编程助手 · `.config/opencode` 插件与 ACP v1",
             _ => "",
         };
         items.push(ChoiceItem {
@@ -1072,6 +1074,10 @@ fn print_quickstart_summary(
             writeln!(out, "  UI / TUI:           orbit tui")?;
             writeln!(out, "  Wake transport:     auto")?;
             writeln!(out, "  Execution mode:     auto-wake")?;
+            writeln!(
+                out,
+                "  Agent hooks:        enabled for selected harnesses (non-destructive; --no-hooks to skip)"
+            )?;
         }
         UiLang::Zh => {
             writeln!(out, "推荐配置摘要：")?;
@@ -1082,6 +1088,10 @@ fn print_quickstart_summary(
             writeln!(out, "  TUI 控制台：       orbit tui")?;
             writeln!(out, "  默认唤醒传输：     auto")?;
             writeln!(out, "  任务执行模式：     auto-wake")?;
+            writeln!(
+                out,
+                "  Agent Hook 适配器：为所选工具非破坏性安装（可用 --no-hooks 跳过）"
+            )?;
         }
     }
     Ok(())
@@ -1135,7 +1145,7 @@ fn print_summary(
             writeln!(out, "  Transport:     {default_transport}")?;
             writeln!(
                 out,
-                "  Auto-enabled:  conditional global router (on), ACP defaults (on)"
+                "  Auto-enabled:  conditional global router (on), ACP defaults (on), non-destructive agent hooks (on; --no-hooks to skip)"
             )?;
         }
         UiLang::Zh => {
@@ -1161,7 +1171,7 @@ fn print_summary(
             writeln!(out, "  默认传输：     {default_transport}")?;
             writeln!(
                 out,
-                "  默认启用：     条件式全局路由 (开)、默认 ACP 工具配置 (开)"
+                "  默认启用：     条件式全局路由 (开)、默认 ACP 工具配置 (开)、非破坏性 Agent Hook 适配器 (开；可用 --no-hooks 跳过)"
             )?;
         }
     }

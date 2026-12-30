@@ -64,6 +64,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
   ],
   "enable_tui_popup": false,
   "enable_global_router": true,
+  "enable_agent_hooks": true,
   "updated_at": "2026-12-25 22:00"
 }
 ```
@@ -76,6 +77,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
 - **`transport`**: Wake transport configuration (`default`, `fallback_order`, and per-backend `backends.<name>.{enabled, bin, socket}`). Configure at install time (`orbit install --global --transport <backend>`) or anytime via `orbit transport use <backend>`, `orbit transport config --fallback ... --bin ...`, and inspect selection reasoning with `orbit transport doctor`. Interactive Terminal seats (`native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`) support live same-session watching via `orbit watch`; Headless ACP seats (`acp`) run over stdio JSON-RPC and are monitored in `orbit tui` `Live`.
 - **`live_history_lines` / `live_show_thoughts`**: Memory cap (range `50..=10000`, default `500`) and `[THOUGHT]` visibility for `orbit tui` Tab `2` (`Live`) and `orbit acp logs`.
 - **`enable_global_router`**: Installs a ~28-word conditional global router that activates **only** when `ORBIT.md` exists in the current workspace.
+- **`enable_agent_hooks`**: Default `true` (`false` via `orbit install --global --no-hooks`, preserved across `orbit update` and `--refresh`). Installs non-destructive seat-status hook/extension adapters for the selected `harnesses` (`antigravity`, `pi`, `codex`, `claude-code`, `opencode`) without touching existing user/Herdr/Orca hooks or `~/.codex/config.toml`; removed cleanly by `orbit uninstall` and inspected read-only by `orbit doctor`.
 - **Legacy `enable_local_index`**: Removed together with the SQLite query cache. Older `settings.json` files that still contain it load cleanly (the key is ignored) and the next save omits it.
 
 ---
@@ -93,6 +95,7 @@ All `.orbit/` files are excluded from Git by default (`.gitignore` / `.git/info/
 | **`.orbit/install-manifest.json`** | Schema v3 checksum manifest for vendored/repo installs |
 | **`.orbit/project-profile.md`** *(optional)* | Repo profile and `<!-- orbit:learned:start/end -->` block used by `/learn-from-target` and `/dream-reflect` (preserved across updates) |
 | **`.orbit/daemon/`** | `pid.json`, `daemon.log`, and `effects.jsonl` written while `orbitd` is running |
+| **`.orbit/seat-status/<task>/<seat>.json`** | Volatile per-seat runtime status snapshots (`working`, `blocked`, `idle`, `crashed`, `stalled`, wake acks, live deferrals) written atomically by `orbit hook report` and `orbitd` with zero `board_revision` churn |
 | **`.orbit/tasks/<id>/`** | Task workspace: `events.jsonl` + `state.json` (v5 source of truth), projected `state.md` (with `## Team` table), local `roster-seen/<seat>.json` peer-awareness snapshots (non-revisioned), durable `records.md` / `README.md`, `stages/`, `assets/`, and `runs/` |
 | **`.orbit/shared/`** | Cross-task `README.md` resource claims, shared scripts, baselines, and `findings.md` |
 

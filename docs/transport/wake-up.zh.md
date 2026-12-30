@@ -232,6 +232,27 @@ orbit wake --task <task_id> --role <role> --msg "Resume now" --force --format te
 
 ### 8.1 统一席位状态（单一只读快照）
 
+Agent Hook 与唤醒传输协议位于**不同分层并协同工作**：
+
+```text
+Agent CLI（agy / pi / codex / claude / opencode）
+   │  (1) 遥测层（正交的状态观测侧通道）
+   ▼
+Agent Hooks ──▶ `orbit hook report` ──▶ .orbit/seat-status/<task>/<seat>.json
+                                              │
+                     ┌────────────────────────┴────────────────────────┐
+                     ▼                                                 ▼
+           orbit tui / orbit seats                                  orbitd
+           （纯只读展示：                                   （唤醒调度器与看门狗）
+            ACP > hook > probe）                                       │
+                                    (2) 传输层（消息投递）              ▼
+                                                      rex_block / herdr_pane / tmux_pane / acp
+```
+
+传输层（`rex_block`、`herdr_pane`、`tmux_pane`、`acp`）负责**如何**投递唤醒提示；
+Hook 层负责汇报窗格内 Agent **正在做什么**。即便通过 `--no-hooks` 关闭 Hook，
+交互式传输仍可通过内置 OSC / 截屏启发式（`probe`）正常兜底工作。
+
 每个席位的易失性运行状态会原子写入 `.orbit/seat-status/<task_id>/<seat_key>.json`
 （`SeatRuntimeStatus`），写入方包括 Agent Hook（`orbit hook report --harness <id>`）、
 `orbitd` 看门狗与 probe 兜底：
@@ -274,6 +295,11 @@ Pending ──投递──▶ Delivered ──Agent Hook Working/Blocked──�
   **绝不自动重试**。
 - 正常交互式 `SessionEnd` / `quit`、新进程启动或 `--replace` 重新绑定都不算崩溃；
   用同一 `--session` 执行 `bind --replace` 会重置陈旧的 `crashed` 状态与已死 PID。
+- **同窗格重开自动恢复：** 当交互式席位（`rex_block` / `herdr_pane` / `tmux_pane`）的
+  Agent 退出变为 `exited` 后，若在同一绑定窗格内重新打开匹配该 Harness 的 Agent，
+  强句柄 Hook 上报（`orbit hook report`）与 `orbitd` 看门狗都会自动刷新 `.orbit/sessions.json`
+  中的存活 PID（零 `board_revision` 变动）并将 `.orbit/seat-status/` 恢复为 `idle`，
+  无需重新执行 `/bind-task --replace`；裸 Shell（`zsh`/`bash`）或无关命令（如 `vim`）不会误恢复。
 
 ### 8.4 压缩后卡死（stalled after compact）检测
 
