@@ -12,6 +12,7 @@ pub mod projector;
 pub mod roles;
 pub mod roster_seen;
 pub mod schema;
+pub mod seat_status;
 pub mod sessions;
 pub mod wire;
 

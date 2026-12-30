@@ -4,7 +4,7 @@
 //!
 //! Exercises the Tier 2A `TmuxPaneTransport` through the real `orbitd::run_tick`
 //! pipeline (seat binding -> liveness gate -> effect journal -> Decision Cards):
-//! 1. Clean wake delivers `capture-pane -p -e -t <pane>` -> single-line `send-keys -l`
+//! 1. Clean wake delivers `capture-pane -p -e -J -t <pane>` -> single-line `send-keys -l`
 //!    (<= 280 chars) -> `send-keys ... Enter`.
 //! 2. OSC 7501 rev 0.4 `working` / `blocked` records defer until `done` (never clobber).
 //! 3. TUI busy footer, unsent human draft text, and legacy OSC 7577 `draft=1` defer.
@@ -404,7 +404,10 @@ async fn scenario_01_tmux_clean_wake_delivers_single_line_and_enter() {
         Some("display-message"),
         "preflight must query tmux metadata first: {calls:?}"
     );
-    assert_eq!(calls[1], args(&["capture-pane", "-p", "-e", "-t", "%42"]));
+    assert_eq!(
+        calls[1],
+        args(&["capture-pane", "-p", "-e", "-J", "-t", "%42"])
+    );
     assert_eq!(sends[0].len(), 5, "send-keys -l carries exactly one arg");
     assert_eq!(
         sends[0][..4],
@@ -435,7 +438,7 @@ async fn scenario_01_tmux_clean_wake_delivers_single_line_and_enter() {
     );
     assert_eq!(
         calls.last().expect("post-submit verify capture"),
-        &args(&["capture-pane", "-p", "-e", "-t", "%42"]),
+        &args(&["capture-pane", "-p", "-e", "-J", "-t", "%42"]),
         "final call must be post-submit verification capture-pane"
     );
     assert_eq!(

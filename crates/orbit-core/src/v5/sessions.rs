@@ -421,6 +421,12 @@ pub fn bind_role(
     state.recompute_revision()?;
 
     append_and_persist_task(&canonical, &state, &mut events, &ev)?;
+    if existing_session
+        .as_ref()
+        .is_some_and(|id| id != &record.session_id)
+    {
+        super::seat_status::remove_seat_status(&canonical, &req.task_id, &seat_key_str)?;
+    }
     Ok(record)
 }
 
@@ -554,6 +560,7 @@ pub fn unbind_role_with_action(
         state.recompute_revision()?;
         append_and_persist_task(&canonical, &state, &mut events, &ev)?;
     }
+    super::seat_status::remove_seat_status(&canonical, &req.task_id, &removed_seat_key)?;
     let _ = crate::v5::roster_seen::remove_roster_seen(&canonical, &req.task_id, &removed_seat_key);
 
     Ok(removed)

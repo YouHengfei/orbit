@@ -426,6 +426,9 @@ impl Storage for JsonlDirStorage {
             self.append_event_under_lock(&events_path, &res.event)?;
             events.push(res.event.clone());
             self.persist_task_and_project_hot(&state, &events)?;
+            if state.state.is_terminal() {
+                crate::v5::seat_status::remove_task_seat_statuses(&self.root, &tid)?;
+            }
             if let Some((role, msg)) = res.inbox {
                 self.append_inbox_internal(&role, &msg)?;
             }
@@ -487,6 +490,9 @@ impl Storage for JsonlDirStorage {
             self.append_event_under_lock(&events_path, &ev)?;
             events.push(ev.clone());
             self.persist_task_and_project_hot(&state, &events)?;
+            if state.state.is_terminal() {
+                crate::v5::seat_status::remove_task_seat_statuses(&self.root, &tid)?;
+            }
             if was_terminal != state.state.is_terminal() {
                 let _idx_lock = self.acquire_lock(ROOT_INDEX)?;
                 self.refresh_orbit_index()?;

@@ -32,6 +32,11 @@ pub(crate) enum OutputFormat {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Commands {
+    /// Receive native agent lifecycle events
+    Hook {
+        #[command(subcommand)]
+        action: HookCommands,
+    },
     /// Read-only global or single-task status (auto-detects v5 JsonlDir or v4 Markdown)
     #[command(display_order = 6)]
     Status {
@@ -1195,4 +1200,34 @@ impl Cli {
     pub(crate) fn lock_timeout(&self) -> f64 {
         self.timeout.unwrap_or(2.0)
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum HookCommands {
+    /// Update a bound seat from flags or a piped native JSON event
+    Report(HookReport),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct HookReport {
+    #[arg(long,value_parser=["agy","antigravity","pi","codex","claude-code","opencode"])]
+    pub harness: String,
+    #[arg(long)]
+    pub event: Option<String>,
+    #[arg(long,value_parser=["working","blocked","idle","exited"])]
+    pub state: Option<String>,
+    #[arg(long)]
+    pub last_event: Option<String>,
+    #[arg(long)]
+    pub detail: Option<String>,
+    #[arg(long)]
+    pub pid: Option<u32>,
+    #[arg(long)]
+    pub agent_session_id: Option<String>,
+    #[arg(long)]
+    pub cwd: Option<PathBuf>,
+    #[arg(long)]
+    pub handle: Option<String>,
+    #[arg(long)]
+    pub no_stdin: bool,
 }

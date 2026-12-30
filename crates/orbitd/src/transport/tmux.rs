@@ -38,9 +38,11 @@ pub struct TmuxPaneMeta {
     pub current_path: Option<String>,
     pub session_name: Option<String>,
     pub window_index: Option<String>,
+    pub pane_width: Option<u16>,
+    pub pane_height: Option<u16>,
 }
 
-const TMUX_META_FORMAT: &str = "#{pane_dead}|#{pane_in_mode}|#{pane_current_command}|#{pane_pid}|#{pane_current_path}|#{session_name}|#{window_index}";
+const TMUX_META_FORMAT: &str = "#{pane_dead}|#{pane_in_mode}|#{pane_current_command}|#{pane_pid}|#{pane_current_path}|#{session_name}|#{window_index}|#{pane_width}|#{pane_height}";
 
 pub fn parse_tmux_pane_meta(raw: &str) -> Option<TmuxPaneMeta> {
     let line = raw.lines().next()?.trim();
@@ -69,6 +71,22 @@ pub fn parse_tmux_pane_meta(raw: &str) -> Option<TmuxPaneMeta> {
         current_path,
         session_name,
         window_index,
+        pane_width: parts.get(7).and_then(|s| s.trim().parse().ok()),
+        pane_height: parts.get(8).and_then(|s| s.trim().parse().ok()),
+    })
+}
+
+fn cramped_pane(
+    meta: &TmuxPaneMeta,
+    pane: &str,
+    min_width: u16,
+    min_height: u16,
+) -> Option<ReadinessReport> {
+    let (w, h) = (meta.pane_width?, meta.pane_height?);
+    (w<min_width || h<min_height).then(||ReadinessReport{
+        state:ReadinessState::Deferred,
+        detail:format!("pane_too_small=true ({w}x{h} < {min_width}x{min_height}); enlarge/zoom pane or enable agent hooks"),
+        payload:Some(json!({"pane":pane,"pane_too_small":true,"pane_width":w,"pane_height":h})),
     })
 }
 
@@ -213,7 +231,7 @@ impl WakeTransport for TmuxPaneTransport {
             let tmux_bin = resolve_tmux_bin(Some(cfg));
             let timeout = Duration::from_secs(2);
             let current_pane = std::env::var("TMUX_PANE").ok();
-            let fmt = "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{pane_current_path}|#{session_name}|#{window_index}";
+            let fmt = "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{pane_current_path}|#{session_name}|#{window_index}|#{pane_width}|#{pane_height}";
             let Ok(out) =
                 run_tmux_with_timeout(&tmux_bin, &["list-panes", "-a", "-F", fmt], timeout).await
             else {
@@ -318,12 +336,21 @@ impl WakeTransport for TmuxPaneTransport {
                         payload: Some(json!({ "pane": pane, "tmux_copy_mode": true, "meta": m })),
                     };
                 }
+                let limit = |key| std::env::var(key).ok().and_then(|v| v.parse::<u16>().ok());
+                if let Some(report) = cramped_pane(
+                    m,
+                    pane,
+                    limit("ORBIT_TMUX_MIN_WIDTH").unwrap_or(40),
+                    limit("ORBIT_TMUX_MIN_HEIGHT").unwrap_or(8),
+                ) {
+                    return report;
+                }
             }
 
             // 2. Capture visible pane & run Layer 1 + Layer 2 OSC / TUI heuristics
             let capture = match run_tmux_with_timeout(
                 &tmux_bin,
-                &["capture-pane", "-p", "-e", "-t", pane],
+                &["capture-pane", "-p", "-e", "-J", "-t", pane],
                 tmux_timeout,
             )
             .await
@@ -395,7 +422,7 @@ impl WakeTransport for TmuxPaneTransport {
                     || async {
                         run_tmux_with_timeout(
                             &tmux_bin,
-                            &["capture-pane", "-p", "-e", "-t", pane],
+                            &["capture-pane", "-p", "-e", "-J", "-t", pane],
                             tmux_timeout,
                         )
                         .await
@@ -517,7 +544,7 @@ impl WakeTransport for TmuxPaneTransport {
                 || async {
                     run_tmux_with_timeout(
                         tmux_bin_ref,
-                        &["capture-pane", "-p", "-e", "-t", pane],
+                        &["capture-pane", "-p", "-e", "-J", "-t", pane],
                         tmux_timeout,
                     )
                     .await
@@ -593,9 +620,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cramped_dimensions_defer_before_draft_detection() {
+        for (w, h) in [(30, 10), (80, 5), (40, 8)] {
+            let meta = parse_tmux_pane_meta(&format!("0|0|pi|1|/tmp|s|0|{w}|{h}")).unwrap();
+            assert_eq!((meta.pane_width, meta.pane_height), (Some(w), Some(h)));
+            let report = cramped_pane(&meta, "%1", 40, 8);
+            if w == 40 {
+                assert!(report.is_none());
+                continue;
+            }
+            let report = report.unwrap();
+            assert!(matches!(report.state, ReadinessState::Deferred));
+            assert_eq!(report.payload.unwrap()["pane_too_small"], true);
+            assert!(!report.detail.contains("draft"));
+        }
+    }
+
+    #[test]
     fn parses_tmux_meta_and_bare_shell_guards() {
         let meta =
             parse_tmux_pane_meta("0|1|zsh|474|/Users/demo/repo|orbit|1\n").expect("valid meta");
+        assert_eq!((meta.pane_width, meta.pane_height), (None, None));
         assert!(!meta.pane_dead);
         assert!(meta.pane_in_mode);
         assert_eq!(meta.current_command, "zsh");

@@ -106,51 +106,45 @@ pub struct RetireWakeTicket {
     pub target_role: String,
 }
 
-/// Derive a compact, user-facing defer reason tag (`copy_mode`, `scroll`, `modal`,
-/// `draft`, `busy`, `streaming`, or `deferred`) from readiness payload & detail text.
+/// Prefer explicit readiness signals to heuristic draft detection.
 pub fn infer_defer_reason(detail: &str, payload: Option<&Value>) -> String {
-    if let Some(p) = payload {
-        if p.get("tmux_copy_mode").and_then(Value::as_bool) == Some(true) {
-            return "copy_mode".to_string();
-        }
-        if p.get("herdr_scrolled_back").and_then(Value::as_bool) == Some(true) {
-            return "scroll".to_string();
-        }
-        if p.get("modal_prompt").and_then(Value::as_bool) == Some(true) {
-            return "modal".to_string();
-        }
-        if p.get("draft_non_empty").and_then(Value::as_bool) == Some(true) {
-            return "draft".to_string();
-        }
-        if p.get("rex_program_status_busy").and_then(Value::as_bool) == Some(true)
-            || p.get("herdr_agent_status_busy").and_then(Value::as_bool) == Some(true)
-            || p.get("busy").and_then(Value::as_bool) == Some(true)
-        {
-            return "busy".to_string();
-        }
-        if p.get("pane_streaming").and_then(Value::as_bool) == Some(true) {
-            return "streaming".to_string();
-        }
-    }
     let lower = detail.to_ascii_lowercase();
-    if lower.contains("copy_mode") {
-        "copy_mode".to_string()
-    } else if lower.contains("scrolled_back") {
-        "scroll".to_string()
-    } else if lower.contains("modal_prompt=true") {
-        "modal".to_string()
-    } else if lower.contains("draft_non_empty=true") {
-        "draft".to_string()
-    } else if lower.contains("busy=true")
-        || lower.contains("program_status_busy")
-        || lower.contains("agent_status_busy")
+    let flag = |key: &str| {
+        payload.and_then(|p| p.get(key)).and_then(Value::as_bool) == Some(true)
+            || lower.contains(&format!("{key}=true"))
+    };
+    let marker = |key: &str| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '=')
+            .any(|part| part == key)
+    };
+    let reason = if flag("tmux_copy_mode") || marker("copy_mode") {
+        "copy_mode"
+    } else if flag("herdr_scrolled_back") || marker("scrolled_back") {
+        "scroll"
+    } else if flag("pane_too_small") {
+        "pane_too_small"
+    } else if flag("hook_blocked") || flag("blocked") || marker("hook_blocked") {
+        "blocked"
+    } else if flag("modal_prompt") {
+        "modal"
+    } else if flag("busy")
+        || flag("rex_program_status_busy")
+        || flag("herdr_agent_status_busy")
+        || flag("hook_working")
+        || marker("rex_program_status_busy")
+        || marker("herdr_agent_status_busy")
+        || marker("hook_working")
     {
-        "busy".to_string()
-    } else if lower.contains("pane_streaming=true") {
-        "streaming".to_string()
+        "busy"
+    } else if flag("draft_non_empty") {
+        "draft"
+    } else if flag("pane_streaming") {
+        "streaming"
     } else {
-        "deferred".to_string()
-    }
+        "deferred"
+    };
+    reason.to_owned()
 }
 
 pub struct EffectJournal;
@@ -445,6 +439,26 @@ impl EffectJournal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_defer_signals_beat_draft() {
+        for (key, reason) in [
+            ("busy", "busy"),
+            ("hook_working", "busy"),
+            ("rex_program_status_busy", "busy"),
+            ("herdr_agent_status_busy", "busy"),
+            ("pane_too_small", "pane_too_small"),
+            ("hook_blocked", "blocked"),
+            ("blocked", "blocked"),
+        ] {
+            let payload = serde_json::json!({(key):true,"draft_non_empty":true});
+            assert_eq!(super::infer_defer_reason("", Some(&payload)), reason);
+            assert_eq!(
+                super::infer_defer_reason(&format!("draft_non_empty=true {key}=true"), None),
+                reason
+            );
+        }
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 

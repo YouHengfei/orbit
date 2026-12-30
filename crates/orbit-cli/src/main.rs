@@ -31,6 +31,7 @@ fn run(mut cli: Cli) -> Result<i32, OrbitError> {
         return Ok(0);
     };
     match command {
+        Commands::Hook { action } => commands::hook::dispatch(&cli, action),
         command @ (Commands::Guide { .. }
         | Commands::Install { .. }
         | Commands::Init { .. }
