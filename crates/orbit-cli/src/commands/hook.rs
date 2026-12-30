@@ -157,6 +157,15 @@ fn report(
         .cwd
         .clone()
         .or_else(|| field(data, "cwd").map(PathBuf::from))
+        .or_else(|| {
+            data.get("workspacePaths")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
         .or_else(|| std::env::current_dir().ok())
     else {
         return Ok(());
@@ -482,6 +491,60 @@ mod tests {
             .unwrap();
         assert_eq!(second.state, SeatRuntimeState::Idle);
         assert_eq!(second.pid, Some(4242));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn antigravity_workspace_paths_fallback_resolves_root_when_cwd_absent() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-agy-ws-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("hooks3", "test", "planner/p"))
+            .unwrap();
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "hooks3".into(),
+                role: "planner".into(),
+                session_id: "planner/agy".into(),
+                harness: Some("antigravity".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:agy1".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+        let a = args("antigravity");
+        let h = handles(Some("rex://block:agy1"), |_| None);
+        report(
+            None,
+            &a,
+            &json!({
+                "hookEventName": "PreInvocation",
+                "conversationId": "conv-123",
+                "workspacePaths": [root.display().to_string()]
+            }),
+            &h,
+        )
+        .unwrap();
+        let saved = read_seat_status(&root, "hooks3", "planner")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, SeatRuntimeState::Working);
+        assert_eq!(saved.agent_session_id.as_deref(), Some("conv-123"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

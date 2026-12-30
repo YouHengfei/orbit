@@ -39,8 +39,10 @@ const CODEX_EVENTS: &[&str] = &[
     "PermissionRequest",
     "Interrupt",
     "PreCompact",
+    "PostCompact",
     "Stop",
 ];
+const CLAUDE_CODE_MATCHER_EVENTS: &[&str] = &["PermissionRequest", "Notification"];
 const CLAUDE_CODE_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
@@ -222,6 +224,52 @@ fn shared_events(harness: &str) -> &'static [&'static str] {
     }
 }
 
+fn desired_shared_hook_group(harness: &str, event: &str, command: &str) -> Value {
+    let handler = json!({
+        "type": "command",
+        "command": command,
+        "timeout": 10,
+    });
+    if harness == "claude-code" && CLAUDE_CODE_MATCHER_EVENTS.contains(&event) {
+        json!({
+            "matcher": "*",
+            "hooks": [handler],
+        })
+    } else {
+        json!({
+            "hooks": [handler],
+        })
+    }
+}
+
+/// Remove ONLY Orbit-tagged commands from an event array. If an outer matcher group holds
+/// both foreign sub-hooks and an Orbit sub-hook, preserve the foreign sub-hooks intact.
+fn strip_marker_from_event_array(arr: &mut Vec<Value>, marker: &str) -> bool {
+    let mut changed = false;
+    let mut next = Vec::with_capacity(arr.len());
+    for mut entry in arr.drain(..) {
+        if !value_contains_marker(&entry, marker) {
+            next.push(entry);
+            continue;
+        }
+        if let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
+            let before = inner.len();
+            inner.retain(|sub| !value_contains_marker(sub, marker));
+            if inner.len() != before {
+                changed = true;
+            }
+            if !inner.is_empty() {
+                next.push(entry);
+            }
+        } else {
+            // Flat Orbit entry (e.g. legacy format): remove it completely.
+            changed = true;
+        }
+    }
+    *arr = next;
+    changed
+}
+
 /// Insert / refresh Orbit-tagged hook entries in `hooks.<Event>` arrays while preserving all
 /// other top-level keys and all pre-existing user/Herdr/Orca hook entries.
 fn upsert_shared_hooks_json(
@@ -260,13 +308,13 @@ fn upsert_shared_hooks_json(
     }
     let before = Value::Object(root.clone());
     let marker = marker_for(harness);
-    let desired = json!({"type": "command", "command": command});
     let hooks = root
         .entry("hooks".to_string())
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .expect("validated hooks object");
     for event in events {
+        let desired = desired_shared_hook_group(harness, event, command);
         let arr = hooks
             .entry((*event).to_string())
             .or_insert_with(|| Value::Array(Vec::new()))
@@ -280,8 +328,8 @@ fn upsert_shared_hooks_json(
         if has_desired && orbit_entries == 1 {
             continue;
         }
-        arr.retain(|entry| !value_contains_marker(entry, &marker));
-        arr.push(desired.clone());
+        strip_marker_from_event_array(arr, &marker);
+        arr.push(desired);
     }
     let updated = Value::Object(root);
     if updated == before {
@@ -307,7 +355,7 @@ fn upsert_antigravity_hooks_json(
     for event in ANTIGRAVITY_EVENTS {
         entry.insert(
             (*event).to_string(),
-            json!([{"type": "command", "command": command}]),
+            json!([{"type": "command", "command": command, "timeout": 10}]),
         );
     }
     root.insert("orbit-seat-status".to_string(), Value::Object(entry));
@@ -378,21 +426,36 @@ pub(crate) fn codex_config_hints(home_dir: &Path) -> Vec<String> {
         return Vec::new();
     };
     let mut hints = Vec::new();
+    let mut section = String::new();
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .to_ascii_lowercase();
             continue;
         }
         let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.starts_with("hooks=false") || compact.starts_with("enable_hooks=false") {
+        let in_features_or_root = section.is_empty() || section == "features";
+        if in_features_or_root
+            && (compact.starts_with("hooks=false")
+                || compact.starts_with("codex_hooks=false")
+                || compact.starts_with("enable_hooks=false"))
+        {
             hints.push(format!(
                 "Codex CLI hooks are disabled (`hooks = false` in {}); Orbit leaves config.toml untouched — enable hooks manually to receive seat status.",
                 path.display()
             ));
         }
+        let in_hooks_section = section.is_empty() || section.contains("hook");
         if compact.starts_with("hooks_trusted=false")
             || compact.starts_with("trust_hooks=false")
-            || compact.starts_with("trusted=false")
+            || (in_hooks_section && compact.starts_with("trusted=false"))
         {
             hints.push(format!(
                 "Codex CLI `/hooks` trust may be pending ({}); run `/hooks` inside Codex CLI to review and trust the Orbit hook entries.",
@@ -478,14 +541,12 @@ fn strip_shared_entries(root: &mut Map<String, Value>, marker: &str) -> Result<b
     let mut empty_events = Vec::new();
     let keys: Vec<String> = hooks.keys().cloned().collect();
     for key in keys {
-        if let Some(Value::Array(arr)) = hooks.get_mut(&key) {
-            let before = arr.len();
-            arr.retain(|entry| !value_contains_marker(entry, marker));
-            if arr.len() != before {
-                changed = true;
-                if arr.is_empty() {
-                    empty_events.push(key);
-                }
+        if let Some(Value::Array(arr)) = hooks.get_mut(&key)
+            && strip_marker_from_event_array(arr, marker)
+        {
+            changed = true;
+            if arr.is_empty() {
+                empty_events.push(key);
             }
         }
     }
@@ -872,11 +933,30 @@ mod tests {
         assert_eq!(after["hooks"]["Stop"][0], before["hooks"]["Stop"][0]);
         for event in CLAUDE_CODE_EVENTS {
             let arr = after["hooks"][event].as_array().unwrap();
-            let orbit_count = arr
+            let orbit_entries: Vec<&Value> = arr
                 .iter()
                 .filter(|e| value_contains_marker(e, &marker_for("claude-code")))
-                .count();
-            assert_eq!(orbit_count, 1, "event {event} must have one orbit entry");
+                .collect();
+            assert_eq!(
+                orbit_entries.len(),
+                1,
+                "event {event} must have one orbit entry"
+            );
+            let group = orbit_entries[0];
+            assert!(
+                group["hooks"].as_array().is_some_and(|h| {
+                    h.len() == 1
+                        && h[0]["type"] == "command"
+                        && h[0]["timeout"] == 10
+                        && h[0]["command"]
+                            .as_str()
+                            .is_some_and(|c| c.contains(&marker_for("claude-code")))
+                }),
+                "event {event} must use matcher-group hooks wrapper: {group}"
+            );
+            if CLAUDE_CODE_MATCHER_EVENTS.contains(event) {
+                assert_eq!(group["matcher"], "*");
+            }
         }
 
         let removed = uninstall_hooks(&paths, false);
@@ -884,6 +964,40 @@ mod tests {
         let restored: Value = serde_json::from_str(&fs::read_to_string(&claude).unwrap()).unwrap();
         assert_eq!(restored, before);
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn shared_group_removal_preserves_co_located_foreign_subhook() {
+        let mut root: Map<String, Value> = json!({
+            "hooks": {
+                "Stop": [
+                    {
+                        "hooks": [
+                            {"type": "command", "command": "user-stop-hook"},
+                            {"type": "command", "command": "orbit hook report --harness codex || true"}
+                        ]
+                    }
+                ]
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(strip_shared_entries(&mut root, &marker_for("codex")).unwrap());
+        assert_eq!(
+            Value::Object(root),
+            json!({
+                "hooks": {
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {"type": "command", "command": "user-stop-hook"}
+                            ]
+                        }
+                    ]
+                }
+            })
+        );
     }
 
     #[test]
@@ -968,10 +1082,18 @@ mod tests {
         let home = temp_home("codex");
         let cfg = home.join(".codex/config.toml");
         fs::create_dir_all(cfg.parent().unwrap()).unwrap();
-        fs::write(&cfg, "[features]\nhooks = false\n").unwrap();
+        fs::write(
+            &cfg,
+            "[projects.\"/tmp/demo\"]\ntrusted = false\n\n[features]\nhooks = false\n",
+        )
+        .unwrap();
         let bytes = fs::read(&cfg).unwrap();
         let hints = codex_config_hints(&home);
         assert!(hints.iter().any(|h| h.contains("hooks = false")));
+        assert!(
+            !hints.iter().any(|h| h.contains("/hooks")),
+            "unrelated [projects.*] trusted=false must not trigger /hooks warning: {hints:?}"
+        );
         assert_eq!(fs::read(&cfg).unwrap(), bytes);
         let _ = fs::remove_dir_all(home);
     }

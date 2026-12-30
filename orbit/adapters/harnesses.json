@@ -88,7 +88,7 @@
       "hook_adapter": {
         "kind": "shared-json-merge",
         "path": ".codex/hooks.json",
-        "events": ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Interrupt", "PreCompact", "Stop"]
+        "events": ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Interrupt", "PreCompact", "PostCompact", "Stop"]
       },
       "router_default": {
         "path": "AGENTS.md",

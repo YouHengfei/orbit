@@ -4,9 +4,14 @@ import { spawn } from "node:child_process";
 
 const ORBIT_BIN = __ORBIT_BIN_JSON__;
 const REPORT_TIMEOUT_MS = 1500;
+const IDLE_DEBOUNCE_MS = 250;
+const RETRY_GRACE_MS = 2500;
+const RETRYABLE_ERROR_RE =
+  /overloaded|provider.?returned.?error|rate.?limit|too many requests|429|500|502|503|504|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|ended without|http2 request did not get a response|timed? out|timeout|terminated|retry delay/i;
 
 function orbitReport(payload: Record<string, unknown>): void {
   try {
+    const body = { cwd: process.cwd(), ...payload };
     const child = spawn(
       ORBIT_BIN,
       ["hook", "report", "--harness", "pi", "--pid", String(process.pid)],
@@ -36,58 +41,122 @@ function orbitReport(payload: Record<string, unknown>): void {
     });
     if (child.stdin) {
       child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify(payload));
+      child.stdin.end(JSON.stringify(body));
     }
   } catch {
     // Never fail the Pi session.
   }
 }
 
+function retryableErrorMessage(event: any): string | undefined {
+  if (
+    event?.retryable === true ||
+    event?.error?.retryable === true ||
+    event?.reason?.retryable === true
+  ) {
+    return String(event?.error?.message ?? event?.reason?.message ?? "retryable error");
+  }
+  const messages = Array.isArray(event?.messages) ? event.messages : [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.role === "assistant") {
+      if (msg?.stopReason !== "error") return undefined;
+      const text = String(msg?.errorMessage ?? "");
+      return RETRYABLE_ERROR_RE.test(text) ? text || "retryable provider error" : undefined;
+    }
+  }
+  return undefined;
+}
+
 export default function orbitSeatStatusExtension(pi: any): void {
   try {
     if (!pi || typeof pi.on !== "function") return;
-    let pendingIdle: any = null;
-    const hasUi = (ctx: any): boolean => !!(ctx && ctx.hasUI === true);
+    let rootSession = false;
+    let agentActive = false;
+    let currentSessionId: string | undefined;
+    let pendingIdle: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    pi.on("session_start", async (_event: any, ctx: any) => {
-      if (!hasUi(ctx)) return;
-      orbitReport({ hook_event_name: "SessionStart" });
-    });
-
-    pi.on("agent_start", async (_event: any, ctx: any) => {
-      if (!hasUi(ctx)) return;
+    const clearTimers = () => {
       if (pendingIdle) {
         clearTimeout(pendingIdle);
         pendingIdle = null;
       }
-      orbitReport({ hook_event_name: "agent_start" });
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const refreshSessionId = (ctx: any) => {
+      try {
+        const id = ctx?.sessionManager?.getSessionId?.();
+        if (typeof id === "string" && id.length > 0) currentSessionId = id;
+      } catch {
+        // ignore
+      }
+    };
+
+    const withSession = (payload: Record<string, unknown>): Record<string, unknown> =>
+      currentSessionId ? { session_id: currentSessionId, ...payload } : payload;
+
+    pi.on("session_start", async (_event: any, ctx: any) => {
+      if (ctx?.hasUI !== true) return;
+      rootSession = true;
+      refreshSessionId(ctx);
+      clearTimers();
+      // A `/reload` mid-turn replaces the extension without emitting another agent_start.
+      agentActive = ctx?.isIdle?.() === false;
+      orbitReport(
+        withSession({
+          hook_event_name: agentActive ? "agent_start" : "SessionStart",
+        }),
+      );
+    });
+
+    pi.on("agent_start", async (_event: any, ctx: any) => {
+      if (!rootSession && ctx?.hasUI !== true) return;
+      rootSession = true;
+      refreshSessionId(ctx);
+      clearTimers();
+      agentActive = true;
+      orbitReport(withSession({ hook_event_name: "agent_start" }));
     });
 
     pi.on("agent_end", async (event: any, ctx: any) => {
-      if (!hasUi(ctx)) return;
-      // Hold Working while Pi is about to auto-retry a retryable error.
-      const retryable =
-        event?.retryable === true ||
-        event?.error?.retryable === true ||
-        event?.reason?.retryable === true;
-      if (retryable) return;
-      if (pendingIdle) clearTimeout(pendingIdle);
+      if (!rootSession && ctx?.hasUI !== true) return;
+      if (!agentActive) return;
+      agentActive = false;
+      clearTimers();
+      // Hold Working while Pi is about to auto-retry a retryable provider error.
+      const retryMsg = retryableErrorMessage(event);
+      if (retryMsg) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          orbitReport(withSession({ hook_event_name: "blocked", detail: retryMsg }));
+        }, RETRY_GRACE_MS);
+        retryTimer.unref?.();
+        return;
+      }
       pendingIdle = setTimeout(() => {
         pendingIdle = null;
-        orbitReport({ hook_event_name: "agent_end" });
-      }, 250);
+        orbitReport(withSession({ hook_event_name: "agent_end" }));
+      }, IDLE_DEBOUNCE_MS);
+      pendingIdle.unref?.();
     });
 
     pi.on("session_before_compact", async (_event: any, ctx: any) => {
-      if (!hasUi(ctx)) return;
-      orbitReport({ hook_event_name: "session_before_compact" });
+      if (!rootSession && ctx?.hasUI !== true) return;
+      refreshSessionId(ctx);
+      orbitReport(withSession({ hook_event_name: "session_before_compact" }));
     });
 
     pi.on("session_shutdown", async (event: any, ctx: any) => {
-      if (!hasUi(ctx)) return;
+      if (!rootSession && ctx?.hasUI !== true) return;
+      clearTimers();
       // Only a clean `quit` counts as a session exit; reloads keep the seat live.
       if (event?.reason !== "quit") return;
-      orbitReport({ hook_event_name: "session_shutdown" });
+      orbitReport(withSession({ hook_event_name: "session_shutdown" }));
     });
   } catch {
     // Never fail the Pi session.

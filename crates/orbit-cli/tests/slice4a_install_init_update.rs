@@ -2035,19 +2035,30 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
             .as_array()
             .unwrap_or_else(|| panic!("missing claude event {ev}: {claude_after}"));
         let marker = "orbit hook report --harness claude-code";
+        let orbit_entries: Vec<&Value> = arr
+            .iter()
+            .filter(|e| e.to_string().contains(marker))
+            .collect();
         assert_eq!(
-            arr.iter()
-                .filter(|e| e.to_string().contains(marker))
-                .count(),
+            orbit_entries.len(),
             1,
             "claude event {ev} must have one Orbit entry: {arr:?}"
         );
+        let group = orbit_entries[0];
         assert!(
-            arr.iter().any(|e| e["command"]
-                .as_str()
-                .is_some_and(|c| c.contains("--pid \"$PPID\"") && c.contains("|| true"))),
-            "claude event {ev} must use silent fallback + $PPID: {arr:?}"
+            group["hooks"].as_array().is_some_and(|h| {
+                h.len() == 1
+                    && h[0]["type"] == "command"
+                    && h[0]["timeout"] == 10
+                    && h[0]["command"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("--pid \"$PPID\"") && c.contains("|| true"))
+            }),
+            "claude event {ev} must use matcher-group hooks wrapper with silent fallback + $PPID: {group:?}"
         );
+        if matches!(ev, "PermissionRequest" | "Notification") {
+            assert_eq!(group["matcher"], "*", "claude event {ev} matcher: {group}");
+        }
     }
 
     // Codex CLI: user hook entries + userKey preserved; events merged.
@@ -2067,24 +2078,29 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
         "PermissionRequest",
         "Interrupt",
         "PreCompact",
+        "PostCompact",
         "Stop",
     ] {
         let arr = codex_after["hooks"][ev]
             .as_array()
             .unwrap_or_else(|| panic!("missing codex event {ev}: {codex_after}"));
         let marker = "orbit hook report --harness codex";
-        assert_eq!(
-            arr.iter()
-                .filter(|e| e.to_string().contains(marker))
-                .count(),
-            1,
-            "codex event {ev}"
-        );
+        let orbit_entries: Vec<&Value> = arr
+            .iter()
+            .filter(|e| e.to_string().contains(marker))
+            .collect();
+        assert_eq!(orbit_entries.len(), 1, "codex event {ev}");
+        let group = orbit_entries[0];
         assert!(
-            arr.iter().any(|e| e["command"]
-                .as_str()
-                .is_some_and(|c| c.contains("--pid \"$PPID\"") && c.contains("|| true"))),
-            "codex event {ev} must use silent fallback + $PPID: {arr:?}"
+            group["hooks"].as_array().is_some_and(|h| {
+                h.len() == 1
+                    && h[0]["type"] == "command"
+                    && h[0]["timeout"] == 10
+                    && h[0]["command"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("--pid \"$PPID\"") && c.contains("|| true"))
+            }),
+            "codex event {ev} must use hooks-group wrapper with silent fallback + $PPID: {group:?}"
         );
     }
 
@@ -2130,10 +2146,12 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
     }
     assert!(pi_text.contains(&area.home.join(".local/bin/orbit").display().to_string()));
 
-    // OpenCode managed plugin file + node --check syntax sanity.
+    // OpenCode managed plugin file + ESM node --input-type=module --check syntax sanity.
     let oc_text = fs::read_to_string(&oc_hook).expect("opencode plugin written");
     for required in [
         "// managed by orbit",
+        "import { spawn } from \"node:child_process\"",
+        "export const OrbitSeatStatusPlugin",
         "chat.message",
         "session.status",
         "session.idle",
@@ -2157,14 +2175,23 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
     if let Ok(version) = Command::new("node").arg("--version").output()
         && version.status.success()
     {
-        let check = Command::new("node")
-            .arg("--check")
-            .arg(&oc_hook)
-            .output()
-            .expect("run node --check");
+        let mut child = Command::new("node")
+            .args(["--input-type=module", "--check"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn node --input-type=module --check");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(oc_text.as_bytes())
+            .expect("pipe OpenCode plugin");
+        let check = child.wait_with_output().expect("wait node check");
         assert!(
             check.status.success(),
-            "node --check failed on OpenCode plugin: {}",
+            "node --input-type=module --check failed on OpenCode plugin: {}",
             String::from_utf8_lossy(&check.stderr)
         );
     }

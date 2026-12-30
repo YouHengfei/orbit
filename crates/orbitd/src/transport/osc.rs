@@ -412,12 +412,22 @@ pub fn prompt_contains_unsent_text(pane_text: &str, needle: &str) -> bool {
                     || continuation.join(" ").starts_with(needle);
             }
         }
-        if matches!(trimmed, ">" | "❯" | "›" | "$" | "%" | "#") {
+        if matches!(trimmed, ">" | "❯" | "›" | "$" | "%" | "#")
+            || is_codex_list_or_option_line(trimmed)
+        {
             return false;
         }
         continuation.push(trimmed);
     }
     false
+}
+
+fn is_codex_list_or_option_line(trimmed: &str) -> bool {
+    if trimmed.starts_with("• ") || trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+        return true;
+    }
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && trimmed[digits..].starts_with(". ")
 }
 
 fn starts_with_braille_spinner(s: &str) -> bool {
@@ -743,5 +753,14 @@ Turn took 3m 41s
         assert!(!has_interactive_modal_prompt(
             "Notes: Enter to select / Use arrow keys\n────────\n│   │\n────────\n"
         ));
+    }
+
+    #[test]
+    fn codex_continuation_stops_on_bullet_and_numbered_option_lines() {
+        let pane_with_bullets = "› [Orbit wake task=t1 role=executor]\n• Working on task...\n1. Allow once\n2. Deny\ngpt-5.4 · 74% left · ~/repo";
+        assert!(
+            !prompt_contains_unsent_text(pane_with_bullets, "[Orbit wake task=t1"),
+            "bullet/numbered lines below echoed prompt must stop continuation scan"
+        );
     }
 }

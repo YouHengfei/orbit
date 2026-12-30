@@ -282,7 +282,11 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
             report.updated_at_ms
         };
         report.seq = old.seq.saturating_add(1);
-        report.pid = report.pid.or(old.pid);
+        report.pid = report.pid.or_else(|| {
+            (old.state != SeatRuntimeState::Crashed)
+                .then_some(old.pid)
+                .flatten()
+        });
         report.agent_session_id = report.agent_session_id.or(old.agent_session_id);
         report.pending_ack_ticket_id = old.pending_ack_ticket_id;
         report.delivered_at_ms = old.delivered_at_ms;
@@ -512,5 +516,24 @@ mod tests {
             assert!(!seat_status_path(&root, TASK, KEY).unwrap().exists());
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn recovery_from_crashed_does_not_inherit_dead_pid() {
+        let (root, _db, seat) = fixture();
+        let mut crashed = SeatRuntimeStatus::new(&seat, Crashed, Daemon, 10);
+        crashed.pid = Some(999_999);
+        write_seat_status(&root, &crashed).unwrap();
+
+        let mut recovered = SeatRuntimeStatus::new(&seat, Working, Hook, 20);
+        recovered.pid = None;
+        assert!(upsert_seat_status(&root, recovered).unwrap());
+        let saved = read_seat_status(&root, TASK, KEY).unwrap().unwrap();
+        assert_eq!(saved.state, Working);
+        assert_eq!(
+            saved.pid, None,
+            "in-place recovery without --pid must not re-inherit dead PID from Crashed"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
