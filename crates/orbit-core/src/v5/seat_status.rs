@@ -217,13 +217,20 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
     }
     let compact = report.source == SeatStatusSource::Hook && report.last_event == "compact";
     if let Some(old) = previous {
-        if report.updated_at_ms < old.updated_at_ms
-            || (!watchdog && report.source.priority() < old.source.priority())
-        {
+        let lower_source_blocked = !watchdog
+            && report.source.priority() < old.source.priority()
+            && (report.source == SeatStatusSource::Probe || old.state != SeatRuntimeState::Idle);
+        if report.updated_at_ms < old.updated_at_ms || lower_source_blocked {
             return Ok(false);
         }
         if compact {
             report.state = old.state
+        } else if old.last_event == "compact"
+            && report.source == SeatStatusSource::Hook
+            && report.state == SeatRuntimeState::Idle
+            && report.last_event == "stop"
+        {
+            report.last_event = "compact".to_string();
         }
         report.state_since_ms = if report.state == old.state {
             old.state_since_ms
@@ -359,6 +366,27 @@ mod tests {
         watchdog.updated_at_ms = 6;
         assert!(upsert_seat_status(&root, watchdog.clone()).unwrap());
         assert!(!upsert_seat_status(&root, watchdog).unwrap());
+
+        // PreCompact followed by Stop must preserve `last_event == "compact"` until a new turn starts.
+        let mut pre_compact = SeatRuntimeStatus::new(&seat, Working, Hook, 10);
+        pre_compact.last_event = "compact".into();
+        assert!(upsert_seat_status(&root, pre_compact).unwrap());
+        let mut stop = SeatRuntimeStatus::new(&seat, Idle, Hook, 11);
+        stop.last_event = "stop".into();
+        assert!(upsert_seat_status(&root, stop).unwrap());
+        let after_stop = read_seat_status(&root, TASK, KEY).unwrap().unwrap();
+        assert_eq!(after_stop.state, Idle);
+        assert_eq!(after_stop.last_event, "compact");
+        let mut resumed = SeatRuntimeStatus::new(&seat, Working, Hook, 12);
+        resumed.last_event = "UserPromptSubmit".into();
+        assert!(upsert_seat_status(&root, resumed).unwrap());
+        assert_eq!(
+            read_seat_status(&root, TASK, KEY)
+                .unwrap()
+                .unwrap()
+                .last_event,
+            "UserPromptSubmit"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

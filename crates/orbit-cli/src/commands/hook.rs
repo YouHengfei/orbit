@@ -78,7 +78,7 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
 fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
     if let Some(h) = explicit {
         if h.starts_with("block:") {
-            return vec![format!("rex://{h}")];
+            return vec![format!("rex://{h}"), h.to_owned()];
         }
         return vec![h.to_owned()];
     }
@@ -87,7 +87,8 @@ fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<
         result.push(p)
     }
     if let Some(p) = get("REX_BLOCK") {
-        result.push(format!("rex://{p}"))
+        result.push(format!("rex://{p}"));
+        result.push(p);
     }
     if let Some(p) = get("HERDR_PANE_ID") {
         if let Some(s) = get("HERDR_SESSION") {
@@ -107,13 +108,17 @@ fn select<'a>(
     cwd: &Path,
 ) -> Option<&'a SessionRecord> {
     let cwd = cwd.canonicalize().ok();
+    let target_harness = canonical(harness);
     // Keep ties ambiguous until a strictly stronger identifier resolves them.
     let mut best = 0;
     let mut found = None;
     for s in sessions {
-        if s.liveness == LivenessState::Exited
-            || s.harness.as_deref().map(canonical) != Some(canonical(harness))
-        {
+        let harness_matches = s.harness.as_deref().map(canonical) == Some(target_harness);
+        let harness_conflicts = s
+            .harness
+            .as_deref()
+            .is_some_and(|h| canonical(h) != target_harness);
+        if s.liveness == LivenessState::Exited || harness_conflicts {
             continue;
         }
         let rank = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
@@ -122,7 +127,8 @@ fn select<'a>(
             3
         } else if pid.is_some() && s.pid == pid {
             2
-        } else if s.liveness == LivenessState::Live
+        } else if harness_matches
+            && s.liveness == LivenessState::Live
             && cwd.is_some()
             && s.cwd
                 .as_ref()
@@ -176,6 +182,9 @@ fn report(
         return Ok(());
     };
     let mut status = SeatRuntimeStatus::new(seat, state, SeatStatusSource::Hook, now_epoch_ms());
+    if status.harness.is_empty() {
+        status.harness = canonical(&args.harness).to_string();
+    }
     status.last_event = sanitize_line(event, 96);
     status.detail = sanitize_line(
         args.detail
@@ -185,7 +194,9 @@ fn report(
         512,
     );
     status.agent_session_id = agent.map(str::to_owned).or(status.agent_session_id);
-    status.pid = pid.or(status.pid);
+    // Keep only hook-reported agent PIDs here so upsert preserves an earlier agent PID
+    // instead of overwriting it with the multiplexer shell PID from `sessions.json`.
+    status.pid = pid;
     upsert_seat_status(&root, status)?;
     Ok(())
 }
@@ -398,6 +409,67 @@ mod tests {
             assert_eq!(updated.deferred, status.deferred);
         }
         assert_eq!(db.get_task("hooks").unwrap().board_revision, revision);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn handle_matches_unspecified_harness_and_preserves_agent_pid() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-hook-pid-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("hooks2", "test", "planner/p"))
+            .unwrap();
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "hooks2".into(),
+                role: "executor".into(),
+                session_id: "executor/e0".into(),
+                harness: None,
+                transport: TransportKind::TmuxPane,
+                handle: Some("%99".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()), // live shell PID in sessions.json
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+        let mut a = args("codex");
+        a.cwd = Some(root.clone());
+        a.pid = Some(4242);
+        let h = handles(Some("%99"), |_| None);
+        report(
+            Some(&root),
+            &a,
+            &json!({"hook_event_name":"UserPromptSubmit"}),
+            &h,
+        )
+        .unwrap();
+        let first = read_seat_status(&root, "hooks2", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.harness, "codex");
+        assert_eq!(first.pid, Some(4242));
+
+        // Follow-up hook without --pid must NOT overwrite agent PID 4242 with shell PID 1000.
+        a.pid = None;
+        report(Some(&root), &a, &json!({"hook_event_name":"Stop"}), &h).unwrap();
+        let second = read_seat_status(&root, "hooks2", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.state, SeatRuntimeState::Idle);
+        assert_eq!(second.pid, Some(4242));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
