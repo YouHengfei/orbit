@@ -9,12 +9,24 @@ let rootActive = false;
 let lastHeartbeatAt = 0;
 const childSessions = new Set();
 
+function detectPaneHandle() {
+  const tmux = process.env.TMUX_PANE?.trim();
+  if (tmux) return tmux;
+  const rex = process.env.REX_BLOCK?.trim();
+  if (rex) return rex.startsWith("rex://") ? rex : "rex://" + rex;
+  const pane = process.env.HERDR_PANE_ID?.trim();
+  const session = process.env.HERDR_SESSION?.trim();
+  if (pane) return "herdr://" + (session ? session + "/" : "") + pane;
+}
+
 function orbitReport(payload) {
   try {
     const body = { cwd: process.cwd(), ...payload };
+    const handle = detectPaneHandle();
     const child = spawn(
       ORBIT_BIN,
-      ["hook", "report", "--harness", "opencode", "--pid", String(process.pid)],
+      ["hook", "report", "--harness", "opencode", "--pid", String(process.pid),
+        ...(handle ? ["--handle", handle] : [])],
       { stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
     );
     const timer = setTimeout(() => {

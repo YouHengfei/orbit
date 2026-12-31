@@ -71,50 +71,73 @@ fn is_horizontal_divider(trimmed: &str) -> bool {
             .all(|c| matches!(c, '─' | '━' | '═' | '-' | '='))
 }
 
-/// Extract user-input lines from Pi's bordered TUI input box (located between the bottom
-/// two horizontal divider lines `─── ... ───`, with each interior line starting with `│`).
-///
-/// Pi's bottom-most `│` row inside the box displays model/provider/thinking metadata
-/// (e.g. `│ DeepSeek V4.1 Flash  Deepseek  max`) while the upper `│` rows hold the user's
-/// draft buffer. Returns `Some(user_input_lines)` when a Pi bordered input box is detected.
-fn extract_pi_bordered_input_lines<'a>(non_empty_lines: &[&'a str]) -> Option<Vec<&'a str>> {
-    let len = non_empty_lines.len();
-    let search_start = len.saturating_sub(14);
-    let mut rule_indices = Vec::new();
-    for (idx, line) in non_empty_lines.iter().enumerate().skip(search_start) {
-        if is_horizontal_divider(line.trim()) {
-            rule_indices.push(idx);
+fn is_pi_overflow_divider(line: &str) -> bool {
+    let rule = |c: char| matches!(c, '─' | '━' | '═' | '-' | '=');
+    if line.chars().take_while(|c| rule(*c)).take(2).count() != 2
+        || line.chars().rev().take_while(|c| rule(*c)).take(2).count() != 2
+    {
+        return false;
+    }
+    let mut fields = line.trim_matches(rule).split_whitespace();
+    matches!((fields.next(),fields.next(),fields.next(),fields.next()),
+        (Some("↑"|"↓"),Some(count),Some("more"),None) if count.bytes().all(|b|b.is_ascii_digit()))
+}
+
+fn is_pi_horizontal_divider(line: &str) -> bool {
+    is_horizontal_divider(line) || is_pi_overflow_divider(line)
+}
+
+/// Anchor at the footer, then scan the entire draft, including scrolled and wrapped rows.
+fn extract_pi_input_box_lines<'a>(
+    lines: &[&'a str],
+    allow_unbordered: bool,
+) -> Option<Vec<&'a str>> {
+    let bottom = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .take(8)
+        .find(|(_, line)| is_pi_horizontal_divider(line.trim()))?
+        .0;
+    let top = lines[..bottom]
+        .iter()
+        .rposition(|line| is_pi_horizontal_divider(line.trim()))?;
+    let interior = &lines[top + 1..bottom];
+    let bordered = !interior.is_empty() && interior.iter().all(|l| l.trim_start().starts_with('│'));
+    if !bordered && !allow_unbordered {
+        if let [line] = interior {
+            let text = line.trim();
+            if matches!(text, ">" | "❯" | "›")
+                || text
+                    .strip_prefix("> ")
+                    .is_some_and(|s| antigravity_placeholder("", s))
+            {
+                return None;
+            }
+        }
+        if !lines[bottom + 1..]
+            .iter()
+            .any(|l| is_pi_status_footer(l.trim()))
+            && !is_pi_overflow_divider(lines[top].trim())
+            && !is_pi_overflow_divider(lines[bottom].trim())
+        {
+            return None;
         }
     }
-    if rule_indices.len() < 2 {
-        return None;
-    }
-    let bottom_rule = *rule_indices.last()?;
-    let top_rule = rule_indices[rule_indices.len() - 2];
-    if bottom_rule <= top_rule + 1 {
-        return None;
-    }
-    let interior = &non_empty_lines[top_rule + 1..bottom_rule];
-    if interior.is_empty() || !interior.iter().all(|l| l.trim_start().starts_with('│')) {
-        return None;
-    }
-
-    let mut stripped: Vec<&str> = interior
+    let mut input: Vec<_> = interior
         .iter()
         .map(|l| {
-            let after = l.trim_start().trim_start_matches('│');
-            after.trim_end_matches('│').trim()
+            if bordered {
+                l.trim().trim_matches('│').trim()
+            } else {
+                l.trim()
+            }
         })
         .collect();
-
-    // Pi's bottom-most bordered line holds model/provider/thinking status when >= 2 rows exist
-    // (or when a single row looks like a model status bar separated by multiple spaces).
-    if stripped.len() >= 2 && is_pi_model_status_row(stripped[stripped.len() - 1]) {
-        stripped.pop();
-    } else if stripped.len() == 1 && is_pi_model_status_row(stripped[0]) {
-        stripped.clear();
+    if input.last().is_some_and(|l| is_pi_model_status_row(l)) {
+        input.pop();
     }
-    Some(stripped)
+    Some(input)
 }
 
 fn is_pi_model_status_row(text: &str) -> bool {
@@ -235,7 +258,7 @@ pub fn has_unsent_draft_for_harness(pane_text: &str, harness: Option<&str>) -> b
         .collect();
 
     if profile.bordered_input_box
-        && let Some(pi_input) = extract_pi_bordered_input_lines(&non_empty)
+        && let Some(pi_input) = extract_pi_input_box_lines(&non_empty, profile.harness == "pi")
     {
         return pi_input.iter().any(|line| !line.trim().is_empty());
     }
@@ -258,6 +281,12 @@ pub fn has_unsent_draft_for_harness(pane_text: &str, harness: Option<&str>) -> b
         saw_non_footer = true;
         for prefix in profile.prompt_prefixes {
             if let Some(after) = trimmed.strip_prefix(prefix) {
+                if *prefix == "> "
+                    && matches!(profile.harness, "antigravity" | "generic")
+                    && antigravity_placeholder(pane_text, after)
+                {
+                    return false;
+                }
                 if codex && *prefix == "› " && !wrapped && codex_placeholder(pane_text, after) {
                     return false;
                 }
@@ -277,8 +306,8 @@ pub fn has_unsent_draft_for_harness(pane_text: &str, harness: Option<&str>) -> b
 
 /// Returns true when the visible bottom of the pane shows a clean, empty idle input prompt
 /// (empty Pi bordered box or bare prompt `>` / `❯` / `›` / `$` / `%` / `#` above footer chrome).
-fn has_empty_idle_prompt_at_bottom(non_empty: &[&str]) -> bool {
-    if let Some(pi_input) = extract_pi_bordered_input_lines(non_empty) {
+fn has_empty_idle_prompt_at_bottom(pane: &str, non_empty: &[&str]) -> bool {
+    if let Some(pi_input) = extract_pi_input_box_lines(non_empty, false) {
         return pi_input.iter().all(|line| line.trim().is_empty());
     }
     for line in non_empty.iter().rev().take(10) {
@@ -286,10 +315,13 @@ fn has_empty_idle_prompt_at_bottom(non_empty: &[&str]) -> bool {
         if is_tui_footer_chrome(trimmed) || is_pi_status_footer(trimmed) {
             continue;
         }
-        return matches!(
-            trimmed,
-            ">" | "❯" | "›" | "$" | "%" | "#" | "pi>" | "orbit>" | "codex>" | "claude>"
-        );
+        return trimmed
+            .strip_prefix("> ")
+            .is_some_and(|text| antigravity_placeholder(pane, text))
+            || matches!(
+                trimmed,
+                ">" | "❯" | "›" | "$" | "%" | "#" | "pi>" | "orbit>" | "codex>" | "claude>"
+            );
     }
     false
 }
@@ -310,7 +342,7 @@ pub fn has_interactive_modal_prompt(pane_text: &str) -> bool {
         .map(str::trim_end)
         .filter(|line| !line.trim().is_empty())
         .collect();
-    if non_empty.is_empty() || has_empty_idle_prompt_at_bottom(&non_empty) {
+    if non_empty.is_empty() || has_empty_idle_prompt_at_bottom(pane_text, &non_empty) {
         return false;
     }
 
@@ -378,7 +410,7 @@ pub fn prompt_contains_unsent_text(pane_text: &str, needle: &str) -> bool {
         .filter(|line| !line.trim().is_empty())
         .collect();
 
-    if let Some(pi_input) = extract_pi_bordered_input_lines(&non_empty) {
+    if let Some(pi_input) = extract_pi_input_box_lines(&non_empty, false) {
         let joined = pi_input.join(" ");
         return joined.contains(needle);
     }
@@ -483,7 +515,7 @@ pub fn has_tui_busy_indicator(pane_text: &str) -> bool {
     let mut non_chrome_seen = 0usize;
     for line in &tail {
         if is_tui_footer_chrome(line)
-            || is_horizontal_divider(line)
+            || is_pi_horizontal_divider(line)
             || matches!(*line, ">" | "❯" | "›" | "$")
             || line.starts_with("> ")
             || line.starts_with("❯ ")
@@ -518,7 +550,31 @@ fn codex_placeholder(pane: &str, text: &str) -> bool {
     ) {
         return true;
     }
-    let Some((_, raw)) = pane.rsplit_once('›') else {
+    has_dim_placeholder(pane, '›', text)
+}
+
+fn antigravity_placeholder(pane: &str, text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    (lower.ends_with("(shift+tab to cycle)")
+        && [
+            "auto mode:",
+            "plan mode:",
+            "ask mode:",
+            "agent mode:",
+            "fast mode:",
+            "review mode:",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix)))
+        || matches!(
+            lower.as_str(),
+            "ask anything..." | "ask anything" | "type a message..." | "type a message"
+        )
+        || has_dim_placeholder(pane, '>', text)
+}
+
+fn has_dim_placeholder(pane: &str, prompt_char: char, text: &str) -> bool {
+    let Some((_, raw)) = pane.rsplit_once(prompt_char) else {
         return false;
     };
     let mut content = raw.trim_start();
@@ -634,6 +690,64 @@ Do you want to proceed? [y/N]
         assert!(!st2.draft_non_empty);
         assert_eq!(st2.last_osc_code, Some(7577));
         assert!(!has_unsent_draft(clean));
+    }
+
+    #[test]
+    fn divider_only_and_overflow_pi_boxes() {
+        let empty = "────\n\n────\n orbit in repo on main";
+        assert!(!has_unsent_draft(empty));
+        assert!(has_empty_idle_prompt_at_bottom(
+            empty,
+            &empty.lines().filter(|s| !s.is_empty()).collect::<Vec<_>>()
+        ));
+        for count in [1, 18] {
+            let draft = (0..count)
+                .map(|i| format!("draft row {i}"))
+                .collect::<Vec<_>>();
+            for (top, bottom) in [
+                ("────", "────"),
+                ("──── ↑ 6 more ────", "────"),
+                ("────", "──── ↓ 10 more ────"),
+            ] {
+                let pane = format!(
+                    "{top}\n{}\n{bottom}\n orbit in repo on main",
+                    draft.join("\n")
+                );
+                assert!(has_unsent_draft_for_harness(&pane, Some("pi")));
+                assert!(prompt_contains_unsent_text(&pane, &draft.join(" ")));
+            }
+        }
+        assert!(has_unsent_draft_for_harness("────\ntext\n────", Some("pi")));
+        assert!(prompt_contains_unsent_text(
+            "──── ↑ 6 more ────\nwake\n────",
+            "wake"
+        ));
+        assert!(!is_pi_overflow_divider("── ↑ six more ──"));
+        assert!(!has_unsent_draft_for_harness(
+            "────\n>\n────",
+            Some("antigravity")
+        ));
+    }
+
+    #[test]
+    fn antigravity_idle_mode_and_real_drafts() {
+        for hint in [
+            "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+            "Plan mode: read-only planning (shift+tab to cycle)",
+            "Ask anything...",
+            "\x1b[2;90mnew hint\x1b[0m",
+        ] {
+            let pane = format!("1. Allow once\n────\n> {hint}\n────");
+            assert!(!has_unsent_draft_for_harness(&pane, Some("antigravity")));
+            assert!(!has_unsent_draft(&pane));
+            assert!(!has_interactive_modal_prompt(&pane));
+        }
+        for draft in ["please review this diff", "Plan mode: my notes"] {
+            assert!(has_unsent_draft_for_harness(
+                &format!("────\n> {draft}\n────"),
+                Some("antigravity")
+            ));
+        }
     }
 
     #[test]
