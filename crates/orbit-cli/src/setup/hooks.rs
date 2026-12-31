@@ -176,8 +176,10 @@ fn managed_file_path_with_pi_dir(
     match harness {
         "pi" => {
             let dir = match pi_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+                Some("~") => paths.home_dir.clone(),
                 Some(dir) => dir
                     .strip_prefix("~/")
+                    .or_else(|| dir.strip_prefix("~\\"))
                     .map(|rel| paths.home_dir.join(rel))
                     .unwrap_or_else(|| PathBuf::from(dir)),
                 None => paths.home_dir.join(".pi/agent"),

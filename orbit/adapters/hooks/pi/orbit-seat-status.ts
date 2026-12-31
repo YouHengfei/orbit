@@ -9,6 +9,7 @@ const IDLE_DEBOUNCE_MS = 250;
 const RETRY_GRACE_MS = 2500;
 const RETRYABLE_ERROR_RE =
   /overloaded|provider.?returned.?error|rate.?limit|too many requests|429|500|502|503|504|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|ended without|http2 request did not get a response|timed? out|timeout|terminated|retry delay/i;
+let sawUiSession = false;
 
 function detectPaneHandle() {
   const tmux = process.env.TMUX_PANE?.trim();
@@ -84,7 +85,6 @@ function retryableErrorMessage(event: any): string | undefined {
 export default function orbitSeatStatusExtension(pi: any): void {
   try {
     if (!pi || typeof pi.on !== "function") return;
-    let sawUiSession = false;
     const shouldReportSession = (ctx: any): boolean => {
       const pid = String(process.pid);
       if (ctx?.hasUI === true) {

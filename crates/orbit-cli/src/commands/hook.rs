@@ -117,6 +117,11 @@ const DROP_LOG: &str = ".orbit/daemon/hook-drops.log";
 fn append_drop(path: &Path, line: &str) -> io::Result<()> {
     use std::fs::OpenOptions;
     const LIMIT: u64 = 64 * 1024;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     #[cfg(unix)]
