@@ -127,6 +127,18 @@ pub struct RexProcessInfo {
     pub home: Option<String>,
 }
 
+fn has_matching_ancestor(info: &RexProcessInfo, harness: Option<&str>) -> bool {
+    info.ancestors.iter().any(|entry| {
+        crate::transport::terminal_common::foreground_matches_harness(
+            &[
+                entry.name.as_deref().unwrap_or_default(),
+                entry.argv0.as_deref().unwrap_or_default(),
+            ],
+            harness,
+        )
+    })
+}
+
 impl RexProcessInfo {
     pub fn primary_pid(&self) -> Option<u32> {
         self.foreground
@@ -343,7 +355,12 @@ struct RexClientListEnvelope {
     clients: Vec<RexClientEntry>,
 }
 
-pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Option<String> {
+pub(crate) async fn watchdog_probe(
+    handle: &str,
+    harness: Option<&str>,
+    working: bool,
+    cfg: &TransportConfig,
+) -> Option<String> {
     let target = parse_rex_handle(handle)?;
     if target.server.is_some() {
         return None;
@@ -365,7 +382,8 @@ pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Optio
         return Some("agent process exited".into());
     }
     let cmd = info.foreground_command()?;
-    is_bare_shell_command(cmd).then(|| format!("pane returned to bare shell '{cmd}'"))
+    (!working && is_bare_shell_command(cmd) && !has_matching_ancestor(&info, harness))
+        .then(|| format!("pane returned to bare shell '{cmd}'"))
 }
 
 /// Probe a local Rex block for a live foreground agent process matching `harness` (for
@@ -966,6 +984,8 @@ impl WakeTransport for RexBlockTransport {
                 && proc_info
                     .foreground_command()
                     .is_some_and(is_bare_shell_command)
+                && !has_matching_ancestor(&proc_info, ctx.session.harness.as_deref())
+                && !crate::watchdog::has_fresh_authoritative_working(ctx)
             {
                 return ReadinessReport {
                     state: ReadinessState::FailedClosed {
@@ -1411,6 +1431,12 @@ impl WakeTransport for RexBlockTransport {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tool_shell_has_agent_ancestor() {
+        let info:RexProcessInfo=serde_json::from_value(serde_json::json!({"foreground":{"name":"bash"},"ancestors":[{"name":"zsh"},{"argv0":"/bin/pi"}]})).unwrap();
+        assert!(has_matching_ancestor(&info, Some("pi")));
+        assert!(!has_matching_ancestor(&info, Some("codex")));
+    }
     #[test]
     fn parses_and_formats_rex_handles() {
         assert_eq!(

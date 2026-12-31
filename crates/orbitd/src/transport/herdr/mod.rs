@@ -168,6 +168,10 @@ pub struct HerdrProcessInfo {
 }
 
 impl HerdrProcessInfo {
+    fn agent_descendant(&self, harness: Option<&str>) -> Option<u32> {
+        self.shell_pid
+            .and_then(|p| crate::transport::terminal_common::find_descendant_agent_pid(p, harness))
+    }
     pub fn primary_pid(&self) -> Option<u32> {
         self.foreground_processes
             .first()
@@ -283,7 +287,12 @@ struct HerdrSessionListResponse {
     sessions: Vec<HerdrSessionEntry>,
 }
 
-pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Option<String> {
+pub(crate) async fn watchdog_probe(
+    handle: &str,
+    harness: Option<&str>,
+    working: bool,
+    cfg: &TransportConfig,
+) -> Option<String> {
     let target = parse_herdr_handle(handle)?;
     let out = run_herdr_with_timeout(
         &resolve_herdr_bin(Some(cfg)),
@@ -301,8 +310,11 @@ pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Optio
         return Some("agent process exited".into());
     }
     let cmds = info.foreground_commands();
-    (!cmds.is_empty() && cmds.iter().all(|cmd| is_bare_shell_command(cmd)))
-        .then(|| format!("pane returned to bare shell '{}'", cmds[0]))
+    (!working
+        && !cmds.is_empty()
+        && cmds.iter().all(|cmd| is_bare_shell_command(cmd))
+        && info.agent_descendant(harness).is_none())
+    .then(|| format!("pane returned to bare shell '{}'", cmds[0]))
 }
 
 /// Probe a local Herdr pane for a live foreground agent process matching `harness` (for
@@ -347,7 +359,7 @@ pub(crate) async fn live_agent_pid(
             return Some(proc.pid);
         }
     }
-    None
+    info.agent_descendant(harness)
 }
 fn resolve_herdr_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_HERDR_BIN")
@@ -817,6 +829,10 @@ impl WakeTransport for HerdrPaneTransport {
                 if is_known_agent_harness(ctx.session.harness.as_deref())
                     && !fg_cmds.is_empty()
                     && fg_cmds.iter().all(|c| is_bare_shell_command(c))
+                    && !crate::watchdog::has_fresh_authoritative_working(ctx)
+                    && pi
+                        .agent_descendant(ctx.session.harness.as_deref())
+                        .is_none()
                 {
                     return ReadinessReport {
                         state: ReadinessState::FailedClosed {

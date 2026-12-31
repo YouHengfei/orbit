@@ -6,7 +6,7 @@ use crate::{
 };
 use orbit_core::{
     OrbitError,
-    storage::{EventQuery, JsonlDirStorage, OpenCardRequest, OpenMode, Storage},
+    storage::{AnswerCardRequest, EventQuery, JsonlDirStorage, OpenCardRequest, OpenMode, Storage},
     v5::{
         acp_catalog::is_local_host,
         acp_events::now_epoch_ms,
@@ -80,6 +80,16 @@ pub(crate) fn readiness(ctx: &WakeContext) -> Option<ReadinessReport> {
         detail: detail.into(),
         payload: Some(payload),
     })
+}
+
+fn fresh_working(s: &Status) -> bool {
+    authoritative(s) && s.state == State::Working && is_seat_status_fresh(s, now_epoch_ms())
+}
+
+pub(crate) fn has_fresh_authoritative_working(ctx: &WakeContext) -> bool {
+    current(&ctx.root, &ctx.session)
+        .as_ref()
+        .is_some_and(fresh_working)
 }
 
 pub(crate) fn has_fresh_authoritative_idle(ctx: &WakeContext) -> bool {
@@ -269,20 +279,34 @@ async fn crash_reason(
     }
     if seat.liveness == LivenessState::Exited
         || evaluate_pid_liveness(seat.pid, seat.host.as_deref()) == LivenessState::Exited
-        || status.and_then(|s| s.pid).is_some_and(|pid| {
-            evaluate_pid_liveness(Some(pid), seat.host.as_deref()) == LivenessState::Exited
-        })
     {
         return Some("agent process exited".into());
+    }
+    if status.and_then(|s| s.pid).is_some_and(|pid| {
+        evaluate_pid_liveness(Some(pid), seat.host.as_deref()) == LivenessState::Exited
+    }) {
+        // The pane can restart between the tick's initial probe and this decision.
+        return recover_reopened_pid(seat, config)
+            .await
+            .is_none()
+            .then(|| "agent process exited".into());
     }
     if !transport::is_known_agent_harness(seat.harness.as_deref()) {
         return None;
     }
     let handle = seat.handle.as_deref()?;
+    let harness = seat.harness.as_deref();
+    let working = status.is_some_and(fresh_working);
     match seat.transport {
-        TransportKind::TmuxPane => transport::tmux::watchdog_probe(handle, config).await,
-        TransportKind::RexBlock => transport::rex::watchdog_probe(handle, config).await,
-        TransportKind::HerdrPane => transport::herdr::watchdog_probe(handle, config).await,
+        TransportKind::TmuxPane => {
+            transport::tmux::watchdog_probe(handle, harness, working, config).await
+        }
+        TransportKind::RexBlock => {
+            transport::rex::watchdog_probe(handle, harness, working, config).await
+        }
+        TransportKind::HerdrPane => {
+            transport::herdr::watchdog_probe(handle, harness, working, config).await
+        }
         _ => None,
     }
 }
@@ -368,6 +392,37 @@ fn owner_handed_off(db: &JsonlDirStorage, seat: &SessionRecord) -> Result<bool, 
     Ok(false)
 }
 
+fn resolve_crash_cards(root: &Path, seat: &SessionRecord) -> Result<(), OrbitError> {
+    let mut db = JsonlDirStorage::open(root, OpenMode::ReadWrite)?;
+    let task = db.get_task(&seat.task_id)?;
+    let key = seat.seat_key();
+    if task.state.is_terminal()
+        || task
+            .seats
+            .get(&key)
+            .is_none_or(|s| s.session_id != seat.session_id)
+    {
+        return Ok(());
+    }
+    let tag = format!("seat:{key}");
+    for card in task.cards.into_iter().filter(|c| {
+        c.status == CardStatus::Pending
+            && c.context_refs.contains(&tag)
+            && c.context_refs.iter().any(|r| r == "daemon:seat_crashed")
+    }) {
+        db.answer_card(AnswerCardRequest {
+            task_id: seat.task_id.clone(),
+            card_id: card.id,
+            actor: "solo/orbitd".into(),
+            status: CardStatus::Dismissed,
+            value: json!(null),
+            note: Some("seat recovered in place".into()),
+            op_id: None,
+        })?;
+    }
+    Ok(())
+}
+
 fn crash_card(root: &Path, seat: &SessionRecord, s: &Status) -> Result<(), OrbitError> {
     let mut db = JsonlDirStorage::open(root, OpenMode::ReadWrite)?;
     let task = db.get_task(&seat.task_id)?;
@@ -436,7 +491,7 @@ async fn inspect(
     if (seat_dead || status_needs_recovery)
         && let Some(new_pid) = recover_reopened_pid(seat, config).await
     {
-        let _ = refresh_seat_pid(
+        refresh_seat_pid(
             root,
             &seat.task_id,
             &seat.seat_key(),
@@ -444,7 +499,7 @@ async fn inspect(
             new_pid,
             None,
             2.0,
-        );
+        )?;
         // Only reset seat-status when no status exists yet or the existing status is
         // Crashed / carries a dead PID. Never downgrade a live authoritative Hook:Working
         // report that raced ahead of a stale tick-start sessions snapshot.
@@ -454,7 +509,10 @@ async fn inspect(
                 && !status_needs_recovery
         });
         if !old_is_live_authoritative {
-            let _ = recover_seat_status(root, seat, new_pid, now, old.as_ref().map(|s| s.seq));
+            recover_seat_status(root, seat, new_pid, now, old.as_ref().map(|s| s.seq))?;
+        }
+        if task.cards.iter().any(|c| c.status == CardStatus::Pending) {
+            resolve_crash_cards(root, seat)?;
         }
         return Ok(());
     }
@@ -492,6 +550,15 @@ async fn inspect(
             crash_card(root, seat, &s)?
         }
         return Ok(());
+    }
+    if seat.liveness == LivenessState::Live
+        && !clean_exit
+        && task.cards.iter().any(|c| {
+            c.status == CardStatus::Pending
+                && c.context_refs.iter().any(|r| r == "daemon:seat_crashed")
+        })
+    {
+        resolve_crash_cards(root, seat)?;
     }
     let Some(s) = old else { return Ok(()) };
     let mut next = s.clone();
@@ -953,7 +1020,7 @@ mod tests {
     #[tokio::test]
     async fn crash_card_is_owner_only_and_deduplicated() {
         for next in ["executor", "planner"] {
-            let f = Fixture::new(next);
+            let mut f = Fixture::new(next);
             let mut s = Status::new(&f.seat, State::Working, Source::Hook, now_epoch_ms());
             s.pid = Some(0);
             upsert_seat_status(&f.cfg.root, s).unwrap();
@@ -964,9 +1031,32 @@ mod tests {
             assert_eq!(f.task().cards.len(), usize::from(next == "executor"));
             assert_eq!(f.task().board_revision, rev);
             if next == "executor" {
+                f.db.open_card(OpenCardRequest {
+                    task_id: "demo".into(),
+                    actor: "solo/orbitd".into(),
+                    slice_id: None,
+                    title: "Other seat".into(),
+                    prompt: "Review".into(),
+                    context_refs: vec!["seat:planner".into(), "daemon:seat_crashed".into()],
+                    kind: DecisionCardKind::Confirm {
+                        default: Some(false),
+                        confirm_label: None,
+                        cancel_label: None,
+                    },
+                    timeout_at: None,
+                    op_id: None,
+                })
+                .unwrap();
                 f.hook(State::Idle, "stop");
                 f.inspect().await;
                 assert_eq!(f.status().state, State::Idle);
+                let cards = f.task().cards;
+                assert_eq!(cards[0].status, CardStatus::Dismissed);
+                assert_eq!(
+                    cards[0].response.as_ref().unwrap().note.as_deref(),
+                    Some("seat recovered in place")
+                );
+                assert_eq!(cards[1].status, CardStatus::Pending);
             }
         }
     }
@@ -1039,6 +1129,112 @@ mod tests {
         .unwrap();
         f4.inspect().await;
         assert_eq!(f4.status().state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn shell_probe_respects_fresh_work_and_recovers_only_matching_cards() {
+        use std::os::unix::fs::PermissionsExt;
+        // Repository settings intentionally cannot select binaries. Isolate the
+        // test process so parallel tests never inherit our mock CLI overrides.
+        let Some(path) = std::env::var_os("ORBIT_TEST_SHELL_PROBE_DIR") else {
+            let owner = Fixture::new("executor");
+            let bin = owner.cfg.root.join("probe.sh");
+            let output=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","watchdog::tests::shell_probe_respects_fresh_work_and_recovers_only_matching_cards","--nocapture"])
+                .env("ORBIT_TEST_SHELL_PROBE_DIR",&owner.cfg.root)
+                .env("ORBIT_TMUX_BIN",&bin)
+                .env("ORBIT_HERDR_BIN",&bin)
+                .env("ORBIT_REX_BIN",&bin)
+                .output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        };
+        let mock = std::path::PathBuf::from(path).join("probe.sh");
+        for (kind, handle, output) in [
+            (TransportKind::TmuxPane, "%55", "0|0|bash|0|/tmp|s|0|80|25"),
+            (
+                TransportKind::HerdrPane,
+                "herdr://w1:p1",
+                r#"{"result":{"pane":{"pane_id":"w1:p1"},"process_info":{"foreground_processes":[{"name":"bash"}]}}}"#,
+            ),
+            (
+                TransportKind::RexBlock,
+                "rex://block:test",
+                r#"{"foreground":{"name":"bash"}}"#,
+            ),
+        ] {
+            let mut f = Fixture::new("executor");
+            f.seat.transport = kind;
+            f.seat.handle = Some(handle.into());
+            f.seat.harness = Some("pi".into());
+            fs::write(&mock, format!("#!/bin/sh\necho '{output}'\n")).unwrap();
+            fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
+            let bin = Some(mock.display().to_string());
+            let cfg = TransportConfig {
+                tmux_bin: bin.clone(),
+                rex_bin: bin.clone(),
+                herdr_bin: bin,
+                ..Default::default()
+            };
+            f.enqueue();
+            let ctx = WakeContext {
+                root: f.cfg.root.clone(),
+                task_id: "demo".into(),
+                target_role: "executor".into(),
+                session: f.seat.clone(),
+                ticket: f.db.read_inbox("executor").unwrap().remove(0),
+                prompt_text: "wake".into(),
+                acp_permission_policy: orbit_core::v5::schema::AcpPermissionPolicy::Supervised,
+                restart_limit: 0,
+                prior_cold_resumes: 0,
+                timeout_secs: 2.0,
+            };
+            let backend = transport::default_transport_for(kind);
+            f.hook(State::Working, "agent_start");
+            let busy = backend.check_readiness(&ctx).await;
+            assert_eq!(busy.state, ReadinessState::Deferred, "{kind:?}: {busy:?}");
+            inspect(&f.cfg, &cfg, &f.seat, now_epoch_ms())
+                .await
+                .unwrap();
+            assert_eq!(f.status().state, State::Working);
+            if kind == TransportKind::RexBlock {
+                fs::write(&mock,"#!/bin/sh\necho '{\"foreground\":{\"name\":\"sh\"},\"ancestors\":[{\"name\":\"pi\"}]}'\n").unwrap();
+                assert!(crash_reason(&f.seat, None, &cfg).await.is_none());
+                fs::write(&mock, format!("#!/bin/sh\necho '{output}'\n")).unwrap();
+            }
+            f.hook(State::Idle, "stop");
+            let exited = backend.check_readiness(&ctx).await;
+            assert_eq!(
+                exited.state,
+                ReadinessState::FailedClosed {
+                    reason: "seat_agent_exited".into()
+                },
+                "{kind:?}: {exited:?}"
+            );
+            inspect(&f.cfg, &cfg, &f.seat, now_epoch_ms() + 10)
+                .await
+                .unwrap();
+            assert_eq!(f.status().state, State::Crashed, "{kind:?}");
+            assert_eq!(f.task().cards[0].status, CardStatus::Pending);
+            if kind == TransportKind::TmuxPane {
+                fs::write(
+                    &mock,
+                    format!(
+                        "#!/bin/sh\necho '0|0|pi|{}|/tmp|s|0|80|25'\n",
+                        std::process::id()
+                    ),
+                )
+                .unwrap();
+                inspect(&f.cfg, &cfg, &f.seat, now_epoch_ms() + 20)
+                    .await
+                    .unwrap();
+                assert_eq!(f.task().cards[0].status, CardStatus::Dismissed);
+            }
+        }
     }
 
     #[tokio::test]
@@ -1157,5 +1353,17 @@ mod tests {
             preserved.agent_session_id.as_deref(),
             Some("live-agent-sid")
         );
+        let mut stale = preserved;
+        stale.pid = Some(dead_pid);
+        let mut healthy = stale_seat;
+        healthy.pid = Some(live_pid);
+        healthy.liveness = LivenessState::Live;
+        assert_eq!(crash_reason(&healthy, Some(&stale), &tcfg).await, None);
+        orbit_core::v5::seat_status::write_seat_status(&f.cfg.root, &stale).unwrap();
+        inspect(&f.cfg, &tcfg, &healthy, now_epoch_ms() + 120_000)
+            .await
+            .unwrap();
+        assert_ne!(f.status().state, State::Crashed);
+        assert!(f.task().cards.is_empty());
     }
 }

@@ -9,7 +9,7 @@ use orbit_core::{
         evaluate_pid_liveness,
         schema::LivenessState,
         seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, upsert_seat_status},
-        sessions::{SessionRecord, list_sessions, refresh_seat_pid},
+        sessions::{SessionRecord, list_sessions, refresh_seat_runtime},
     },
 };
 use serde_json::Value;
@@ -223,10 +223,33 @@ fn report(
     ) else {
         return Ok(());
     };
+    let canonical_harness = canonical(&args.harness);
+    let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());
+    let pid_changed = pid.is_some()
+        && pid != seat.pid
+        && evaluate_pid_liveness(pid, seat.host.as_deref()) == LivenessState::Live;
+    if allow_exited
+        && (pid_changed
+            || cwd_str.is_some_and(|s| Some(s) != seat.cwd.as_deref())
+            || seat.liveness == LivenessState::Exited
+            || seat.harness.is_none())
+    {
+        refresh_seat_runtime(
+            &root,
+            &seat.task_id,
+            &seat.seat_key(),
+            &seat.session_id,
+            pid,
+            cwd_str,
+            Some(&canonical_harness),
+            2.0,
+        )?;
+    }
     if matches!(
         event,
         "PreToolUse" | "PostToolUse" | "turn_start" | "tool_execution_start"
     ) && state == SeatRuntimeState::Working
+        && !pid_changed
     {
         let interval = std::env::var("ORBIT_HOOK_HEARTBEAT_SECS")
             .ok()
@@ -243,26 +266,6 @@ fn report(
         {
             return Ok(());
         }
-    }
-    let canonical_harness = canonical(&args.harness);
-    if allow_exited
-        && let Some(live_pid) = pid
-        && (seat.liveness == LivenessState::Exited
-            || seat.pid.is_some_and(|old_pid| {
-                old_pid != live_pid
-                    && evaluate_pid_liveness(Some(old_pid), seat.host.as_deref())
-                        == LivenessState::Exited
-            }))
-    {
-        let _ = refresh_seat_pid(
-            &root,
-            &seat.task_id,
-            &seat.seat_key(),
-            &seat.session_id,
-            live_pid,
-            Some(&canonical_harness),
-            2.0,
-        );
     }
     let mut status = SeatRuntimeStatus::new(seat, state, SeatStatusSource::Hook, now_epoch_ms());
     if status.harness.is_empty() {
@@ -733,6 +736,61 @@ mod tests {
         assert_eq!(saved.state, SeatRuntimeState::Idle);
         assert_eq!(saved.last_event, "session_start");
         assert_eq!(saved.pid, Some(std::process::id()));
+        #[cfg(unix)]
+        {
+            use std::process::{Command, Stdio};
+            let mut shell = Command::new("/bin/sh")
+                .args(["-c", "read input"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let new_dir = root.join("worktree");
+            std::fs::create_dir(&new_dir).unwrap();
+            report(
+                Some(&root),
+                &reopen_args,
+                &json!({"event":"agent_start"}),
+                &h,
+            )
+            .unwrap();
+            refresh_seat_runtime(
+                &root,
+                "reopen",
+                "executor",
+                "executor/pi1",
+                Some(shell.id()),
+                None,
+                None,
+                2.0,
+            )
+            .unwrap();
+            assert_eq!(
+                list_sessions(&root, Some("reopen")).unwrap()[0].pid,
+                Some(shell.id())
+            );
+            reopen_args.cwd = Some(new_dir.clone());
+            report(
+                Some(&root),
+                &reopen_args,
+                &json!({"event":"PreToolUse"}),
+                &h,
+            )
+            .unwrap();
+            let updated = list_sessions(&root, Some("reopen")).unwrap().remove(0);
+            assert_eq!(updated.pid, Some(std::process::id()));
+            assert_eq!(updated.cwd.as_deref(), new_dir.to_str());
+            exit_args.pid = Some(shell.id());
+            report(
+                Some(&root),
+                &exit_args,
+                &json!({"event":"session_shutdown"}),
+                &h,
+            )
+            .unwrap();
+            assert_eq!(list_sessions(&root, Some("reopen")).unwrap()[0], updated);
+            drop(shell.stdin.take());
+            shell.wait().unwrap();
+        }
         assert_eq!(
             db.get_task("reopen").unwrap().board_revision,
             rev_before,

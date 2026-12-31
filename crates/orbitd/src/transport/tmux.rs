@@ -90,7 +90,12 @@ fn cramped_pane(
     })
 }
 
-pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Option<String> {
+pub(crate) async fn watchdog_probe(
+    handle: &str,
+    harness: Option<&str>,
+    working: bool,
+    cfg: &TransportConfig,
+) -> Option<String> {
     let meta =
         TmuxPaneTransport::query_meta(&resolve_tmux_bin(Some(cfg)), handle, Duration::from_secs(1))
             .await
@@ -99,7 +104,15 @@ pub(crate) async fn watchdog_probe(handle: &str, cfg: &TransportConfig) -> Optio
         return Some("agent process exited".into());
     }
     let cmd = meta.current_command;
-    is_bare_shell_command(&cmd).then(|| format!("pane returned to bare shell '{cmd}'"))
+    (!working
+        && is_bare_shell_command(&cmd)
+        && meta
+            .pane_pid
+            .and_then(|pid| {
+                crate::transport::terminal_common::find_descendant_agent_pid(pid, harness)
+            })
+            .is_none())
+    .then(|| format!("pane returned to bare shell '{cmd}'"))
 }
 
 /// Probe a local tmux pane for a live foreground agent matching `harness` (for in-place
@@ -117,11 +130,13 @@ pub(crate) async fn live_agent_pid(
         return None;
     }
     let pid = meta.pane_pid.filter(|&p| p > 0)?;
-    crate::transport::terminal_common::foreground_matches_harness(
-        &[meta.current_command.as_str()],
-        harness,
-    )
-    .then_some(pid)
+    crate::transport::terminal_common::find_descendant_agent_pid(pid, harness).or_else(|| {
+        crate::transport::terminal_common::foreground_matches_harness(
+            &[meta.current_command.as_str()],
+            harness,
+        )
+        .then_some(pid)
+    })
 }
 fn resolve_tmux_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_TMUX_BIN")
@@ -347,6 +362,15 @@ impl WakeTransport for TmuxPaneTransport {
                 }
                 if is_known_agent_harness(ctx.session.harness.as_deref())
                     && is_bare_shell_command(&m.current_command)
+                    && !crate::watchdog::has_fresh_authoritative_working(ctx)
+                    && m.pane_pid
+                        .and_then(|pid| {
+                            crate::transport::terminal_common::find_descendant_agent_pid(
+                                pid,
+                                ctx.session.harness.as_deref(),
+                            )
+                        })
+                        .is_none()
                 {
                     return ReadinessReport {
                         state: ReadinessState::FailedClosed {

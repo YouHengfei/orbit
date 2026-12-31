@@ -43,14 +43,82 @@ pub fn is_bare_shell_command(cmd: &str) -> bool {
     let base = cmd
         .trim()
         .trim_start_matches('-')
-        .rsplit('/')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
     matches!(
-        base.as_str(),
-        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "csh" | "tcsh" | "nu" | "pwsh"
+        base.strip_suffix(".exe").unwrap_or(&base),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "nu"
+            | "pwsh"
+            | "powershell"
     )
+}
+
+/// Only inspect the command and argv[0]. Tool arguments can contain arbitrary harness names.
+#[cfg(any(unix, test))]
+fn parse_ps_table(table: &str, root: u32, harness: Option<&str>) -> Option<u32> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let mut children = HashMap::<u32, Vec<_>>::new();
+    for row in table.lines() {
+        let mut cols = row.split_whitespace();
+        let (Some(pid), Some(parent), Some(comm)) = (
+            cols.next().and_then(|s| s.parse::<u32>().ok()),
+            cols.next().and_then(|s| s.parse::<u32>().ok()),
+            cols.next(),
+        ) else {
+            continue;
+        };
+        children
+            .entry(parent)
+            .or_default()
+            .push((pid, comm, cols.next().unwrap_or("")));
+    }
+    let mut queue = VecDeque::from([root]);
+    let mut seen = HashSet::from([root]);
+    while let Some(parent) = queue.pop_front() {
+        for (pid, comm, argv0) in children.remove(&parent).unwrap_or_default() {
+            if pid == 0 || !seen.insert(pid) {
+                continue;
+            }
+            queue.push_back(pid);
+            let cmds = [comm, argv0];
+            if !cmds.iter().any(|cmd| {
+                is_bare_shell_command(cmd)
+                    || matches!(cmd.rsplit('/').next(), Some("orbit" | "orbitd"))
+            }) && foreground_matches_harness(&cmds, harness)
+            {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+pub fn find_descendant_agent_pid(root_pid: u32, harness: Option<&str>) -> Option<u32> {
+    if root_pid == 0 {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-eo", "pid=,ppid=,comm=,args="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_ps_table(&String::from_utf8_lossy(&out.stdout), root_pid, harness)
+}
+#[cfg(not(unix))]
+pub fn find_descendant_agent_pid(_: u32, _: Option<&str>) -> Option<u32> {
+    None
 }
 
 /// Returns true when at least one foreground command candidate represents a live agent process
@@ -376,6 +444,27 @@ where
 mod tests {
     use super::*;
     use std::cell::Cell;
+    #[test]
+    fn shell_tools_and_descendant_search() {
+        for cmd in [
+            "powershell",
+            "powershell.exe",
+            "pwsh",
+            "pwsh.exe",
+            r"C:\Windows\PowerShell.EXE",
+        ] {
+            assert!(is_bare_shell_command(cmd));
+        }
+        let table = "1 0 zsh -zsh\n2 1 node /bin/pi\n3 2 bash bash -c pi\n4 0 zsh zsh\n5 4 orbit orbit hook report --harness pi\n6 4 bash bash -c node\n7 4 zsh zsh\n8 7 sh sh";
+        assert_eq!(parse_ps_table(table, 1, Some("pi")), Some(2));
+        assert_eq!(parse_ps_table(table, 4, Some("pi")), None);
+        assert_eq!(parse_ps_table(table, 4, None), None);
+        assert_eq!(
+            parse_ps_table("1 2 zsh zsh\n2 1 sh sh\n3 2 node pi", 1, Some("pi")),
+            Some(3)
+        );
+        assert_eq!(find_descendant_agent_pid(0, None), None);
+    }
     #[tokio::test]
     async fn codex_rechecks_each_enter_and_never_retypes() {
         for stuck in 0..=3 {

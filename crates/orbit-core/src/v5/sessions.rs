@@ -575,6 +575,70 @@ pub fn refresh_seat_pid(
     harness: Option<&str>,
     timeout_secs: f64,
 ) -> Result<bool, OrbitError> {
+    refresh_seat_runtime(
+        root,
+        task_id,
+        seat_key,
+        session_id,
+        Some(new_pid),
+        None,
+        harness,
+        timeout_secs,
+    )
+}
+
+fn process_name(pid: u32) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            .ok()?;
+        let name = String::from_utf8(output.stdout).ok()?;
+        let base = name.trim().rsplit('/').next()?.trim_start_matches('-');
+        (!base.is_empty()).then(|| base.to_ascii_lowercase())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+fn shared_daemon(name: &str) -> bool {
+    // Linux comm may truncate the daemon name to 15 bytes.
+    matches!(name, "app-server-daemon" | "app-server-daem")
+}
+
+fn preserve_pane_pid(old: &str, new: &str) -> bool {
+    shared_daemon(new)
+        && !matches!(
+            old,
+            "sh" | "bash"
+                | "zsh"
+                | "fish"
+                | "dash"
+                | "ksh"
+                | "csh"
+                | "tcsh"
+                | "nu"
+                | "pwsh"
+                | "powershell"
+        )
+}
+
+/// Refresh volatile binding metadata without writing the task board.
+#[allow(clippy::too_many_arguments)]
+pub fn refresh_seat_runtime(
+    root: &Path,
+    task_id: &str,
+    seat_key: &str,
+    session_id: &str,
+    new_pid: Option<u32>,
+    new_cwd: Option<&str>,
+    harness: Option<&str>,
+    timeout_secs: f64,
+) -> Result<bool, OrbitError> {
     let canonical = validate_canonical_root(root)?;
     check_task(task_id)?;
     let parsed_key = SeatKey::parse(seat_key)?;
@@ -588,21 +652,35 @@ pub fn refresh_seat_pid(
     }) else {
         return Ok(false);
     };
-    if evaluate_pid_liveness(Some(new_pid), rec.host.as_deref()) != LivenessState::Live {
-        return Ok(false);
+    let before = rec.clone();
+    if let Some(cwd) = new_cwd.filter(|cwd| !cwd.trim().is_empty()) {
+        rec.cwd = Some(cwd.to_owned());
     }
-    let clean_harness = harness
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let harness_will_fill = rec.harness.is_none() && clean_harness.is_some();
-    if rec.pid == Some(new_pid) && rec.liveness == LivenessState::Live && !harness_will_fill {
-        return Ok(false);
+    if let Some(pid) = new_pid
+        .filter(|p| evaluate_pid_liveness(Some(*p), rec.host.as_deref()) == LivenessState::Live)
+    {
+        if rec.pid != Some(pid) {
+            let keep = rec.pid.is_some_and(|old| {
+                evaluate_pid_liveness(Some(old), rec.host.as_deref()) == LivenessState::Live
+                    && process_name(pid).is_some_and(|new| {
+                        shared_daemon(&new)
+                            && process_name(old).is_some_and(|name| preserve_pane_pid(&name, &new))
+                    })
+            });
+            if !keep {
+                rec.pid = Some(pid);
+            }
+        }
+        rec.liveness = LivenessState::Live;
     }
-    rec.pid = Some(new_pid);
-    rec.liveness = LivenessState::Live;
     if rec.harness.is_none() {
-        rec.harness = clean_harness;
+        rec.harness = harness
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned);
+    }
+    if *rec == before {
+        return Ok(false);
     }
     rec.updated_at = now_board_timestamp();
     sessions_file.recompute_revision()?;
@@ -1085,6 +1163,13 @@ pub fn write_scopes_overlap(scope_a: &str, scope_b: &str) -> Vec<(String, String
 mod workspace_tests {
     use super::*;
     use crate::storage::CreateTaskRequest;
+
+    #[test]
+    fn shared_daemon_does_not_replace_live_pane_agent() {
+        assert!(preserve_pane_pid("codex", "app-server-daemon"));
+        assert!(!preserve_pane_pid("zsh", "app-server-daemon"));
+        assert!(!preserve_pane_pid("node", "pi"));
+    }
 
     #[test]
     fn write_scopes_overlap_detects_nested_globs_and_allows_disjoint_crates() {
