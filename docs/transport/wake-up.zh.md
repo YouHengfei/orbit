@@ -138,8 +138,8 @@ orbit handoff / orbit wake
    - `draft=1` / `draft=true` / `draft=dirty` → `Deferred (draft)`；
    - `draft=0` / `draft=false` / `draft=empty` → 明确视为空输入框，跳过文本启发式（`OSC 133;A` 会重置该标志）。
 2. **按 `session.harness` 查询 `HarnessInputProfile` 特征表：**
-   - `pi`：带边框输入框（`─── / │`，自动忽略底部模型/思考档位状态行）+ `pi> `、`❯ `、`> `。
-   - `antigravity` / `agy`：带边框输入框 + `> `、`❯ `、`orbit> `。
+   - `pi` 同时检查带边框和默认仅有分隔线的输入框。即使草稿超过 14 行，也会向上扫描到前一条分隔线，识别 `↑ 6 more`、`↓ 10 more` 等滚动提示，忽略模型状态行。空输入框表示空闲。
+   - `antigravity` / `agy` 将暗色提示和 `> Plan mode: read-only planning (shift+tab to cycle)` 等模式占位符视为空闲。用户输入 `> please review this diff` 等草稿时延后投递。
    - `claude-code`：无边框 `❯ `、`> `、`claude> ` *（不误判正文中的 `$ ` 命令示例）*。
    - `codex`：无边框 `› `、`❯ `、`> `、`codex> `。
    - `shell`：无边框 `$ `、`% `、`# `、`❯ `、`> `。
@@ -270,45 +270,25 @@ Hook 层负责汇报窗格内 Agent **正在做什么**。即便通过 `--no-hoo
 
 ### 8.2 唤醒握手状态机
 
-```text
-Pending ──投递──▶ Delivered ──Agent Hook Working/Blocked──▶ Working (acked) ──▶ Idle
-   │                   │
-   │                   └─ 超过 ORBIT_WAKE_ACK_GRACE_SECS 未确认 ─▶ unacked 告警
-   └─ 被合并/取代 ─▶ Superseded（0 字节注入）
-```
+Orbit 按任务和席位合并待发送的唤醒。投递时记录 `pending_ack_ticket_id`、`delivered_at_ms` 和当前事件 ID。该席位在投递后的交接可确认唤醒。
 
-- **`Pending`：** 位于 `.orbit/inbox/<role>.jsonl` / effect WAL，按
-  `(task_id, target_role, target_seat)` 合并。
-- **`Delivered`：** 传输层已注入单行唤醒提示，并记录 `pending_ack_ticket_id` / `delivered_at_ms`。
-- **`Working`（已确认）：** Agent 下一次 Hook 上报 `Working`（或 `Blocked`）时清除 `unacked`
-  并记录 `acked_ticket_id`。`Idle` / `stop` / `SessionEnd` / `compact` 上报**不会**确认待确认唤醒。
-- **`Idle`：** 来自 ACP、Hook 或 Probe 的已确认空闲是最终状态，不会因 `state.md` 的
-  `State: running` 被改写；一旦席位报告 `idle`，排队的唤醒会立即投递。
-- **`unacked` 告警：** 唤醒投递后若超过 `ORBIT_WAKE_ACK_GRACE_SECS`（默认 `20` 秒）仍未确认，
-  TUI / CLI 显示 `[unacked wake]`，且**不会重复注入**提示（幂等投递）。
+若投递时原回合仍在运行（`queued_turn`），`ack_wait_for_idle` 保持为真。当前回合的心跳不能确认唤醒。首次进入 `idle` 后才开始计时，新的 `working` 或 `blocked` 状态转换可确认唤醒。空闲、停止和压缩事件本身不会确认唤醒。
+
+超过 `ORBIT_WAKE_ACK_GRACE_SECS`（默认 20 秒）后，未确认的唤醒显示 `[unacked wake]`。Orbit 不重复发送，仍空闲的负责人可进入 `stalled`。
 
 ### 8.3 崩溃检测与裸 Shell 保护
 
-- 看门狗同时跟踪 Hook 上报的 Agent PID 与传输层前台进程信息。
-- 当 Agent 进程异常退出（`kill -9`、崩溃）或已知 harness 席位回落到裸 Shell（`zsh` / `bash` /
-  `fish` / `sh`）时，席位转为 `crashed` / `seat_agent_exited`，唤醒通道 fail-closed 到人工决策卡，
-  **绝不自动重试**。
-- 正常交互式 `SessionEnd` / `quit`、新进程启动或 `--replace` 重新绑定都不算崩溃；
-  用同一 `--session` 执行 `bind --replace` 会重置陈旧的 `crashed` 状态与已死 PID。
-- **同窗格重开自动恢复：** 当交互式席位（`rex_block` / `herdr_pane` / `tmux_pane`）的
-  Agent 退出变为 `exited` 后，若在同一绑定窗格内重新打开匹配该 Harness 的 Agent，
-  强句柄 Hook 上报（`orbit hook report`）与 `orbitd` 看门狗都会自动刷新 `.orbit/sessions.json`
-  中的存活 PID（零 `board_revision` 变动）并将 `.orbit/seat-status/` 恢复为 `idle`，
-  无需重新执行 `/bind-task --replace`；裸 Shell（`zsh`/`bash`）或无关命令（如 `vim`）不会误恢复。
+调用工具可能暂时让 `bash`、`sh` 或 PowerShell 进入前台。Rex 检查祖先进程，Unix 上的 tmux 和 Herdr 检查窗格 Shell 下的代理进程。有效的 ACP 或钩子 `working` 状态也会保护当前回合。代理确实退出并返回裸 Shell 时，Orbit 以 `seat_agent_exited` 阻止投递。
+
+原窗格重启后，钩子在 `.orbit/sessions.json` 中更新 PID 和工作目录，不改变任务修订号。看门狗先检查代理是否已重启，再判定崩溃。恢复后仅关闭该席位待处理的 `daemon:seat_crashed` 卡片。正常退出不会创建崩溃卡片。
 
 ### 8.4 压缩后卡死（stalled after compact）检测
 
-- `PreCompact` / `session_before_compact` 保持席位 `working` 并带上 `compact` 标记；
-  `PostCompact` / `session.compacted` / 压缩后的 `SessionStart` 将席位恢复为 `idle` 同时保留 `compact` 标记。
-- 若压缩后的负责人一直空闲、未在 `ORBIT_STALL_DEBOUNCE_SECS`（默认 `20` 秒）内恢复 `working`，
-  看门狗将其标记为 `stalled` 且细节为 `stalled after compact`（需人工恢复，**不自动重试循环**）。
-  新的 `working` 回合会清除该标记。
-- 被延后的唤醒或手动绑定的 `Idle` 席位不会被误判为 stalled。
+工具和回合心跳默认每 12 秒刷新活跃席位。CLI、TUI 和守护进程统一在 600 秒后忽略过期的 ACP、钩子和探测状态。守护进程标记的崩溃和停滞状态保留至恢复。未匹配或匹配有歧义的报告可在 `.orbit/daemon/hook-drops.log` 排查。
+
+`PostCompact` 和 `session.compacted` 保留正在运行的回合。Pi 用 `session_compact` 上报当前活动，失败时发送 `session_compact_failed`。后续心跳清除压缩标记。如果负责人压缩后停止工作，空闲超过 `ORBIT_STALL_DEBOUNCE_SECS`（默认 20 秒），看门狗可标记 `stalled after compact`，不会自动重试。手动席位和已延后的唤醒除外。
+
+Pi 上报交互和无头主会话，过滤子代理。Codex 的 `SessionEnd` 表示正常退出。Codex 和 Claude Code 的 `PostToolUse` 立即清除权限阻塞。Claude 的 `Notification` 区分权限请求、交互询问、空闲提示和普通通知。
 
 ### 8.5 `pane_too_small` 与延后原因优先级
 

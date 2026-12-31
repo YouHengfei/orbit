@@ -80,6 +80,17 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 - **`enable_agent_hooks`**：默认 `true`（传 `orbit install --global --no-hooks` 设为 `false`，并在 `orbit update` 与 `--refresh` 间持久保留）。为所选 `harnesses`（`antigravity`、`pi`、`codex`、`claude-code`、`opencode`）非破坏性安装席位状态 Hook/扩展适配器，绝不触碰已有用户/Herdr/Orca Hook 或 `~/.codex/config.toml`；由 `orbit uninstall` 干净移除、`orbit doctor` 只读体检。
 - **历史字段 `enable_local_index`**：已随 SQLite 查询缓存一并移除。仍包含该字段的旧 `settings.json` 可正常读取（该字段被忽略），下次保存时不再写入。
 
+### 运行状态与钩子
+
+| 设置 | 默认值 | 作用 |
+|---|---|---|
+| `ORBIT_SEAT_STATUS_STALE_SECS` | 600 | ACP、钩子和探测状态的有效秒数。守护进程标记的崩溃和停滞状态保留至恢复。 |
+| `ORBIT_HOOK_HEARTBEAT_SECS` | 12 | `orbit hook report` 接收重复工作心跳的最短间隔，单位为秒。状态变化立即上报。 |
+| `ORBIT_HOOK_DEBUG_LOG` | 未设置 | 可选的丢弃诊断副本文件，也记录找不到工作区的情况。 |
+| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | 安装、检查和卸载使用的 Pi 根目录。Orbit 展开开头的 `~/`，并使用其下的 `extensions/orbit-seat-status.ts`。 |
+
+未匹配或匹配到多个席位时，Orbit 会将诊断写入 `.orbit/daemon/hook-drops.log`。下次写入将超过 64 KiB 时会先清空文件。排查路由可查看原因、窗格句柄、会话 ID、PID 和工作目录。这些字段可能包含本机会话信息。
+
 ---
 
 ## 仓库级配置与状态（`<repo>/.orbit/`）

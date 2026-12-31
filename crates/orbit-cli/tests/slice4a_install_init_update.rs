@@ -84,6 +84,8 @@ fn apply_isolation(cmd: &mut Command, area: &TempArea) {
     cmd.env_remove("ORBIT_TARGET_ROOT");
     cmd.env_remove("ORBIT_REPO_DIR");
     cmd.env_remove("ORBIT_TMUX_BIN");
+    cmd.env_remove("PI_CODING_AGENT_DIR");
+    cmd.env_remove("ORBIT_HOOK_DEBUG_LOG");
 }
 
 fn orbit_in(area: &TempArea, cwd: &Path, args: &[&str]) -> Output {
@@ -1208,6 +1210,9 @@ fn scenario_04_untrusted_vs_trusted_gate_after_init() {
 #[test]
 fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_closed() {
     let area = TempArea::new("update");
+    let help = orbit_in(&area, &area.home, &["update", "--help"]);
+    assert_exit(&help, 0);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--pre"));
     let install = success_json(&orbit_in(
         &area,
         &area.home,
@@ -1285,6 +1290,8 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
         ],
     ));
     assert_eq!(dry["applied"], false);
+    assert!(dry.get("hook_reload_hints").is_none());
+    assert!(dry.get("restarted_daemons").is_none());
     assert_eq!(dry["previous_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(dry["target_version"], next_ver);
     assert_eq!(dry["verified_sha256"], candidate_hash);
@@ -2025,6 +2032,7 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
         "SessionStart",
         "UserPromptSubmit",
         "PreToolUse",
+        "PostToolUse",
         "PermissionRequest",
         "Notification",
         "PreCompact",
@@ -2057,7 +2065,10 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
             }),
             "claude event {ev} must use matcher-group hooks wrapper with silent fallback + $PPID: {group:?}"
         );
-        if matches!(ev, "PreToolUse" | "PermissionRequest" | "Notification") {
+        if matches!(
+            ev,
+            "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Notification"
+        ) {
             assert_eq!(group["matcher"], "*", "claude event {ev} matcher: {group}");
         }
     }
@@ -2077,11 +2088,13 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
         "SessionStart",
         "UserPromptSubmit",
         "PreToolUse",
+        "PostToolUse",
         "PermissionRequest",
         "Interrupt",
         "PreCompact",
         "PostCompact",
         "Stop",
+        "SessionEnd",
     ] {
         let arr = codex_after["hooks"][ev]
             .as_array()
@@ -2252,6 +2265,13 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
         ],
     ));
     assert_eq!(updated["applied"], true);
+    let hints = updated["hook_reload_hints"].as_array().unwrap();
+    assert_eq!(hints.len(), 5);
+    assert!(
+        hints
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("/reload"))
+    );
     assert_eq!(fs::read(&claude_path).unwrap(), claude_once);
     assert_eq!(fs::read(&codex_path).unwrap(), codex_once);
     assert_eq!(fs::read(&agy_path).unwrap(), agy_once);
@@ -2413,6 +2433,7 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
         ],
     ));
     assert_eq!(opt_updated["applied"], true);
+    assert!(opt_updated.get("hook_reload_hints").is_none());
     assert_eq!(read_json(&opt_claude), claude_seed);
     assert!(
         !opt.home
@@ -2675,7 +2696,15 @@ fn scenario_11_hook_report_end_to_end_all_five_harnesses_and_doctor_diagnostics(
             "json",
         ],
     ));
-    let doctor = success_json(&orbit_root(&area, &repo, &["doctor", "--format", "json"]));
+    let check = |exit| {
+        let output = orbit_root(&area, &repo, &["doctor", "--format", "json"]);
+        assert_exit(&output, exit);
+        let report = stdout_json(&output);
+        assert_eq!(report["ok"], exit == 0);
+        report
+    };
+    let doctor = check(1);
+    assert!(doctor["issues"].to_string().contains("hooks = false"));
     let hooks = doctor["harness_hooks"]
         .as_array()
         .expect("harness_hooks array");
@@ -2696,10 +2725,21 @@ fn scenario_11_hook_report_end_to_end_all_five_harnesses_and_doctor_diagnostics(
     );
     assert_eq!(fs::read_to_string(&codex_cfg).unwrap(), cfg_text);
 
+    fs::write(&codex_cfg, "[features]\nhooks = true\n").unwrap();
+    check(0);
     // Removing the Pi extension makes doctor report it missing (read-only, no writes).
     let pi_hook = area.home.join(".pi/agent/extensions/orbit-seat-status.ts");
     fs::remove_file(&pi_hook).unwrap();
-    let doctor_missing = success_json(&orbit_root(&area, &repo, &["doctor", "--format", "json"]));
+    let doctor_missing = check(1);
+    assert!(
+        doctor_missing["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue
+                .as_str()
+                .is_some_and(|s| s.contains("pi") && s.contains("missing")))
+    );
     assert!(!pi_hook.exists(), "doctor must never reinstall hooks");
     assert!(
         doctor_missing["harness_hooks"]
@@ -2710,7 +2750,83 @@ fn scenario_11_hook_report_end_to_end_all_five_harnesses_and_doctor_diagnostics(
         "doctor must report missing Pi hook: {doctor_missing}"
     );
     let doctor_text = orbit_root(&area, &repo, &["doctor", "--format", "text"]);
-    assert_exit(&doctor_text, 0);
+    assert_exit(&doctor_text, 1);
     let doctor_text = String::from_utf8_lossy(&doctor_text.stdout);
     assert!(doctor_text.contains("HOOK: pi [missing]"), "{doctor_text}");
+    success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--harnesses",
+            "pi,codex",
+            "--no-hooks",
+            "--format",
+            "json",
+        ],
+    ));
+    fs::write(&codex_cfg, cfg_text).unwrap();
+    let opted_out = check(0);
+    assert!(
+        opted_out["harness_hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["harness"] == "pi" && e["status"] == "missing")
+    );
+}
+
+#[cfg(feature = "daemon")]
+#[test]
+fn applied_update_restarts_only_running_registered_daemons() {
+    let area = TempArea::new("update-restart");
+    let version = env!("CARGO_PKG_VERSION");
+    let staging = write_update_staging(&area, version);
+    let binary = fs::read(orbit_bin()).unwrap();
+    fs::write(staging.join("orbit"), &binary).unwrap();
+    fs::write(
+        staging.join("SHA256SUMS"),
+        format!("{}  orbit\n", sha256_hex_bytes(&binary)),
+    )
+    .unwrap();
+    let active = area.base.join("active");
+    let idle = area.base.join("idle");
+    for dir in [&active, &idle] {
+        fs::create_dir_all(dir.join(".orbit")).unwrap();
+    }
+    fs::create_dir_all(&area.config_dir).unwrap();
+    let repos=[&active,&idle].map(|root|json!({"root":root,"harnesses":["pi"],"vendored":false,"initialized_at":"2027-01-01 00:00"}));
+    write_json(
+        &area.config_dir.join("repos.json"),
+        &json!({"schema_version":1,"repos":repos}),
+    );
+    let initial = success_json(&orbit_root(
+        &area,
+        &active,
+        &["daemon", "start", "--background", "--format", "json"],
+    ));
+    let applied = orbit_in(
+        &area,
+        &area.home,
+        &[
+            "update",
+            "--apply",
+            "--source-dir",
+            staging.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    let stopped = success_json(&orbit_root(
+        &area,
+        &active,
+        &["daemon", "stop", "--format", "json"],
+    ));
+    let report = success_json(&applied);
+    assert_eq!(report["restarted_daemons"], json!([active]));
+    assert_eq!(stopped["stopped"], true);
+    assert_ne!(initial["pid"], stopped["pid"]);
+    assert!(!idle.join(".orbit/daemon/pid.json").exists());
 }

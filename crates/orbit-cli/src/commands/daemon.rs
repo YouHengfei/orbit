@@ -35,6 +35,96 @@ pub(crate) fn stop_registered_daemons() {
 }
 
 #[cfg(feature = "daemon")]
+fn stop_for_restart(root: &std::path::Path, pid: u32) -> Result<(), OrbitError> {
+    // PID files outlive hard crashes. Avoid signalling a recycled PID on auto-restart.
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
+            .output()?;
+        let args = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success()
+            || !args.contains("daemon start")
+            || !args.contains(root.to_string_lossy().as_ref())
+        {
+            return Err(OrbitError::invalid(format!(
+                "Cannot verify orbitd PID {pid} for {}. Check orbit daemon status before restarting.",
+                root.display()
+            )));
+        }
+    }
+    if orbitd::daemon_status(root)?
+        .pid_info
+        .is_none_or(|p| p.pid != pid)
+    {
+        return Err(OrbitError::invalid("Daemon PID changed during restart"));
+    }
+    let result = orbitd::stop_daemon(root)?;
+    if result["stopped"] != true {
+        return Err(OrbitError::invalid(
+            "Could not stop the running daemon for restart",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "daemon")]
+pub(crate) fn restart_registered_daemons(paths: &OrbitGlobalPaths, binary: &str) -> Vec<String> {
+    let mut restarted = Vec::new();
+    let Some(registry) = fs::read(&paths.repos_file).ok().and_then(|data| {
+        serde_json::from_slice::<orbit_core::install::ReposRegistryV5>(&data).ok()
+    }) else {
+        return restarted;
+    };
+    for repo in registry.repos {
+        let root = PathBuf::from(&repo.root);
+        let Ok(status) = orbitd::daemon_status(&root) else {
+            continue;
+        };
+        if !status.running {
+            continue;
+        }
+        let Some(info) = status.pid_info else {
+            continue;
+        };
+        // Check that the installed CLI supports daemon commands before stopping anything.
+        let run = |args: &[&str]| {
+            std::process::Command::new(binary)
+                .arg("--root")
+                .arg(&root)
+                .arg("daemon")
+                .args(args)
+                .args(["--format", "json"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        };
+        if !run(&["status"])
+            .is_some_and(|s| s["running"] == true && s["pid_info"]["pid"] == info.pid)
+        {
+            continue;
+        }
+        if let Err(err) = stop_for_restart(&root, info.pid) {
+            eprintln!(
+                "warning: cannot restart orbitd at {}: {err}",
+                root.display()
+            );
+            continue;
+        }
+        if run(&["start", "--background"]).is_some_and(|s| s["live"] == true) {
+            restarted.push(repo.root);
+        } else {
+            eprintln!(
+                "warning: orbitd did not confirm restart at {}. Run orbit daemon start --background there.",
+                root.display()
+            );
+        }
+    }
+    restarted
+}
+
+#[cfg(feature = "daemon")]
 pub(crate) fn build_tokio_runtime() -> Result<tokio::runtime::Runtime, OrbitError> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -96,12 +186,18 @@ fn handle_daemon_command(
                 || (!foreground && max_ticks.is_none() && std::io::stdout().is_terminal());
             if run_background {
                 let st = orbitd::daemon_status(root)?;
-                if st.running {
+                let version = env!("CARGO_PKG_VERSION");
+                let previous = st.pid_info.as_ref().filter(|p| {
+                    st.running && !p.version.trim().is_empty() && p.version.trim() != version
+                });
+                if let Some(info) = previous {
+                    stop_for_restart(root, info.pid)?;
+                } else if st.running {
                     let pid = st.pid_info.as_ref().map(|p| p.pid);
                     match format {
                         OutputFormat::Json => print_json(&json!({
                             "started": false,
-                            "already_running": true,
+                            "already_running": true,"version":version,
                             "background": true,
                             "pid": pid,
                             "root": root.display().to_string(),
@@ -196,6 +292,7 @@ fn handle_daemon_command(
                     OutputFormat::Json => print_json(&json!({
                         "started": true,
                         "already_running": false,
+                        "version":version,"restarted":previous.is_some(),"previous_version":previous.map(|p|p.version.trim()),
                         "background": true,
                         "pid": child_pid,
                         "live": observed_live,
@@ -203,8 +300,16 @@ fn handle_daemon_command(
                         "root": root.display().to_string(),
                     }))?,
                     OutputFormat::Text => {
+                        let label = previous
+                            .map(|p| {
+                                format!(
+                                    "restarted in background (v{} -> v{version})",
+                                    p.version.trim()
+                                )
+                            })
+                            .unwrap_or_else(|| format!("started in background (v{version})"));
                         println!(
-                            "orbitd started in background (pid={}, live={}, log={})",
+                            "orbitd {label} (pid={}, live={}, log={})",
                             child_pid,
                             observed_live,
                             log_path.display()
@@ -244,6 +349,17 @@ fn handle_daemon_command(
                         "orbitd: running={} liveness={} total_effects={}",
                         st.running, st.liveness, st.total_effects
                     );
+                    if st.running
+                        && let Some(info) = &st.pid_info
+                        && !info.version.trim().is_empty()
+                        && info.version.trim() != env!("CARGO_PKG_VERSION")
+                    {
+                        println!(
+                            "  warning: running orbitd v{} differs from CLI v{}. Run orbit daemon start --background to restart.",
+                            info.version.trim(),
+                            env!("CARGO_PKG_VERSION")
+                        );
+                    }
                     for (role, count) in &st.pending_inbox_by_role {
                         println!("  inbox[{role}]: {count} pending");
                     }

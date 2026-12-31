@@ -354,6 +354,9 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                         .or_else(|| std::env::var("ORBIT_RELEASE_REPO").ok())
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| "orbit-harness/orbit".to_string());
+                    let version_was_explicit = version
+                        .as_deref()
+                        .is_some_and(|v| !v.eq_ignore_ascii_case("latest"));
                     let requested = version.unwrap_or_else(|| "latest".to_string());
                     let include_pre = pre
                         || std::env::var("ORBIT_PRE")
@@ -386,6 +389,12 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     let current_ver = load_global_settings()
                         .map(|s| s.orbit_version)
                         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+                    check_update_downgrade(
+                        &current_ver,
+                        resolved_tag.as_str(),
+                        version_was_explicit,
+                        force,
+                    )?;
                     if !force
                         && !dry_run
                         && current_ver.trim_start_matches('v') == ver.trim_start_matches('v')
@@ -412,6 +421,8 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                                         .map(|s| s.skills)
                                         .unwrap_or_default(),
                                     changelog_delta: String::new(),
+                                    restarted_daemons: vec![],
+                                    hook_reload_hints: vec![],
                                 };
                                 print_json(&noop)?;
                             }
@@ -505,6 +516,14 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     if !refreshed.is_empty() {
                         report.refreshed_skills = refreshed;
                     }
+                }
+                #[cfg(feature = "daemon")]
+                {
+                    let paths = OrbitGlobalPaths::resolve(bin_dir.as_deref());
+                    report.restarted_daemons = crate::commands::daemon::restart_registered_daemons(
+                        &paths,
+                        &report.binary_path,
+                    );
                 }
             }
             match effective_format {

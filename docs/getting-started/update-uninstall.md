@@ -16,7 +16,13 @@ Orbit updates globally once for all repositories (with fail-closed `SHA256SUMS` 
 | `orbit update --version <tag>` | That exact tag, including a pre-release such as `v0.3.7-rc.3`. |
 | `orbit update --pre` | Newest release on the releases list, including pre-releases. Ignored when `--version` is set. |
 
-If the machine is currently on a pre-release that is newer than the latest stable tag, a default `orbit update --yes` will install the latest **stable** release. Pin `--version` or pass `--pre` when you intend to stay on the pre-release channel.
+Orbit compares the selected online release with your installed version before downloading. For example, `0.3.7-rc.3` is newer than `0.3.6` under SemVer. In that case even `orbit update --dry-run` rejects the downgrade. Use `orbit update --pre` to include pre-releases. To install an older version deliberately, pin it with `--version v0.3.6` or use `--force`.
+
+### After applying an update
+
+After `orbit update --apply`, builds with daemon support try to restart running `orbitd` instances in registered repositories using the installed binary. Idle repositories stay idle. Check `restarted_daemons` in JSON and run `orbit daemon status --format text` in any repository that still shows the old version. Use `orbit daemon start --background` there to retry.
+
+With hooks enabled, `hook_reload_hints` lists what to reload. Run `/reload` in Pi or `/skills reload` in Antigravity, or restart either session. Restart Claude Code and OpenCode sessions. Restart Codex CLI and use `/hooks` if trust is pending.
 
 ### Via `orbit update` (CLI)
 

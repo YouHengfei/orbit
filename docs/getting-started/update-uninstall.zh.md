@@ -16,7 +16,13 @@ Orbit 支持一次全局更新全部仓库（强制校验 `SHA256SUMS`），且�
 | `orbit update --version <tag>` | 指定标签，包括 `v0.3.7-rc.3` 这类预发布版。 |
 | `orbit update --pre` | 发布列表中的最新版本，包含预发布版。传入 `--version` 时忽略。 |
 
-如果本机当前是比最新正式版更新的预发布版，默认的 `orbit update --yes` 会安装最新**正式版**。若要留在预发布通道，请固定 `--version` 或传入 `--pre`。
+Orbit 在下载前按 SemVer 比较在线选中的版本和已安装版本。例如，`0.3.7-rc.3` 高于 `0.3.6`，此时即使运行 `orbit update --dry-run` 也会拒绝降级。用 `orbit update --pre` 纳入预发布版。如需主动降级，可用 `--version v0.3.6` 固定标签，或指定 `--force`。
+
+### 应用更新后
+
+运行 `orbit update --apply` 后，支持守护进程的构建会尝试用新二进制重启已登记仓库中正在运行的 `orbitd`，不会启动空闲仓库的守护进程。查看 JSON 的 `restarted_daemons` 列表。在仍使用旧版本的仓库中运行 `orbit daemon status --format text` 检查，用 `orbit daemon start --background` 重试。
+
+启用钩子时，`hook_reload_hints` 会列出重载步骤。Pi 可运行 `/reload`，Antigravity 可运行 `/skills reload`，两者也可直接重启会话。Claude Code 和 OpenCode 需重启会话。重启 Codex CLI 后，如仍需确认信任，请运行 `/hooks`。
 
 ### 通过 `orbit update`（CLI）
 

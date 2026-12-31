@@ -138,8 +138,8 @@ Draft detection follows strict precedence to minimize false positives:
    - `draft=1` / `draft=true` / `draft=dirty` → `Deferred (draft)`.
    - `draft=0` / `draft=false` / `draft=empty` (with `last_osc_code == Some(7577)`) → skips text heuristics (`has_explicit_empty_draft()`). Reset on `OSC 133;A`.
 2. **Harness-specific `HarnessInputProfile` table** (keyed by `session.harness`):
-   - `pi`: bordered `─── / │` input box (ignoring Pi's model/thinking status row) + `pi> `, `❯ `, `> `.
-   - `antigravity` / `agy`: bordered box + `> `, `❯ `, `orbit> `.
+   - `pi` checks both the bordered editor and the default divider-only box. It scans upward to the preceding divider even for tall drafts over 14 lines, recognizes overflow markers such as `↑ 6 more` and `↓ 10 more`, and ignores the model status row. An empty box is idle.
+   - `antigravity` / `agy` treats dim hints and mode labels such as `> Plan mode: read-only planning (shift+tab to cycle)` as idle placeholders. Typed text such as `> please review this diff` defers delivery.
    - `claude-code`: unbordered `❯ `, `> `, `claude> ` *(ignores `$ ` shell snippets in prose)*.
    - `codex`: unbordered `› `, `❯ `, `> `, `codex> `.
    - `shell`: unbordered `$ `, `% `, `# `, `❯ `, `> `.
@@ -280,52 +280,25 @@ Per-seat volatile runtime state is written atomically to
 
 ### 8.2 Wake Handshake State Machine
 
-```text
-Pending ──dispatch──▶ Delivered ──agent hook Working/Blocked──▶ Working (acked) ──▶ Idle
-   │                       │
-   │                       └─ no ack within ORBIT_WAKE_ACK_GRACE_SECS ─▶ unacked warning
-   └─ superseded/coalesced ─▶ Superseded (0 bytes injected)
-```
+Orbit coalesces pending wakes per task and seat. On delivery it records `pending_ack_ticket_id`, `delivered_at_ms` and the current event ID. A later handoff by that seat can acknowledge delivery.
 
-- **`Pending`:** queued in `.orbit/inbox/<role>.jsonl` / the effect WAL; coalesced per
-  `(task_id, target_role, target_seat)`.
-- **`Delivered`:** the transport injected the single-line wake prompt and recorded
-  `pending_ack_ticket_id` / `delivered_at_ms`.
-- **`Working` (acked):** the agent's next hook `Working` (or `Blocked`) report clears `unacked`
-  and records `acked_ticket_id`. `Idle` / `stop` / `SessionEnd` / `compact` reports do **not**
-  acknowledge a pending wake (the `unacked` guard stays active).
-- **`Idle`:** verified idle (from ACP, hook, or probe) is never overridden to `Working` merely
-  because `state.md` says `State: running`; a queued wake dispatches immediately on `idle`.
-- **`unacked` warning:** if a delivered wake is not acked within `ORBIT_WAKE_ACK_GRACE_SECS`
-  (default `20`s), the seat is surfaced as `[unacked wake]` in TUI / CLI and **no duplicate
-  prompt is injected** (idempotent delivery).
+When a wake arrives during an active turn (`queued_turn`), `ack_wait_for_idle` stays true. The current turn’s heartbeats cannot acknowledge it. The first `idle` starts the grace period. A new `working` or `blocked` transition acknowledges the wake. Idle, stop and compact reports alone never acknowledge it.
+
+After `ORBIT_WAKE_ACK_GRACE_SECS` (default 20 seconds), an outstanding wake shows `[unacked wake]`. Orbit does not send another copy. An idle owner can still become `stalled`.
 
 ### 8.3 Crash Detection & Bare-Shell Guard
 
-- The watchdog tracks the agent PID reported by hooks plus transport foreground process info.
-- If the agent process dies (`kill -9`, crash exit) or a known harness seat drops back to a bare
-  shell (`zsh` / `bash` / `fish` / `sh`), the seat transitions to `crashed` /
-  `seat_agent_exited` and the wake lane fails closed into a Decision Card — never auto-retried.
-- A clean interactive `SessionEnd` / `quit`, a fresh process start, or a rebind (`--replace`) is
-  **not** a crash; binding `--replace` with the same session resets stale `crashed` state and
-  dead PIDs.
-- **In-place reopened-agent recovery:** if an interactive agent (`rex_block` / `herdr_pane` /
-  `tmux_pane`) is quit (`exited`) and later reopened inside the exact same bound pane, both
-  strong-handle hook reports (`orbit hook report`) and the `orbitd` watchdog automatically
-  refresh the seat's live PID in `.orbit/sessions.json` (zero `board_revision` churn) and
-  recover `.orbit/seat-status/` back to `idle` without requiring `/bind-task --replace`. Bare
-  shells (`zsh` / `bash`) and unrelated commands (`vim`, etc.) never trigger false recovery.
+A shell tool can temporarily put `bash`, `sh` or PowerShell in the foreground. Rex checks process ancestors. On Unix, tmux and Herdr check for a matching agent below the pane shell. A fresh ACP or hook `working` observation also protects an active turn. A genuine return to a bare shell fails closed with `seat_agent_exited`.
+
+After an in-place restart, hooks refresh the live PID and working directory in `.orbit/sessions.json` without changing the task revision. The watchdog checks for a reopened agent before declaring a crash. Recovery dismisses pending `daemon:seat_crashed` cards for that seat only. Clean exits do not open crash cards.
 
 ### 8.4 Post-Compaction & Stalled-Owner Detection
 
-- `PreCompact` / `session_before_compact` keeps the seat in `working` with the `compact` marker;
-  `PostCompact` / `session.compacted` / post-compact `SessionStart` returns it to `idle` while
-  preserving the `compact` marker.
-- If the post-compact owner stays idle without resuming `working` for
-  `ORBIT_STALL_DEBOUNCE_SECS` (default `20`s), the watchdog marks it `stalled` with
-  `stalled after compact` (human-gated resume, **no auto-retry loop**). A fresh `working` turn
-  clears the marker.
-- Deferred wakes and manually bound `Idle` seats are never misclassified as stalled.
+Tool and turn heartbeats refresh active seats at a default interval of 12 seconds. ACP, hook and probe observations expire after 600 seconds across the CLI, TUI and daemon. Daemon crash and stall states persist until recovery. Check `.orbit/daemon/hook-drops.log` for ambiguous or unmatched reports.
+
+`PostCompact` and `session.compacted` preserve a running turn. Pi reports `session_compact` with its current activity and uses `session_compact_failed` on failure. A later heartbeat clears the compact marker. If the owner stops after compaction and stays idle past `ORBIT_STALL_DEBOUNCE_SECS` (20 seconds by default), the watchdog can report `stalled after compact` without retrying. Manual seats and deferred wakes are excluded.
+
+Pi reports UI and headless roots and filters child agents. Codex `SessionEnd` signals clean exit. Codex and Claude Code `PostToolUse` immediately clear permission blocks. Claude `Notification` distinguishes permission and elicitation prompts from idle and informational messages.
 
 ### 8.5 `pane_too_small` & Defer Reason Priority
 

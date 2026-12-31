@@ -117,7 +117,9 @@
   不改动 `state.md` 与 `board_revision`。
 - 消费方（`orbit tui`、`orbit seats`、`orbit daemon status`）按严格优先级 **`ACP > hook > probe`** 进行席位仲裁；
   保留已确认的 `idle`，并直接呈现 `stalled`（`stalled after compact`）、`crashed` 与 `unacked` 唤醒告警。
-- `orbit doctor` 严格只读。交互终端会先打印工作区汇总，再为每个检查到的 Harness 输出一行 `HOOK:`（`installed` / `missing` / `unmanaged` / `invalid`），以及 `HOOK-WARN:` 提示（损坏 JSON 配置、Codex `config.toml` 中 `hooks = false` 或待确认 `/hooks` 信任）。仅有 Hook 警告时，体检仍可显示 `Doctor: OK`。
+- `orbit doctor` 只读检查并显示 `HOOK:` 和 `HOOK-WARN:`。启用钩子后，已选适配器为 `missing`、`invalid`、`unmanaged`，或 Codex 设置了 `hooks = false`，都会使检查以退出码 1 结束，JSON 返回 `ok: false`。修复配置后运行 `orbit install --global --refresh`。Codex 等待确认信任时仅提示。通过 `orbit install --global --no-hooks` 关闭钩子后，检查仍显示钩子状态，但不因钩子问题返回失败。
+- `orbit update --pre` 包含预发布版。在线选择最新版本时，即使指定 `--dry-run`，也会按 SemVer 阻止降级。确需降级可用 `--version` 固定标签或指定 `--force`。
+- `orbit daemon status --format text` 显示 `executor:w4` 等延后席位、非零的 `unacked`、`crashed` 和 `stalled` 计数，以及守护进程与 CLI 的版本差异。运行 `orbit daemon start --background` 会自动重启版本不匹配的进程。版本一致时保留原 PID。
 - Hook 适配器由 `orbit install --global` / `orbit update` 非破坏性安装（可用 `--no-hooks` 关闭，持久化为
   `~/.config/orbit/settings.json` 的 `enable_agent_hooks: false`），并由 `orbit uninstall` 干净移除。其他工具（例如 Herdr、Orca）写入的用户 Hook 会保留。
 

@@ -350,9 +350,30 @@ printf '{"type":"ack","accepted":true}\n'
     assert_eq!(bg_status["running"], true);
     assert_eq!(bg_status["liveness"], "live");
 
+    assert_eq!(bg_dup["version"], env!("CARGO_PKG_VERSION"));
+    // Only change the version of the daemon started by this fixture.
+    let path = root.join(".orbit/daemon/pid.json");
+    let mut info: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(info["pid"], bg_pid);
+    info["version"] = "0.0.1".into();
+    fs::write(&path, serde_json::to_vec(&info).unwrap()).unwrap();
+    let status = orbit_root(&area, &["daemon", "status", "--format", "text"]);
+    assert_exit(&status, 0);
+    assert!(
+        String::from_utf8_lossy(&status.stdout).contains("running orbitd v0.0.1 differs from CLI")
+    );
+    let restart = success_json(&orbit_root(
+        &area,
+        &["daemon", "start", "--background", "--format", "json"],
+    ));
+    assert_eq!(restart["restarted"], true);
+    assert_eq!(restart["previous_version"], "0.0.1");
+    assert_eq!(restart["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(restart["live"], true);
+    assert_ne!(restart["pid"], bg_pid);
     let bg_stop = success_json(&orbit_root(&area, &["daemon", "stop"]));
     assert_eq!(bg_stop["stopped"], true);
-    assert_eq!(bg_stop["pid"], bg_pid);
+    assert_eq!(bg_stop["pid"], restart["pid"]);
 }
 
 #[test]
