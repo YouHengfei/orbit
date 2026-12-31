@@ -63,6 +63,13 @@ orbit init-task    # 依次引导 目标 -> 任务 ID -> cowork/solo -> auto-wak
 orbit bind         # 自动发现本机 Rex / Herdr / tmux 实时窗格、ACP 或手动席位
 ```
 
+**更新或卸载** *（`orbit update` 会刷新二进制、全局技能与 Orbit 管理的 Hook；已有 `.orbit/tasks/` 任务板保持不变。`orbit uninstall` 会先打印全部路径，再移除二进制、Orbit 技能与 Orbit Hook，默认保留 `~/.config/orbit/` 与仓库任务历史，除非传入 `--purge` 或 `--repo --purge-tasks`。之后可用 `orbit install --global` 重新配置。详见 [更新与卸载](docs/getting-started/update-uninstall.zh.md)。）*：
+
+```bash
+orbit update --dry-run && orbit update --apply   # 默认最新正式版；预发布版用 --pre 或 --version <tag>
+orbit uninstall --dry-run                        # 先预览路径，再执行：orbit uninstall
+```
+
 > **唤醒传输协议与安全边界：** 显式选择 `auto-wake` 模式即代表你的自动化授权（旧版 `trust.json` 门槛已下线），可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`（绝不从仓库读取；Orbit **并非** OS 内核沙箱，详见 [SECURITY.md](SECURITY.md)）。同一任务内的角色可通过 **Rex（`rex_block`）、Herdr（`herdr_pane`）或 tmux（`tmux_pane`）** 在已打开的终端窗格中互相唤醒并**实时观看**，亦可通过 **ACP v1** 在后台无头唤醒*（ACP 暂不支持终端实时观看，需在 `orbit tui` `实时` 标签观察进度并在需要对话时恢复对应 Agent 会话）*。
 
 ## 定位：Orbit 与原生 Subagent 的边界

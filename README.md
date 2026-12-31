@@ -63,6 +63,13 @@ orbit init-task    # guided goal -> task ID -> cowork/solo -> auto-wake -> optio
 orbit bind         # auto-discovers live Rex / Herdr / tmux panes, ACP, or manual seats
 ```
 
+**Update or uninstall** *(`orbit update` refreshes the binary, global skills, and Orbit-managed hooks; existing `.orbit/tasks/` boards stay untouched. `orbit uninstall` prints every path first, then removes the binary, Orbit skills, and Orbit hooks while preserving `~/.config/orbit/` and repo task history unless you pass `--purge` or `--repo --purge-tasks`. Reconfigure later with `orbit install --global`. Details: [Update & Uninstall](docs/getting-started/update-uninstall.md).)*:
+
+```bash
+orbit update --dry-run && orbit update --apply   # latest stable; use --pre or --version <tag> for a pre-release
+orbit uninstall --dry-run                        # preview paths, then: orbit uninstall
+```
+
 > **Wake transports & safety model:** Explicitly choosing `auto-wake` is your automation consent (`trust.json` has been sunset), while executable/socket path overrides stay global-only in `~/.config/orbit/settings.json` (never read from repo checkouts; Orbit is **not an OS kernel sandbox** — see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Rex (`rex_block`), Herdr (`herdr_pane`), or tmux (`tmux_pane`)** with **real-time watching** in your open panes, or headlessly via **ACP v1** *(ACP does not currently support real-time terminal pane watching — observe turns in `orbit tui` `Live` and resume the agent CLI to chat directly)*.
 
 ## Positioning: Orbit vs. Native Subagents
