@@ -18,7 +18,7 @@ For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embed
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 # Or try the latest pre-release (v0.3.7-rc.3):
 ORBIT_VERSION=v0.3.7-rc.3 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-# Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
+# Or: cargo binstall orbit-cli
 ```
 
 **Windows (PowerShell):**
@@ -31,7 +31,10 @@ $env:ORBIT_VERSION="v0.3.7-rc.3"; irm https://raw.githubusercontent.com/orbit-ha
 ```
 
 ```bash
-# Re-run wizard anytime: orbit install --global (auto-detects OS locale; non-interactive: --yes --profile full --lang en)
+# Re-run setup anytime: orbit install --global
+#   TTY + existing settings.json: Keep existing / Reconfigure / Cancel
+#   Same-version install.sh re-run: skips download and wizard; use orbit install --global to reconfigure
+#   Non-interactive: --yes --profile full --lang en
 
 # 2. Enter any repository or plain folder and launch `orbit tui` directly:
 cd /path/to/your-repo && orbit tui  # pops up Workspace Init (`orbit init`) + `orbitd` check + `n` Create Task

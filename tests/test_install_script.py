@@ -831,7 +831,6 @@ class ReleaseContractTests(unittest.TestCase):
         for required in (
             "scripts/install.sh",
             "scripts/install.ps1",
-            "brew install orbit-harness/tap/orbit",
             "cargo binstall orbit-cli",
             "orbit install --global",
             "orbit init",

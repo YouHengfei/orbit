@@ -6,17 +6,41 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 
 ---
 
+## Everyday Commands
+
+Use these first. The tables below list every subcommand.
+
+| Command | When to run | What it changes |
+|---|---|---|
+| `orbit install --global` | First global setup, or later to refresh / reconfigure language, skills, harnesses, transport, or hooks | Writes `~/.local/bin/orbit`, `~/.config/orbit/`, global skills, and (unless `--no-hooks`) agent hook adapters. Safe to re-run. |
+| `orbit init` | Once per repository or folder | Creates that workspace's `ORBIT.md` and `.orbit/`. Does not install the global binary. |
+| `orbit tui` | Daily cockpit | Opens the 4-tab terminal UI. Offers `orbit init` if the folder is not initialized yet. |
+| `orbit status` | Check the board | Read-only task / seat summary. |
+| `orbit doctor` | After install, update, or a suspicious board | Read-only workspace + global harness-hook health check. |
+| `orbit update` | Upgrade the installed binary and refresh global skills/hooks | Updates the binary, global skills, templates, and Orbit-managed hooks. Leaves repo `.orbit/tasks/` untouched. |
+| `orbit uninstall --dry-run` | Before removing Orbit | Prints the exact paths that would be removed, cleaned, or preserved. |
+
+**Command boundaries**
+
+- `scripts/install.sh` / `scripts/install.ps1` download a SHA256SUMS-verified binary, then optionally run setup. They are not the same as `orbit install --global`.
+- `orbit install --global` is global machine setup (`settings.json`, skills, hooks, optional router). Re-run it anytime.
+- `orbit init` initializes **one** repo or folder.
+- `orbit doctor` checks the current workspace and global harness hooks. `orbit transport doctor` checks wake-transport backends only.
+- `orbit update` defaults to the latest **stable** GitHub Release (`/releases/latest`). Pass `--version <tag>` for a specific tag, or `--pre` for the newest release including pre-releases.
+
+---
+
 ## Installation, Setup & Health
 
 | Command | What it does | Example |
 |---|---|---|
 | `orbit` *(bare)* | Print a workspace summary (inside an Orbit repo) or quick-start card (in an empty dir) | `orbit` |
-| `orbit install --global` | Interactive EN/ZH guided installer (`--yes`, `--profile full\|core\|minimal`, `--skills`, `--harnesses`, `--lang en\|zh`, `--dry-run`, `--no-hooks` to skip agent hook adapters) | `orbit install --global` |
+| `orbit install --global` | Global setup and sync. On a TTY with no extra flags, opens the guided wizard (fresh install) or the **Keep existing / Reconfigure / Cancel** picker (already installed). `--yes` accepts defaults without prompting. `--refresh` reuses saved `settings.json`. `--no-hooks` skips agent hook adapters. Also: `--profile full\|core\|minimal`, `--skills`, `--harnesses`, `--lang en\|zh`, `--dry-run` | `orbit install --global` |
 | `orbit init` | Initialize `ORBIT.md` and `.orbit/` in any Git repo, linked worktree, or plain folder (`--vendor` adds Python `coord.py`) | `orbit init` |
-| `orbit update` | SHA256SUMS-verified online (or `--source-dir`) self-update with `CHANGELOG.md` delta (`--dry-run` / `--apply` / `--yes`) | `orbit update` |
-| `orbit uninstall` | Safe-by-default global or `--repo` uninstall (preserves `~/.config/orbit/` & repo `.orbit/tasks/` unless `--purge` / `--purge-tasks`) | `orbit uninstall --dry-run` |
-| `orbit doctor` | Strictly read-only workspace health check (schema, torn JSONL, links, stale claims) | `orbit doctor --format text` |
-| `orbit migrate` | Lossless, paused-writer & backup-gated `v4` Markdown → `v5` JsonlDir migration | `orbit migrate --dry-run` |
+| `orbit update` | SHA256SUMS-verified self-update. Default target is the latest **stable** release. `--version <tag>` pins a tag. `--pre` includes pre-releases. `--dry-run` previews. `--apply` / `--yes` apply without a prompt. `--force` re-downloads even when already on the target version | `orbit update --dry-run` |
+| `orbit uninstall` | Safe-by-default global or `--repo` uninstall. Prints every path it will remove, clean, or preserve, then asks for confirmation on a TTY. Preserves `~/.config/orbit/*.json` and repo `.orbit/tasks/` unless `--purge` / `--purge-tasks` | `orbit uninstall --dry-run` |
+| `orbit doctor` | Read-only workspace health check (schema, torn JSONL, links, stale claims) **and** global harness hook status (`installed` / `missing` / `unmanaged` / `invalid`) plus `hook_warnings` | `orbit doctor --format text` |
+| `orbit migrate` | **One-off migration.** Lossless, paused-writer and backup-gated `v4` Markdown → `v5` JsonlDir conversion. Not part of everyday install/update | `orbit migrate --dry-run` |
 | `orbit guide [topic]` | Print compile-time embedded offline guides (`trust`, `tools`, etc.) | `orbit guide trust` |
 
 ---
@@ -53,7 +77,7 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 
 | Command | Purpose |
 |---|---|
-| `orbit transport doctor` | Inspect available wake transports (`herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`) and explain active selection |
+| `orbit transport doctor` | Inspect available wake transports (`herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`) and explain active selection. This is **not** the workspace/`harness_hooks` check — use `orbit doctor` for that |
 | `orbit transport use <backend>` | Persist your preferred default wake transport (`auto`, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`) globally or `--local` |
 | `orbit transport config` | Configure fallback priority (`--fallback`) or explicit backend binary/socket paths (`--bin`, `--socket`) |
 | `orbit watch --task <id> --role <r>` | Focus or attach to a live interactive terminal seat (`herdr_pane`, `rex_block`, `tmux_pane`) for same-session watching |
@@ -66,7 +90,7 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | `orbit acp logs --task <id>` | Print coalesced ACP live transcript blocks from `acp_events.jsonl` |
 | `orbit role list\|show\|register\|retire\|restore` | Inspect and manage the 4-layer `ROLE.md` registry (built-ins `planner`, `executor`, `reviewer`, `tracker`, `solo` + `--scope global\|repo\|task` custom roles, `--task <id>` for task scope) |
 | `orbit bind` / `orbit unbind` / `orbit seats` | Bind/unbind human-controlled role seats (`--role`, `--slot <name>` for multi-seat `<role>:<slot>`, `--notify` to ping a live planner on join, `--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`, `--handle`, `--acp-session`, `--latest`, `--new-session`, `--cwd`, `--model`, `--thinking`, `--replace`). `orbit seats` is strictly read-only and merges `.orbit/seat-status/` runtime state (`ACP > hook > probe`): JSON adds skip-if-none `runtime_state`, `runtime_source`, `last_event`, `unacked`, and `runtime_detail`; text shows concise badges such as `[live · working]`, `[live · stalled (compact)]`, `[crashed]`, `[unacked]` |
-| `orbit hook report --harness <id>` | Single Rust SSOT hook consumer (stdin JSON payload or `--event`/`--state`/`--detail`/`--pid`/`--agent-session-id`/`--cwd`/`--handle`; harnesses `antigravity`/`agy`, `pi`, `codex`, `claude-code`, `opencode`). Writes volatile `.orbit/seat-status/<task_id>/<seat>.json` with zero `board_revision` churn; antigravity always prints `{}` |
+| `orbit hook report --harness <id>` | **Internal / hook-invoked.** Called by installed agent hook adapters, not by hand. Reads stdin JSON or `--event`/`--state`/`--detail`/`--pid`/`--agent-session-id`/`--cwd`/`--handle` for `antigravity`/`agy`, `pi`, `codex`, `claude-code`, `opencode`. Writes volatile `.orbit/seat-status/<task_id>/<seat>.json` with zero `board_revision` churn; antigravity always prints `{}` |
 | `orbit seat retire` | Safely retire a seat (`--task`, `--seat <role\|role:slot>`): cancels queued wakes, blocks stale `Next` / active claims unless `--next` / `--release-claims` / `--force` |
 | `orbit mode` | Configure `auto-wake` (default; `always-on` accepted as alias) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops`, `--reset-hops` (`--by` optional, defaults to `human`) |
 | `orbit wake` | Explicitly enqueue a wake for a bound role (`--force` bypasses soft draft/busy deferrals while keeping policy & seat checks) |
@@ -87,10 +111,11 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 
 ### `orbit hook report` & unified seat status
 
-- `orbit hook report --harness <antigravity|pi|codex|claude-code|opencode> [--pid <pid>] [--event <name>] [--state working|blocked|idle|exited] [--detail <text>] [--cwd <dir>] [--handle <handle>]` reads an optional native JSON payload from stdin and updates the bound seat's volatile runtime snapshot under `.orbit/seat-status/<task_id>/<seat_key>.json` (`state`, `source`, `last_event`, `unacked`, `deferred`) without touching `state.md` / `board_revision`.
+- `orbit hook report` is **internal / hook-invoked**. Users do not run it during install, update, or daily work. Installed adapters call `orbit hook report --harness <antigravity\|pi\|codex\|claude-code\|opencode> ...`.
+- It reads an optional native JSON payload from stdin and updates the bound seat's volatile runtime snapshot under `.orbit/seat-status/<task_id>/<seat_key>.json` (`state`, `source`, `last_event`, `unacked`, `deferred`) without touching `state.md` / `board_revision`.
 - Consumers (`orbit tui`, `orbit seats`, `orbit daemon status`) arbitrate per seat with strict precedence **`ACP > hook > probe`**. Verified `idle` is preserved; `stalled` (`stalled after compact`), `crashed`, and `unacked` wake warnings are surfaced directly.
-- `orbit doctor` is read-only and reports per-harness hook health (`harness_hooks`: `installed` / `missing` / `unmanaged` / `invalid`) plus non-fatal `hook_warnings` (corrupt JSON configs, Codex `config.toml` `hooks = false` / pending `/hooks` trust).
-- Hook adapters are installed non-destructively by `orbit install --global` / `orbit update` (opt out with `--no-hooks`, persisted as `enable_agent_hooks: false` in `~/.config/orbit/settings.json`) and removed cleanly by `orbit uninstall`.
+- `orbit doctor` is read-only. On a TTY it prints workspace totals, then one `HOOK:` line per inspected harness (`installed` / `missing` / `unmanaged` / `invalid`) and any `HOOK-WARN:` notes (corrupt JSON configs, Codex `config.toml` `hooks = false` / pending `/hooks` trust). Hook warnings do not by themselves flip `Doctor: OK` to a failing exit.
+- Hook adapters are installed non-destructively by `orbit install --global` / `orbit update` (opt out with `--no-hooks`, persisted as `enable_agent_hooks: false` in `~/.config/orbit/settings.json`) and removed cleanly by `orbit uninstall`. User-owned hooks from other tools (for example Herdr or Orca) stay in place.
 
 ### Tuning environment variables
 
