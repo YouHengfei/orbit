@@ -17,7 +17,8 @@ use orbit_core::{
         },
         seat_status::{
             SeatRuntimeState as State, SeatRuntimeStatus as Status, SeatStatusSource as Source,
-            read_seat_status, recover_seat_status, update_wake_status, upsert_seat_status,
+            is_seat_status_fresh, read_seat_status, recover_seat_status, update_wake_status,
+            upsert_seat_status,
         },
         sessions::{SessionRecord, TransportKind, refresh_seat_pid},
     },
@@ -60,10 +61,7 @@ pub(crate) fn readiness(ctx: &WakeContext) -> Option<ReadinessReport> {
             payload: None,
         });
     }
-    if !authoritative(&s)
-        || now_epoch_ms().saturating_sub(s.updated_at_ms)
-            > seconds("ORBIT_SEAT_STATUS_STALE_SECS", 600)
-    {
+    if !authoritative(&s) || !is_seat_status_fresh(&s, now_epoch_ms()) {
         return None;
     }
     let (detail, payload) = match s.state {
@@ -88,10 +86,7 @@ pub(crate) fn has_fresh_authoritative_idle(ctx: &WakeContext) -> bool {
     let Some(s) = current(&ctx.root, &ctx.session) else {
         return false;
     };
-    authoritative(&s)
-        && s.state == State::Idle
-        && now_epoch_ms().saturating_sub(s.updated_at_ms)
-            <= seconds("ORBIT_SEAT_STATUS_STALE_SECS", 600)
+    authoritative(&s) && s.state == State::Idle && is_seat_status_fresh(&s, now_epoch_ms())
 }
 
 pub(crate) fn became_idle(
@@ -138,6 +133,7 @@ pub(crate) fn clear_deferred(root: &Path, seats: &[SessionRecord], task: &str, t
 fn acknowledge(s: &mut Status) {
     if let Some(id) = s.pending_ack_ticket_id.take() {
         s.acked_ticket_id = Some(id);
+        s.ack_wait_for_idle = false;
         s.unacked = false;
         if s.detail.starts_with("unacked wake (") {
             s.detail.clear()
@@ -157,8 +153,12 @@ pub(crate) fn delivered(ctx: &WakeContext, started: u64, event: Option<String>) 
             s.detail.clear()
         }
         // A fast hook can arrive between the send and the verified receipt.
-        if ctx.session.transport == TransportKind::Acp
-            || (authoritative(s) && s.updated_at_ms >= started && s.state == State::Working)
+        s.ack_wait_for_idle = authoritative(s)
+            && matches!(s.state, State::Working | State::Blocked)
+            && s.state_since_ms < started;
+        if !s.ack_wait_for_idle
+            && (ctx.session.transport == TransportKind::Acp
+                || (authoritative(s) && s.state_since_ms >= started && s.state == State::Working))
         {
             acknowledge(s)
         }
@@ -297,13 +297,50 @@ fn owns(task: &TaskStateV5, seat: &SessionRecord) -> bool {
         || task.seats.values().filter(|s| s.role == seat.role).count() == 1)
 }
 
-fn acted(db: &JsonlDirStorage, seat: &SessionRecord, event: Option<&str>) -> bool {
+fn events_modified_ms(root: &Path, seat: &SessionRecord) -> Result<u64, OrbitError> {
+    let path = orbit_core::root::safe_relative_path(
+        root,
+        &format!(".orbit/tasks/{}/{V5_EVENTS_FILE}", seat.task_id),
+        false,
+    )?;
+    Ok(path
+        .metadata()?
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64)
+}
+
+fn acted(
+    root: &Path,
+    db: &JsonlDirStorage,
+    seat: &SessionRecord,
+    event: Option<&str>,
+    delivered: u64,
+) -> bool {
     let Some(id) = event else { return false };
     let Ok(events) = db.get_events(&seat.task_id, &EventQuery::default()) else {
         return false;
     };
-    events.iter().skip_while(|e| e.id != id).skip(1).any(|e| {
-        e.kind == EventKind::Handoff && (e.actor == seat.session_id || e.actor == seat.seat_key())
+    let key = seat.seat_key();
+    let handoff = |e: &orbit_core::v5::schema::OrbitEvent| {
+        e.kind == EventKind::Handoff && (e.actor == seat.session_id || e.actor == key)
+    };
+    if let Some(i) = events.iter().position(|e| e.id == id) {
+        return events[i + 1..].iter().any(handoff);
+    }
+    // Compaction can archive the fence. Board times have only local minute precision.
+    if !events_modified_ms(root, seat).is_ok_and(|mtime| mtime >= delivered) {
+        return false;
+    }
+    let floor = delivered / 60_000;
+    events.iter().any(|e| {
+        handoff(e)
+            && chrono::NaiveDateTime::parse_from_str(&e.ts, "%Y-%m-%d %H:%M")
+                .ok()
+                .and_then(|ts| ts.and_local_timezone(chrono::Local).single())
+                .and_then(|ts| u64::try_from(ts.timestamp_millis()).ok())
+                .is_some_and(|ms| ms / 60_000 >= floor)
     })
 }
 
@@ -459,11 +496,16 @@ async fn inspect(
     if s.pending_ack_ticket_id.is_some()
         && let Some(delivered) = s.delivered_at_ms
     {
-        if (authoritative(&s)
+        if acted(root, &db, seat, s.delivered_event_id.as_deref(), delivered) {
+            acknowledge(&mut next)
+        } else if s.ack_wait_for_idle {
+            if s.state == State::Idle {
+                next.ack_wait_for_idle = false;
+                next.delivered_at_ms = Some(s.state_since_ms.max(delivered));
+            }
+        } else if authoritative(&s)
             && matches!(s.state, State::Working | State::Blocked)
-            && s.updated_at_ms >= delivered)
-            || (task.head_event_id != s.delivered_event_id
-                && acted(&db, seat, s.delivered_event_id.as_deref()))
+            && s.state_since_ms >= delivered
         {
             acknowledge(&mut next)
         } else if !s.unacked
@@ -482,7 +524,7 @@ async fn inspect(
     } else if owner
         && task.execution_mode == ExecutionMode::AlwaysOn
         && authoritative(&s)
-        && next.pending_ack_ticket_id.is_none()
+        && (next.pending_ack_ticket_id.is_none() || next.unacked)
         && s.deferred.is_none()
         && s.state == State::Idle
         && s.last_event != "session_start"
@@ -494,17 +536,7 @@ async fn inspect(
         && !task.cards.iter().any(|c| c.status == CardStatus::Pending)
     {
         // Events are minute-granularity on the board. Use the append time to avoid early stalls.
-        let path = orbit_core::root::safe_relative_path(
-            root,
-            &format!(".orbit/tasks/{}/{V5_EVENTS_FILE}", seat.task_id),
-            false,
-        )?;
-        let modified = path
-            .metadata()?
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let modified = events_modified_ms(root, seat)?;
         let since = modified
             .max(s.state_since_ms)
             .max(s.delivered_at_ms.unwrap_or(0));
@@ -569,6 +601,7 @@ mod tests {
     struct Mock {
         delivered: AtomicUsize,
         checked: AtomicUsize,
+        handoff_on_send: std::sync::atomic::AtomicBool,
     }
     impl WakeTransport for Mock {
         fn kind(&self) -> TransportKind {
@@ -584,7 +617,11 @@ mod tests {
                 }
             })
         }
-        fn deliver<'a>(&'a self, _: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
+        fn deliver<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
+            if self.handoff_on_send.load(Ordering::SeqCst) {
+                let mut db = JsonlDirStorage::open(&ctx.root, OpenMode::ReadWrite).unwrap();
+                handoff(&mut db, &ctx.session, "executor");
+            }
             self.delivered.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 DeliveryReceipt {
@@ -653,6 +690,9 @@ mod tests {
             }
         }
         fn enqueue(&mut self) {
+            self.enqueue_with_force(false);
+        }
+        fn enqueue_with_force(&mut self, force: bool) {
             self.db
                 .append_inbox(
                     "executor",
@@ -669,7 +709,7 @@ mod tests {
                         board_revision: self.task().board_revision,
                         origin_event_id: None,
                         op_id: None,
-                        force: false,
+                        force,
                     },
                 )
                 .unwrap();
@@ -699,22 +739,41 @@ mod tests {
             .unwrap();
         }
         fn handoff(&mut self, next: &str) {
-            self.db
-                .apply_handoff(HandoffV5Request {
-                    task_id: "demo".into(),
-                    actor: self.seat.session_id.clone(),
-                    msg: "progress".into(),
-                    expected_revision: None,
-                    state: None,
-                    stage: None,
-                    next: Some(next.into()),
-                    blocked_by: None,
-                    evidence: vec![],
-                    op_id: None,
-                    inbox_target_role: None,
-                })
-                .unwrap();
+            handoff(&mut self.db, &self.seat, next);
         }
+    }
+
+    fn handoff(db: &mut JsonlDirStorage, seat: &SessionRecord, next: &str) {
+        db.apply_handoff(HandoffV5Request {
+            task_id: "demo".into(),
+            actor: seat.session_id.clone(),
+            msg: "progress".into(),
+            expected_revision: None,
+            state: None,
+            stage: None,
+            next: Some(next.into()),
+            blocked_by: None,
+            evidence: vec![],
+            op_id: None,
+            inbox_target_role: None,
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn delivery_fences_handoff_during_send() {
+        let mut f = Fixture::new("executor");
+        f.enqueue();
+        let before = f.task().head_event_id;
+        f.mock.handoff_on_send.store(true, Ordering::SeqCst);
+        crate::run_tick(&f.cfg).await.unwrap();
+        assert_ne!(before, f.task().head_event_id);
+        assert_eq!(f.status().delivered_event_id, f.task().head_event_id);
+        f.inspect().await;
+        assert!(f.status().unacked);
+        f.handoff("planner");
+        f.inspect().await;
+        assert_eq!(f.status().acked_ticket_id.as_deref(), Some("wake_demo"));
     }
 
     #[tokio::test]
@@ -766,13 +825,87 @@ mod tests {
         );
         f.inspect().await;
         assert!(f.status().unacked);
-        assert_eq!(f.status().detail, "unacked wake (wake_demo)");
+        assert_eq!(f.status().state, State::Stalled);
+        assert_eq!(f.status().detail, "stalled (idle while owning Next)");
+        assert_eq!(
+            f.status().pending_ack_ticket_id.as_deref(),
+            Some("wake_demo")
+        );
         runtime.run_tick_nonblocking(&f.cfg).await.unwrap();
         runtime.drain_active_lanes().await;
         assert_eq!(f.mock.delivered.load(Ordering::SeqCst), 1);
         f.hook(State::Working, "start");
         assert_eq!(f.status().acked_ticket_id.as_deref(), Some("wake_demo"));
         assert!(!f.status().unacked);
+    }
+
+    #[tokio::test]
+    async fn forced_wake_waits_for_new_turn() {
+        for resume in [true, false] {
+            let mut f = Fixture::new("executor");
+            f.hook(State::Working, "start");
+            f.enqueue_with_force(true);
+            tokio::time::sleep(Duration::from_millis(3)).await;
+            crate::run_tick(&f.cfg).await.unwrap();
+            assert!(f.status().ack_wait_for_idle);
+            let before = f.status().updated_at_ms;
+            f.hook(State::Working, "PreToolUse");
+            assert!(f.status().updated_at_ms > before);
+            f.inspect().await;
+            assert!(f.status().ack_wait_for_idle && !f.status().unacked);
+            f.hook(State::Idle, "post_compact");
+            f.inspect().await;
+            assert_eq!(f.status().state, State::Working);
+            assert_eq!(f.status().last_event, "compact");
+            f.hook(State::Idle, "stop");
+            let idle = f.status();
+            assert!(!idle.ack_wait_for_idle);
+            assert_eq!(idle.delivered_at_ms, Some(idle.updated_at_ms));
+            if resume {
+                f.hook(State::Working, "agent_start");
+                assert_eq!(f.status().acked_ticket_id.as_deref(), Some("wake_demo"));
+            } else {
+                f.inspect().await;
+                assert!(f.status().unacked);
+                assert_eq!(f.status().state, State::Stalled);
+                assert_eq!(f.status().detail, "stalled after compact");
+            }
+        }
+    }
+
+    #[test]
+    fn archived_fence_requires_recent_handoff_and_file() {
+        let mut f = Fixture::new("executor");
+        let delivery = now_epoch_ms().saturating_sub(100);
+        assert!(!acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            Some("archived"),
+            delivery
+        ));
+        f.handoff("planner");
+        assert!(acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            Some("archived"),
+            delivery
+        ));
+        assert!(!acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            f.task().head_event_id.as_deref(),
+            delivery
+        ));
+        assert!(!acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            Some("archived"),
+            now_epoch_ms() + 10000
+        ));
     }
 
     #[tokio::test]

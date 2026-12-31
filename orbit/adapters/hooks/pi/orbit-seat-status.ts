@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 
 const ORBIT_BIN = __ORBIT_BIN_JSON__;
+const HEARTBEAT_INTERVAL_MS = 12_000;
 const REPORT_TIMEOUT_MS = 1500;
 const IDLE_DEBOUNCE_MS = 250;
 const RETRY_GRACE_MS = 2500;
@@ -73,6 +74,7 @@ export default function orbitSeatStatusExtension(pi: any): void {
     if (!pi || typeof pi.on !== "function") return;
     let rootSession = false;
     let agentActive = false;
+    let lastHeartbeatAt = 0;
     let currentSessionId: string | undefined;
     let pendingIdle: ReturnType<typeof setTimeout> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -107,6 +109,7 @@ export default function orbitSeatStatusExtension(pi: any): void {
       clearTimers();
       // A `/reload` mid-turn replaces the extension without emitting another agent_start.
       agentActive = ctx?.isIdle?.() === false;
+      if (agentActive) lastHeartbeatAt = Date.now();
       orbitReport(
         withSession({
           hook_event_name: agentActive ? "agent_start" : "SessionStart",
@@ -120,8 +123,18 @@ export default function orbitSeatStatusExtension(pi: any): void {
       refreshSessionId(ctx);
       clearTimers();
       agentActive = true;
+      lastHeartbeatAt = Date.now();
       orbitReport(withSession({ hook_event_name: "agent_start" }));
     });
+
+    const heartbeat = (event: string) => {
+      const now = Date.now();
+      if (!agentActive || now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return;
+      lastHeartbeatAt = now;
+      orbitReport(withSession({ hook_event_name: event }));
+    };
+    pi.on("turn_start", async () => heartbeat("turn_start"));
+    pi.on("tool_execution_start", async () => heartbeat("tool_execution_start"));
 
     pi.on("agent_end", async (event: any, ctx: any) => {
       if (!rootSession && ctx?.hasUI !== true) return;
@@ -150,6 +163,17 @@ export default function orbitSeatStatusExtension(pi: any): void {
       refreshSessionId(ctx);
       orbitReport(withSession({ hook_event_name: "session_before_compact" }));
     });
+
+    const compactResult = (failed: boolean, ctx: any) => {
+      if (!rootSession && ctx?.hasUI !== true) return;
+      refreshSessionId(ctx);
+      orbitReport(withSession({
+        hook_event_name: failed ? "session_compact_failed" : "session_compact",
+        state: agentActive ? "working" : "idle",
+      }));
+    };
+    pi.on("session_compact", async (_event: any, ctx: any) => compactResult(false, ctx));
+    pi.on("session_compact_failed", async (_event: any, ctx: any) => compactResult(true, ctx));
 
     pi.on("session_shutdown", async (event: any, ctx: any) => {
       if (!rootSession && ctx?.hasUI !== true) return;

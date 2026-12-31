@@ -2024,6 +2024,7 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
     for ev in [
         "SessionStart",
         "UserPromptSubmit",
+        "PreToolUse",
         "PermissionRequest",
         "Notification",
         "PreCompact",
@@ -2056,7 +2057,7 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
             }),
             "claude event {ev} must use matcher-group hooks wrapper with silent fallback + $PPID: {group:?}"
         );
-        if matches!(ev, "PermissionRequest" | "Notification") {
+        if matches!(ev, "PreToolUse" | "PermissionRequest" | "Notification") {
             assert_eq!(group["matcher"], "*", "claude event {ev} matcher: {group}");
         }
     }
@@ -2075,6 +2076,7 @@ fn scenario_10_agent_hook_adapters_install_update_uninstall_dry_run_corrupt_and_
     for ev in [
         "SessionStart",
         "UserPromptSubmit",
+        "PreToolUse",
         "PermissionRequest",
         "Interrupt",
         "PreCompact",
@@ -2530,6 +2532,31 @@ fn scenario_11_hook_report_end_to_end_all_five_harnesses_and_doctor_diagnostics(
     // `stalled after compact` if the owner never resumes working.
     assert_exit(&hook_report("pi", r#"{"hook_event_name":"agent_end"}"#), 0);
     assert_status("pi", "idle", "compact");
+    assert_exit(
+        &hook_report(
+            "pi",
+            r#"{"hook_event_name":"session_compact","state":"idle"}"#,
+        ),
+        0,
+    );
+    assert_status("pi", "idle", "compact");
+    assert_exit(
+        &hook_report("pi", r#"{"hook_event_name":"agent_start"}"#),
+        0,
+    );
+    assert_exit(
+        &hook_report("pi", r#"{"hook_event_name":"session_before_compact"}"#),
+        0,
+    );
+    assert_exit(
+        &hook_report(
+            "pi",
+            r#"{"hook_event_name":"session_compact","state":"working"}"#,
+        ),
+        0,
+    );
+    assert_status("pi", "working", "session_compact");
+    assert_exit(&hook_report("pi", r#"{"hook_event_name":"agent_end"}"#), 0);
     // A fresh working turn clears the post-compact marker.
     assert_exit(
         &hook_report("pi", r#"{"hook_event_name":"agent_start"}"#),
@@ -2607,6 +2634,19 @@ fn scenario_11_hook_report_end_to_end_all_five_harnesses_and_doctor_diagnostics(
         0,
     );
     assert_status("opencode", "working", "working");
+    assert_exit(
+        &hook_report(
+            "opencode",
+            r#"{"hook_event_name":"session.compacted","state":"working"}"#,
+        ),
+        0,
+    );
+    assert_status("opencode", "working", "compact");
+    assert_exit(
+        &hook_report("opencode", r#"{"hook_event_name":"PreToolUse"}"#),
+        0,
+    );
+    assert_status("opencode", "working", "PreToolUse");
     assert_exit(&hook_report("opencode", r#"{"hook_event_name":"idle"}"#), 0);
     assert_status("opencode", "idle", "idle");
     assert_exit(

@@ -1276,6 +1276,7 @@ async fn scenario_05_crash_recovery_stranded_effect_and_restart_limit_cutoff() {
         "stalled before crash",
     );
     let in_flight = EffectRecord {
+        seat_key: None,
         effect_id: EffectRecord::make_id("wake_crashed_1", EffectStatus::InFlight, 1, "crash"),
         ticket_id: "wake_crashed_1".to_string(),
         task_id: "crash_task".to_string(),

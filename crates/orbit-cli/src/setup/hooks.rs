@@ -32,20 +32,22 @@ pub(crate) const OPENCODE_PLUGIN_TEMPLATE: &str =
 pub(crate) const HOOK_HARNESSES: &[&str] =
     &["antigravity", "pi", "codex", "claude-code", "opencode"];
 
-const ANTIGRAVITY_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "Stop"];
+const ANTIGRAVITY_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "PreToolUse", "Stop"];
 const CODEX_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
+    "PreToolUse",
     "PermissionRequest",
     "Interrupt",
     "PreCompact",
     "PostCompact",
     "Stop",
 ];
-const CLAUDE_CODE_MATCHER_EVENTS: &[&str] = &["PermissionRequest", "Notification"];
+const CLAUDE_CODE_MATCHER_EVENTS: &[&str] = &["PermissionRequest", "Notification", "PreToolUse"];
 const CLAUDE_CODE_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
+    "PreToolUse",
     "PermissionRequest",
     "Notification",
     "PreCompact",
@@ -353,9 +355,14 @@ fn upsert_antigravity_hooks_json(
     let before = Value::Object(root.clone());
     let mut entry = Map::new();
     for event in ANTIGRAVITY_EVENTS {
+        let hooks = json!([{"type":"command","command":command,"timeout":10}]);
         entry.insert(
             (*event).to_string(),
-            json!([{"type": "command", "command": command, "timeout": 10}]),
+            if *event == "PreToolUse" {
+                json!([{"matcher":"*","hooks":hooks}])
+            } else {
+                hooks
+            },
         );
     }
     root.insert("orbit-seat-status".to_string(), Value::Object(entry));
@@ -1051,6 +1058,9 @@ mod tests {
         let installed: Value = serde_json::from_str(&fs::read_to_string(&agy).unwrap()).unwrap();
         assert_eq!(installed["herdr-hooks"], json!({"Stop": ["h"]}));
         assert_eq!(installed["orca"], json!(true));
+        let group = &installed["orbit-seat-status"]["PreToolUse"][0];
+        assert_eq!(group["matcher"], "*");
+        assert_eq!(group["hooks"], installed["orbit-seat-status"]["Stop"]);
         let cmd = installed["orbit-seat-status"]["Stop"][0]["command"]
             .as_str()
             .unwrap();

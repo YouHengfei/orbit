@@ -72,6 +72,8 @@ pub struct DeferredWakeSummary {
     pub ticket_id: String,
     pub task_id: String,
     pub target_role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_key: Option<String>,
     pub transport: String,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +149,8 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
     }
 
     use orbit_core::v5::seat_status::{SeatRuntimeState, list_seat_statuses};
+    let now = EffectRecord::now_epoch_ms();
+    let mut seat_keys = BTreeMap::new();
     let mut unacked = 0;
     let mut crashed = 0;
     let mut stalled = 0;
@@ -158,6 +162,9 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
         .into_iter()
         .filter(|t| !t.state.is_terminal())
     {
+        for (key, seat) in &task.seats {
+            seat_keys.insert((task.task_id.clone(), seat.session_id.clone()), key.clone());
+        }
         for s in list_seat_statuses(&canonical, &task.task_id).unwrap_or_default() {
             let Some(seat) = task
                 .seats
@@ -166,7 +173,9 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
             else {
                 continue;
             };
-            unacked += usize::from(s.unacked);
+            unacked += usize::from(
+                s.unacked && orbit_core::v5::seat_status::is_seat_status_fresh(&s, now),
+            );
             crashed += usize::from(s.state == SeatRuntimeState::Crashed);
             stalled += usize::from(s.state == SeatRuntimeState::Stalled);
             if let Some(d) = s.deferred
@@ -180,6 +189,7 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
                         ticket_id: d.ticket_id,
                         task_id: task.task_id.clone(),
                         target_role: seat.role.clone(),
+                        seat_key: Some(s.seat_key.clone()),
                         transport: seat.transport.clone().unwrap_or_default(),
                         reason: d.reason,
                         detail: d.detail,
@@ -203,6 +213,11 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
             ticket_id: rec.ticket_id.clone(),
             task_id: rec.task_id.clone(),
             target_role: rec.target_role.clone(),
+            seat_key: rec.seat_key.clone().or_else(|| {
+                seat_keys
+                    .get(&(rec.task_id.clone(), rec.session_id.clone()?))
+                    .cloned()
+            }),
             transport: rec.transport.clone(),
             reason: rec
                 .defer_reason
@@ -218,7 +233,12 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
     deferred_wakes.sort_by(|a, b| {
         a.task_id
             .cmp(&b.task_id)
-            .then_with(|| a.target_role.cmp(&b.target_role))
+            .then_with(|| {
+                a.seat_key
+                    .as_ref()
+                    .unwrap_or(&a.target_role)
+                    .cmp(b.seat_key.as_ref().unwrap_or(&b.target_role))
+            })
             .then_with(|| a.ticket_id.cmp(&b.ticket_id))
     });
 
@@ -518,6 +538,12 @@ mod tests {
         s.state = SeatRuntimeState::Crashed;
         write_seat_status(&root, &s).unwrap();
         assert_eq!(daemon_status(&root).unwrap().crashed_seats, Some(1));
+        s.source = SeatStatusSource::Hook;
+        s.state = SeatRuntimeState::Working;
+        write_seat_status(&root, &s).unwrap();
+        assert_eq!(daemon_status(&root).unwrap().unacked_wakes, None);
+        s.source = SeatStatusSource::Daemon;
+        s.state = SeatRuntimeState::Crashed;
         s.session_id = "executor/replaced".into();
         write_seat_status(&root, &s).unwrap();
         let raw = serde_json::to_value(daemon_status(&root).unwrap()).unwrap();

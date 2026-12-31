@@ -250,6 +250,15 @@ fn handle_daemon_command(
                     for err in &st.inbox_errors {
                         println!("  inbox error: {err}");
                     }
+                    for (label, count) in [
+                        ("unacked", st.unacked_wakes),
+                        ("crashed", st.crashed_seats),
+                        ("stalled", st.stalled_seats),
+                    ] {
+                        if let Some(n) = count.filter(|n| *n > 0) {
+                            println!("  {label}: {n}");
+                        }
+                    }
                     if !st.deferred_wakes.is_empty() {
                         let now_ms = orbitd::EffectRecord::now_epoch_ms();
                         for dw in &st.deferred_wakes {
@@ -267,7 +276,10 @@ fn handle_daemon_command(
                                 .unwrap_or_else(|| "retry pending".to_string());
                             println!(
                                 "  deferred: {}/{} [{}] ({}, {retry_txt})",
-                                dw.task_id, dw.target_role, dw.transport, dw.reason
+                                dw.task_id,
+                                dw.seat_key.as_deref().unwrap_or(&dw.target_role),
+                                dw.transport,
+                                dw.reason
                             );
                         }
                     }

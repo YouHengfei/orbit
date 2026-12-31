@@ -162,6 +162,7 @@ pub fn recover_stranded_effects(
 
         let ts = now_board_timestamp();
         let retired_rec = EffectRecord {
+            seat_key: rec.seat_key.clone(),
             effect_id: EffectRecord::make_id(
                 &rec.ticket_id,
                 EffectStatus::Unverifiable,
@@ -334,6 +335,7 @@ fn record_superseded(
     let attempt = EffectJournal::attempt_count_for_ticket(local_effects, &ticket.id);
     let ts = now_board_timestamp();
     let rec = EffectRecord {
+        seat_key: ticket.target_seat.clone().filter(|key| !key.contains('/')),
         effect_id: EffectRecord::make_id(&ticket.id, EffectStatus::Superseded, attempt, &ts),
         ticket_id: ticket.id.clone(),
         task_id: ticket.task_id.clone(),
@@ -997,6 +999,7 @@ async fn process_single_ticket(
         {
             let attempt = EffectJournal::attempt_count_for_ticket(local_effects, &ticket.id) + 1;
             let in_flight = EffectRecord {
+                seat_key: Some(seat_key_str.clone()),
                 effect_id: EffectRecord::make_id(
                     &ticket.id,
                     EffectStatus::InFlight,
@@ -1044,6 +1047,7 @@ async fn process_single_ticket(
                 Ok(resp) => {
                     let ts = now_board_timestamp();
                     let delivered = EffectRecord {
+                        seat_key: Some(seat_key_str.clone()),
                         effect_id: EffectRecord::make_id(
                             &ticket.id,
                             EffectStatus::Delivered,
@@ -1231,6 +1235,7 @@ async fn process_single_ticket(
                 {
                     let ts = now_board_timestamp();
                     let rec = EffectRecord {
+                        seat_key: Some(seat_key_str.clone()),
                         effect_id: EffectRecord::make_id(
                             &ticket.id,
                             EffectStatus::Deferred,
@@ -1284,6 +1289,7 @@ async fn process_single_ticket(
     }
 
     let in_flight = EffectRecord {
+        seat_key: Some(seat_key_str.clone()),
         effect_id: EffectRecord::make_id(
             &ticket.id,
             EffectStatus::InFlight,
@@ -1346,6 +1352,7 @@ async fn process_single_ticket(
         DeliveryStatus::Delivered => {
             let ts = now_board_timestamp();
             let rec = EffectRecord {
+                seat_key: Some(seat_key_str.clone()),
                 effect_id: EffectRecord::make_id(&ticket.id, EffectStatus::Delivered, attempt, &ts),
                 ticket_id: ticket.id.clone(),
                 task_id: ticket.task_id.clone(),
@@ -1364,7 +1371,11 @@ async fn process_single_ticket(
             };
             let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
             local_effects.push(rec);
-            watchdog::delivered(&wake_ctx, started_ms, task.head_event_id.clone());
+            let fence = JsonlDirStorage::open(root, OpenMode::ReadOnly)
+                .and_then(|db| db.get_task(&ticket.task_id))
+                .ok()
+                .and_then(|fresh| fresh.head_event_id);
+            watchdog::delivered(&wake_ctx, started_ms, fence);
             if let Some(ref snap) = pending_roster_snap {
                 let _ = commit_roster_seen(root, &ticket.task_id, &seat_key_str, snap);
             }
@@ -1411,6 +1422,7 @@ async fn process_single_ticket(
             let deferred_since_ms = live.deferred_since_ms;
             let ts = now_board_timestamp();
             let rec = EffectRecord {
+                seat_key: Some(seat_key_str.clone()),
                 effect_id: EffectRecord::make_id(
                     &ticket.id,
                     EffectStatus::Deferred,
@@ -1507,6 +1519,7 @@ async fn record_fail_closed(
     let attempt = EffectJournal::attempt_count_for_ticket(local_effects, &ticket.id).max(1);
     let ts = now_board_timestamp();
     let rec = EffectRecord {
+        seat_key: ticket.target_seat.clone().filter(|key| !key.contains('/')),
         effect_id: EffectRecord::make_id(&ticket.id, EffectStatus::Failed, attempt, &ts),
         ticket_id: ticket.id.clone(),
         task_id: ticket.task_id.clone(),

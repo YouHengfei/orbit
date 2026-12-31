@@ -48,7 +48,11 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
         "SessionStart" if field(data, "source") == Some("compact") => (Idle, "compact"),
         "SessionStart" => (Idle, "session_start"),
         "PreCompact" | "session_before_compact" | "compact" => (Working, "compact"),
-        "PostCompact" | "session.compacted" => (Idle, "compact"),
+        "PostCompact" | "session.compacted" => (Idle, "post_compact"),
+        "session_compact" if state == Some("working") => (Working, event),
+        "session_compact" => (Idle, "compact"),
+        "session_compact_failed" => (Working, "compact_failed"),
+        "turn_start" | "tool_execution_start" => (Working, event),
         "SessionEnd" | "session_shutdown" | "exited" => (Idle, "session_end"),
         "Stop" | "StopFailure" | "Interrupt" | "agent_end" => (Idle, "stop"),
         "PreInvocation" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "agent_start"
@@ -219,6 +223,27 @@ fn report(
     ) else {
         return Ok(());
     };
+    if matches!(
+        event,
+        "PreToolUse" | "PostToolUse" | "turn_start" | "tool_execution_start"
+    ) && state == SeatRuntimeState::Working
+    {
+        let interval = std::env::var("ORBIT_HOOK_HEARTBEAT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(12)
+            .saturating_mul(1000);
+        if let Ok(Some(old)) =
+            orbit_core::v5::seat_status::read_seat_status(&root, &seat.task_id, &seat.seat_key())
+            && old.session_id == seat.session_id
+            && old.source == SeatStatusSource::Hook
+            && old.state == SeatRuntimeState::Working
+            && old.last_event != "compact"
+            && now_epoch_ms().saturating_sub(old.updated_at_ms) < interval
+        {
+            return Ok(());
+        }
+    }
     let canonical_harness = canonical(&args.harness);
     if allow_exited
         && let Some(live_pid) = pid
@@ -357,7 +382,22 @@ mod tests {
             (
                 "opencode",
                 json!({"event":"session.compacted"}),
+                (Idle, "post_compact"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_compact","state":"working"}),
+                (Working, "session_compact"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_compact","state":"idle"}),
                 (Idle, "compact"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_compact_failed","state":"idle"}),
+                (Idle, "compact_failed"),
             ),
         ] {
             assert_eq!(normalize(&args(h), &data), Some(expected));
@@ -523,6 +563,32 @@ mod tests {
             .unwrap();
         assert_eq!(first.harness, "codex");
         assert_eq!(first.pid, Some(4242));
+        let snapshot = || {
+            read_seat_status(&root, "hooks2", "executor")
+                .unwrap()
+                .unwrap()
+        };
+        for name in [
+            "PreToolUse",
+            "PostToolUse",
+            "turn_start",
+            "tool_execution_start",
+        ] {
+            report(Some(&root), &a, &json!({"event":name}), &h).unwrap();
+            assert_eq!(snapshot(), first);
+        }
+        let mut old = first.clone();
+        old.updated_at_ms -= 30_000;
+        old.state_since_ms = old.updated_at_ms;
+        write_seat_status(&root, &old).unwrap();
+        let send = |name: &str| report(Some(&root), &a, &json!({"event":name}), &h).unwrap();
+        send("PreToolUse");
+        assert!(snapshot().updated_at_ms > old.updated_at_ms);
+        send("PostCompact");
+        assert_eq!(snapshot().state, SeatRuntimeState::Working);
+        assert_eq!(snapshot().last_event, "compact");
+        send("turn_start");
+        assert_eq!(snapshot().last_event, "turn_start");
 
         // Follow-up hook without --pid must NOT overwrite agent PID 4242 with shell PID 1000.
         a.pid = None;

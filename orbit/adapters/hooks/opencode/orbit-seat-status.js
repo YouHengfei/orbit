@@ -4,6 +4,9 @@ import { spawn } from "node:child_process";
 
 const ORBIT_BIN = __ORBIT_BIN_JSON__;
 const REPORT_TIMEOUT_MS = 1500;
+const HEARTBEAT_INTERVAL_MS = 12_000;
+let rootActive = false;
+let lastHeartbeatAt = 0;
 const childSessions = new Set();
 
 function orbitReport(payload) {
@@ -102,15 +105,18 @@ function handleEvent(type, properties) {
       case "session.status": {
         const state = stateFromSessionStatus(properties?.status);
         if (state) {
+          if (state === "working" && !rootActive) lastHeartbeatAt = Date.now();
+          rootActive = state === "working";
           orbitReport(withSession({ hook_event_name: state }, sessionID));
         }
         break;
       }
       case "session.idle":
+        rootActive = false;
         orbitReport(withSession({ hook_event_name: "Stop" }, sessionID));
         break;
       case "session.compacted":
-        orbitReport(withSession({ hook_event_name: "session.compacted" }, sessionID));
+        orbitReport(withSession({ hook_event_name: "session.compacted", state: rootActive ? "working" : undefined }, sessionID));
         break;
       case "permission.asked":
       case "question.asked":
@@ -133,10 +139,19 @@ function handleEvent(type, properties) {
 }
 
 export const OrbitSeatStatusPlugin = async () => ({
+  "tool.execute.before": async (input) => {
+    const sessionID = input?.sessionID ?? input?.sessionId;
+    const now = Date.now();
+    if (!rootActive || childSessions.has(sessionID) || now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return;
+    lastHeartbeatAt = now;
+    orbitReport(withSession({ hook_event_name: "PreToolUse" }, sessionID));
+  },
   "chat.message": async (input) => {
     try {
       const sessionID = input?.sessionID ?? input?.sessionId;
       if (sessionID && childSessions.has(sessionID)) return;
+      rootActive = true;
+      lastHeartbeatAt = Date.now();
       orbitReport(withSession({ hook_event_name: "UserPromptSubmit" }, sessionID));
     } catch {
       // Never fail OpenCode.

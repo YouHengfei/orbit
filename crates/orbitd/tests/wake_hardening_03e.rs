@@ -539,6 +539,7 @@ async fn self_review_regressions_modal_false_reason_torn_tail_in_flight_force_an
     //    `handoff()` retiring wakes MUST repair the torn tail, MUST NOT overwrite `in_flight`,
     //    and MUST NOT retire `force: true` (`tid_b`) on an open task!
     let inflight = EffectRecord {
+        seat_key: None,
         effect_id: EffectRecord::make_id(&tid_a, EffectStatus::InFlight, 1, "test"),
         ticket_id: tid_a.clone(),
         task_id: "rev_task".into(),

@@ -396,3 +396,87 @@ fn scenario_oversized_inbox_is_visible_in_daemon_status_json_and_text() {
         "healthy daemon status must omit inbox_errors: {healthy}"
     );
 }
+
+#[test]
+fn daemon_reports_deferred_slots_and_runtime_counts() {
+    use orbit_core::v5::{
+        seat_status::{
+            LiveDeferralState, SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource,
+            write_seat_status,
+        },
+        sessions::SessionRecord,
+    };
+    let area = TempArea::new("multi-seat");
+    success_json(&orbit_root(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "slots",
+            "--goal",
+            "deferred wakes",
+            "--by",
+            "planner/p",
+        ],
+    ));
+    for (slot, state) in [
+        ("w5", SeatRuntimeState::Crashed),
+        ("w4", SeatRuntimeState::Stalled),
+    ] {
+        let session = format!("executor/{slot}");
+        let seat: SessionRecord = serde_json::from_value(success_json(&orbit_root(
+            &area,
+            &[
+                "bind",
+                "--task",
+                "slots",
+                "--role",
+                "executor",
+                "--slot",
+                slot,
+                "--session",
+                &session,
+                "--transport",
+                "external_card",
+            ],
+        )))
+        .unwrap();
+        let mut report = SeatRuntimeStatus::new(&seat, state, SeatStatusSource::Daemon, 1);
+        report.unacked = true;
+        if slot == "w4" {
+            report.deferred = Some(LiveDeferralState {
+                ticket_id: "z".into(),
+                reason: "busy".into(),
+                detail: String::new(),
+                deferred_since_ms: 1,
+                next_retry_at_ms: 2,
+                consecutive_defers: 1,
+            });
+        } else {
+            // Old journals predate seat_key. Resolve the current seat via session_id.
+            let dir = area.root().join(".orbit/daemon");
+            fs::create_dir_all(&dir).unwrap();
+            let row = serde_json::json!({"effect_id":"eff_a","ticket_id":"a","task_id":"slots","target_role":"executor","session_id":session,"transport":"external_card","status":"deferred","attempt":1,"detail":"busy","ts":"2026-12-31 23:58"});
+            fs::write(dir.join("effects.jsonl"), format!("{row}\n")).unwrap();
+        }
+        write_seat_status(area.root(), &report).unwrap();
+    }
+    let status = success_json(&orbit_root(
+        &area,
+        &["daemon", "status", "--format", "json"],
+    ));
+    assert_eq!(status["deferred_wakes"][0]["seat_key"], "executor:w4");
+    assert_eq!(status["deferred_wakes"][1]["seat_key"], "executor:w5");
+    let output = orbit_root(&area, &["daemon", "status", "--format", "text"]);
+    assert_exit(&output, 0);
+    let text = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "slots/executor:w4",
+        "slots/executor:w5",
+        "unacked: 2",
+        "crashed: 1",
+        "stalled: 1",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+}

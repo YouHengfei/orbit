@@ -66,6 +66,8 @@ pub struct EffectRecord {
     pub task_id: String,
     pub target_role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub transport: String,
     pub status: EffectStatus,
@@ -360,6 +362,7 @@ impl EffectJournal {
                 ticket_id: ticket.ticket_id.clone(),
                 task_id: ticket.task_id.clone(),
                 target_role: ticket.target_role.clone(),
+                seat_key: None,
                 session_id: None,
                 transport: transport.to_string(),
                 status: EffectStatus::Superseded,
@@ -484,6 +487,7 @@ mod tests {
             ticket_id: ticket_id.to_string(),
             task_id: "demo_task".to_string(),
             target_role: "executor".to_string(),
+            seat_key: None,
             session_id: None,
             transport: "handoff_guard".to_string(),
             status,
