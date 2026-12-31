@@ -13,7 +13,7 @@ A 5-minute walkthrough to go from zero to running **Orbit** — single-binary CL
 ```bash
 # 1. Install the SHA256SUMS-verified binary AND confirm the 1-click Recommended Setup wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-# Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+# Or: cargo binstall orbit-cli
 ```
 
 **Windows (PowerShell):**

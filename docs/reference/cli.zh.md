@@ -6,17 +6,41 @@
 
 ---
 
+## 常用命令速查
+
+先看这几条即可。后面的表格列出全部子命令。
+
+| 命令 | 何时运行 | 会改动什么 |
+|---|---|---|
+| `orbit install --global` | 首次全局配置，或之后刷新 / 重新选择语言、技能、Harness、传输协议或 Hook | 写入 `~/.local/bin/orbit`、`~/.config/orbit/`、全局技能，以及（除非 `--no-hooks`）Agent Hook 适配器。可随时重跑。 |
+| `orbit init` | 每个仓库或文件夹做一次 | 创建该工作区的 `ORBIT.md` 与 `.orbit/`。不会安装全局二进制。 |
+| `orbit tui` | 日常驾驶舱 | 打开 4 标签终端界面。目录尚未初始化时会提示执行 `orbit init`。 |
+| `orbit status` | 查看看板 | 只读任务 / 席位摘要。 |
+| `orbit doctor` | 安装、更新之后，或看板异常时 | 只读检查工作区，并报告全局 Harness Hook 健康状态。 |
+| `orbit update` | 升级已安装二进制并刷新全局技能 / Hook | 更新二进制、全局技能、模板与 Orbit 管理的 Hook。不改动仓库内 `.orbit/tasks/`。 |
+| `orbit uninstall --dry-run` | 卸载前预览 | 打印将移除、清理或保留的具体路径。 |
+
+**命令边界**
+
+- `scripts/install.sh` / `scripts/install.ps1` 负责下载并校验 `SHA256SUMS` 的二进制，然后可选运行配置。它们不等于 `orbit install --global`。
+- `orbit install --global` 是本机全局配置（`settings.json`、技能、Hook、可选路由），可随时重跑。
+- `orbit init` 只初始化**一个**仓库或文件夹。
+- `orbit doctor` 检查当前工作区与全局 Harness Hook。`orbit transport doctor` 只检查唤醒传输后端。
+- `orbit update` 默认指向最新**正式版** GitHub Release（`/releases/latest`）。指定标签用 `--version <tag>`；包含预发布版用 `--pre`。
+
+---
+
 ## 安装、初始化与体检
 
 | 命令 | 作用说明 | 示例 |
 |---|---|---|
 | `orbit` *（无参数）* | 在 Orbit 仓库内输出当前摘要，在空目录输出精简快速上手卡片 | `orbit` |
-| `orbit install --global` | 交互式中英文向导安装（`--yes`、`--profile full\|core\|minimal`、`--skills`、`--harnesses`、`--lang en\|zh`、`--dry-run`、`--no-hooks` 跳过 Agent Hook 适配器） | `orbit install --global` |
+| `orbit install --global` | 全局配置与同步。交互终端且未传额外参数时：首次安装打开引导向导，已安装则出现 **保留现有配置 / 重新配置 / 取消**。`--yes` 接受默认值且不提问。`--refresh` 沿用已保存的 `settings.json`。`--no-hooks` 跳过 Agent Hook 适配器。另支持 `--profile full\|core\|minimal`、`--skills`、`--harnesses`、`--lang en\|zh`、`--dry-run` | `orbit install --global` |
 | `orbit init` | 在任意 Git 仓库、worktree 或普通文件夹初始化 `ORBIT.md` 与 `.orbit/`（`--vendor` 附带 `coord.py`） | `orbit init` |
-| `orbit update` | 校验 `SHA256SUMS` 的在线（或 `--source-dir` 离线）自更新，附带 `CHANGELOG.md` 增量（`--dry-run` / `--apply` / `--yes`） | `orbit update` |
-| `orbit uninstall` | 安全优先的全局或 `--repo` 卸载（默认保留 `~/.config/orbit/` 与项目 `.orbit/tasks/`，传 `--purge` / `--purge-tasks` 才彻底删除） | `orbit uninstall --dry-run` |
-| `orbit doctor` | 严格只读健康体检（schema、断行 JSONL、死链、过期锁） | `orbit doctor --format text` |
-| `orbit migrate` | 暂停写入 + 备份门禁的无损 `v4` Markdown → `v5` JsonlDir 迁移 | `orbit migrate --dry-run` |
+| `orbit update` | 校验 `SHA256SUMS` 的自更新。默认目标是最新**正式版**。`--version <tag>` 指定标签。`--pre` 包含预发布版。`--dry-run` 仅预览。`--apply` / `--yes` 跳过确认。`--force` 即使已是目标版本也重新下载 | `orbit update --dry-run` |
+| `orbit uninstall` | 安全优先的全局或 `--repo` 卸载。先打印将移除、清理或保留的路径，交互终端再确认。默认保留 `~/.config/orbit/*.json` 与仓库 `.orbit/tasks/`，传 `--purge` / `--purge-tasks` 才彻底删除 | `orbit uninstall --dry-run` |
+| `orbit doctor` | 只读工作区体检（schema、断行 JSONL、死链、过期锁），并报告全局 Harness Hook 状态（`installed` / `missing` / `unmanaged` / `invalid`）与 `hook_warnings` | `orbit doctor --format text` |
+| `orbit migrate` | **一次性迁移。** 暂停写入 + 备份门禁的无损 `v4` Markdown → `v5` JsonlDir 转换。不属于日常安装/更新流程 | `orbit migrate --dry-run` |
 | `orbit guide [topic]` | 打印编译期内置的离线指南（如 `trust`、`tools`） | `orbit guide trust` |
 
 ---
@@ -53,7 +77,7 @@
 
 | 命令 | 作用说明 |
 |---|---|
-| `orbit transport doctor` | 诊断本机可用的唤醒传输协议（`herdr_pane`、`rex_block`、`tmux_pane`、`acp`、`external_card`）并解释当前选择 |
+| `orbit transport doctor` | 诊断本机可用的唤醒传输协议（`herdr_pane`、`rex_block`、`tmux_pane`、`acp`、`external_card`）并解释当前选择。这**不是**工作区 / `harness_hooks` 体检——后者请用 `orbit doctor` |
 | `orbit transport use <backend>` | 保存首选默认唤醒传输（`auto`、`herdr_pane`、`rex_block`、`tmux_pane`、`acp`、`external_card`），支持全局或 `--local` |
 | `orbit transport config` | 配置回退优先级（`--fallback`）或后端二进制/socket 路径（`--bin`、`--socket`） |
 | `orbit watch --task <id> --role <r>` | 聚焦或附着到交互式终端席位（`herdr_pane`、`rex_block`、`tmux_pane`）实现同会话实时观察 |
@@ -66,7 +90,7 @@
 | `orbit acp logs --task <id>` | 输出合并后的 ACP 实时日志（`acp_events.jsonl`） |
 | `orbit role list\|show\|register\|retire\|restore` | 查看和管理 4 层 `ROLE.md` 角色注册表（内置 `planner`、`executor`、`reviewer`、`tracker`、`solo` 及 `--scope global\|repo\|task` 自定义角色，任务级配合 `--task <id>`） |
 | `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--role`、`--slot <name>` 支持多席位 `<role>:<slot>`、`--notify` 绑定后立即通知在线 planner、`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`）。`orbit seats` 严格只读并合并 `.orbit/seat-status/` 运行时状态（`ACP > hook > probe`）：JSON 新增 skip-if-none 字段 `runtime_state`、`runtime_source`、`last_event`、`unacked`、`runtime_detail`；文本显示 `[live · working]`、`[live · stalled (compact)]`、`[crashed]`、`[unacked]` 等简洁徽标 |
-| `orbit hook report --harness <id>` | 单一 Rust SSOT Hook 消费子命令（stdin JSON 负载或 `--event`/`--state`/`--detail`/`--pid`/`--agent-session-id`/`--cwd`/`--handle`；支持 `antigravity`/`agy`、`pi`、`codex`、`claude-code`、`opencode`），写入 `.orbit/seat-status/<task_id>/<seat>.json` 易失状态且不改变 `board_revision`；antigravity 始终输出 `{}` |
+| `orbit hook report --harness <id>` | **内部 / 由 Hook 调用。** 由已安装的 Agent Hook 适配器调用，日常不必手跑。读取 stdin JSON 或 `--event`/`--state`/`--detail`/`--pid`/`--agent-session-id`/`--cwd`/`--handle`；支持 `antigravity`/`agy`、`pi`、`codex`、`claude-code`、`opencode`。写入 `.orbit/seat-status/<task_id>/<seat>.json` 易失状态且不改变 `board_revision`；antigravity 始终输出 `{}` |
 | `orbit seat retire` | 安全退休席位（`--task`、`--seat <role\|role:slot>`）：取消排队唤醒，并在 `Next` 或资源锁未交接前拒绝退休（可用 `--next` / `--release-claims` / `--force` 显式处理） |
 | `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops`（`--by` 可省略，默认 `human`） |
 | `orbit wake` | 为已绑定角色显式入队唤醒（`--force` 可绕过草稿/忙碌软延迟，仍保留策略与席位检查） |
@@ -87,16 +111,15 @@
 
 ### `orbit hook report` 与统一席位状态
 
-- `orbit hook report --harness <antigravity|pi|codex|claude-code|opencode> [--pid <pid>] [--event <name>] [--state working|blocked|idle|exited] [--detail <text>] [--cwd <dir>] [--handle <handle>]`
-  可选从 stdin 读取原生 JSON 负载，将绑定席位的易失运行状态写入
+- `orbit hook report` 是**内部 / 由 Hook 调用**的命令。安装、更新和日常使用都不需要手跑。已安装适配器会调用 `orbit hook report --harness <antigravity\|pi\|codex\|claude-code\|opencode> ...`。
+- 可选从 stdin 读取原生 JSON 负载，将绑定席位的易失运行状态写入
   `.orbit/seat-status/<task_id>/<seat_key>.json`（`state`、`source`、`last_event`、`unacked`、`deferred`），
   不改动 `state.md` 与 `board_revision`。
 - 消费方（`orbit tui`、`orbit seats`、`orbit daemon status`）按严格优先级 **`ACP > hook > probe`** 进行席位仲裁；
   保留已确认的 `idle`，并直接呈现 `stalled`（`stalled after compact`）、`crashed` 与 `unacked` 唤醒告警。
-- `orbit doctor` 严格只读，报告各 Harness Hook 健康状态（`harness_hooks`：`installed` / `missing` / `unmanaged` / `invalid`）
-  及非致命 `hook_warnings`（损坏 JSON 配置、Codex `config.toml` 中 `hooks = false` 或待确认 `/hooks` 信任）。
+- `orbit doctor` 严格只读。交互终端会先打印工作区汇总，再为每个检查到的 Harness 输出一行 `HOOK:`（`installed` / `missing` / `unmanaged` / `invalid`），以及 `HOOK-WARN:` 提示（损坏 JSON 配置、Codex `config.toml` 中 `hooks = false` 或待确认 `/hooks` 信任）。仅有 Hook 警告时，体检仍可显示 `Doctor: OK`。
 - Hook 适配器由 `orbit install --global` / `orbit update` 非破坏性安装（可用 `--no-hooks` 关闭，持久化为
-  `~/.config/orbit/settings.json` 的 `enable_agent_hooks: false`），并由 `orbit uninstall` 干净移除。
+  `~/.config/orbit/settings.json` 的 `enable_agent_hooks: false`），并由 `orbit uninstall` 干净移除。其他工具（例如 Herdr、Orca）写入的用户 Hook 会保留。
 
 ### 可调环境变量
 

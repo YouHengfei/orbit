@@ -2,24 +2,28 @@
 
 Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签 `orbit tui`、可选 `orbitd` 守护进程以及全部模板与技能。
 
+安装相关有三条命令，职责不同：
+
+| 命令 | 范围 | 作用 |
+|---|---|---|
+| `scripts/install.sh` / `scripts/install.ps1` | 本机二进制 | 下载并校验 `SHA256SUMS` 的 `orbit` 二进制，然后可选运行配置 |
+| `orbit install --global` | 本机全局配置 | 写入 / 刷新 `~/.config/orbit/settings.json`、全局技能、Hook 适配器与可选路由。可随时重跑 |
+| `orbit init` | 单个仓库或文件夹 | 创建该工作区的 `ORBIT.md` 与 `.orbit/` |
+
 ## 1. 安装 `orbit` 二进制
 
 所有官方渠道在写入前均自动校验 `SHA256SUMS`。
 
+默认的 `install.sh` / `install.ps1` 解析最新**正式版** GitHub Release（`/releases/latest`）。撰写本文时为 `v0.3.6`。预发布版（如 `v0.3.7-rc.3`）需要 `ORBIT_VERSION=<tag>` 或隐藏参数 `--pre`。
+
 === "macOS / Linux (curl)"
 
     ```bash
-    # 推荐 —— 自动下载最新正式版二进制并启动中英文引导安装向导：
+    # 推荐 —— 下载最新正式版二进制；在交互终端上还会启动中英文引导安装向导：
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
-    # 如需指定版本或体验最新预发布版（也支持 --no-setup / --yes）：
+    # 如需指定版本（也支持 --no-setup / --yes / --force）：
     ORBIT_VERSION=v0.3.7-rc.3 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-    ```
-
-=== "Homebrew"
-
-    ```bash
-    brew install orbit-harness/tap/orbit
     ```
 
 === "Windows (PowerShell)"
@@ -50,6 +54,29 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
 orbit --version
 ```
 
+### 在已安装 Orbit 的机器上重新运行安装脚本
+
+实测 `scripts/install.sh` 行为：
+
+| 情况 | 实际行为 |
+|---|---|
+| 已安装相同版本，且存在 `~/.config/orbit/settings.json` | 跳过下载与向导。提示已是最新，并给出：用 `orbit install --global` 重新配置、之后用 `orbit update` 升级、或加 `--force` 重装。 |
+| 已安装相同版本，但还没有 `settings.json` | 跳过下载。交互终端会启动 `orbit install --global`。非 TTY 且未传 `--yes` 时只打印下一步提示。`--yes` 会执行 `orbit install --global --yes`。 |
+| 需要安装更新版本（或传了 `--force`），且已有 `settings.json` | 替换二进制后直接执行 `orbit install --global --refresh`，**即使在交互终端也不会进入向导**。 |
+| 全新机器 + 交互终端（`curl … \| sh` 且 stdout 为 TTY） | 安装二进制后启动引导向导。 |
+| 全新机器 + 完全非交互（无 TTY）且未传 `--yes` | 只安装二进制，并提示 `Next step: run '…/orbit install --global' …`。 |
+| `--no-setup` | 只安装或刷新二进制。 |
+| `--yes` | 二进制就绪后执行非交互 `orbit install --global --yes`。 |
+| 交互终端上对已有配置传 `--force` | 重新下载后打开 **保留现有配置 / 重新配置 / 取消** 选择页。 |
+
+之后若要改语言、技能、Harness、唤醒传输或 Hook，请运行：
+
+```bash
+orbit install --global
+```
+
+交互终端会显示 **保留现有配置并快速刷新** 或 **重新配置**（完整向导）。`--interactive` 可强制打开该选择页。非 TTY 下不带 `--yes` / `--refresh` 的 `orbit install --global` 会按检测到的默认值直接写入，**不会**打开向导。
+
 ---
 
 ## 2. 运行交互式全局安装向导
@@ -60,17 +87,19 @@ orbit install --global
 
 在交互终端中，Orbit 会**优先检测本机是否已安装配置**，并自动识别**操作系统语言**（`LC_ALL` / `LC_MESSAGES` / `LANG` 与 Windows 系统区域设置：`zh*` 自动默认中文，否则英文）：
 
-- 若 `~/.config/orbit/settings.json` 已存在，会先弹出 1 步选项：**保留现有配置并快速刷新**（推荐，按一次回车即可完成）或 **重新配置**。同理，`install.sh` 检测到同版本已安装且已配置时会自动跳过重复下载与向导（传 `--force` 可强制重装，或运行 `orbit install --global --refresh` 静默刷新）。
+- 若 `~/.config/orbit/settings.json` 已存在，会先弹出 1 步选项：**保留现有配置并快速刷新**（推荐，按一次回车即可完成）或 **重新配置**。选择 **重新配置** 才会再次进入完整向导。
 - 若是首次安装（或选择了 **重新配置**），Orbit 会先以检测到的语言呈现 **一键确认推荐配置（Recommended Setup）** 页面（包含 `core` 核心技能、已检出 Harness、`orbit tui`、`auto` 唤醒传输与默认 `auto-wake`）：
   - **`[1] 安装推荐配置`** *（直接按 `Enter` —— 一次确认即完成安装！）*
   - **`[2] 逐步自定义`** —— 进入完整 6 步 TTY 向导（支持 `--ascii` 与非 TTY 管道降级）微调以下选项：
     1. **语言（单选）：** `English` 或 `中文 (Chinese)` —— 后续提示与 `orbit tui` 界面 chrome 自动切换，并将 `language` 持久化至 `~/.config/orbit/settings.json`（`state.md` 协议键保持英文以兼容跨语言 Agent）。
     2. **安装档位（单选）：** `Full`（CLI + `orbit tui` + 全部技能）、`Core`（4 个核心生命周期技能）、`Minimal`（仅 CLI 与路由）或 `Custom`（多选技能清单）。
-    3. **目标 Harness（多选）：** 自动检测本机已装工具（`antigravity`、`pi`、`codex`、`claude-code`），安装技能/提示词适配器，并将其保存为 `orbit acp doctor` 默认检测列表。
+    3. **目标 Harness（多选）：** 自动检测本机已装工具（`antigravity`、`pi`、`codex`、`claude-code`、`opencode`），安装技能/提示词适配器，并将其保存为 `orbit acp doctor` 默认检测列表。
     4. **唤醒传输协议（单选）：** 自动探测本机已装终端复用器（`herdr`、`rex`、`tmux`），可选 `Auto` *（推荐）*、`herdr_pane`、`rex_block`、`tmux_pane`、`acp` 或 `external_card`。之后随时可用 `orbit transport use <backend>` 修改。
     5. **UI / TUI（单选）：** `原生 orbit tui` *（推荐）*、`原生 orbit tui + tmux 弹窗快捷键` 或 `仅 CLI`。
     6. **确认：** `安装`、`预演（Dry-run）`、`返回` 或 `取消`。
   - **`[3] 取消`**
+
+非 TTY 的 `orbit install --global`（脚本、CI、完全管道化的 stdin/stdout）会跳过向导，并立即按检测到的默认值写入。
 
 ### 无人值守安装示例
 
@@ -81,6 +110,12 @@ orbit install --global --yes --profile full --lang zh
 # 仅安装核心技能并指定 Antigravity 与 Pi：
 orbit install --global --yes --profile core --lang zh --harnesses antigravity,pi
 
+# 沿用已保存配置并静默刷新：
+orbit install --global --refresh
+
+# 跳过 Agent Hook / 扩展适配器：
+orbit install --global --yes --no-hooks
+
 # 自定义技能 + 预演不落盘：
 orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-cleaner,report-issue,pre-pr-review
 ```
@@ -89,8 +124,16 @@ orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-c
 
 - 二进制文件：`~/.local/bin/orbit`（可用 `--bin-dir` 覆盖）。
 - 全局配置：`~/.config/orbit/{settings.json,repos.json}` 与共享模板 `~/.config/orbit/share/`。
-- 各 Harness 原生技能（`create-task`、`bind-task` 等）：`~/.agents/skills/`、`~/.claude/skills/`、`~/.pi/agent/skills/`。
+- 各 Harness 原生技能（`create-task`、`bind-task` 等）：`~/.agents/skills/`、`~/.claude/skills/`、`~/.pi/agent/skills/`；选中 OpenCode 时还会写入 `~/.config/opencode/skills/`。
+- 非破坏性 Agent Hook / 扩展适配器（除非 `--no-hooks`）：
+  - Antigravity：`~/.gemini/config/hooks.json` 中的 `orbit-seat-status` 键
+  - Pi：受管文件 `~/.pi/agent/extensions/orbit-seat-status.ts`
+  - Codex：`~/.codex/hooks.json` 中的 Orbit 条目（不改写 `config.toml`）
+  - Claude Code：`~/.claude/settings.json` 中的 Orbit 条目
+  - OpenCode：受管文件 `~/.config/opencode/plugins/orbit-seat-status.js`
 - 可选 ~28 词条件全局路由（仅在当前目录存在 `ORBIT.md` 时才激活）。
+
+其他工具（例如 Herdr、Orca）写入的用户 Hook 会保留。`--no-hooks` 会把 `settings.json` 中的 `enable_agent_hooks` 记为 `false`。
 
 所有配置文件与优先级详见 [配置文件说明](../reference/configuration.md)。
 
@@ -120,10 +163,13 @@ orbit init
 - 1 秒内生成 `ORBIT.md`（项目索引）与 `.orbit/`（跨 linked worktree 共享的唯一状态根目录）。
 - 在 Git 仓库中自动配置本地忽略规则，保证 `ORBIT.md` 与 `.orbit/` 保持未追踪状态。
 - 传入 `--vendor` 可额外内置零依赖 Python `.orbit/tools/coord.py` + `coord_lib/`。
-- 随时运行 `orbit doctor` 执行严格只读的健康体检（交互终端自动输出易读文本，脚本可传 `--format json`）。
+- 随时运行 `orbit doctor` 执行严格只读体检，覆盖工作区**以及**全局 Harness Hook（交互终端自动输出易读文本，脚本可传 `--format json`）。唤醒传输后端是另一项检查：`orbit transport doctor`。
 
 !!! warning "纯 CLI 场景在普通非 Git 目录中请先初始化"
     如果跳过 `orbit tui` 直接在未初始化的普通空目录（如 `~/orbit-test`）运行 `orbit init-task`，Orbit 会报错 `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`。直接运行 `orbit tui`（自动弹窗初始化）或先执行一次 `orbit init` 即可。
+
+!!! tip "请新开 Agent 会话"
+    安装或更新技能 / 路由 / Hook 后，请重载 Harness（**Pi：** `/reload` + `/trust`；**Antigravity：** `/skills reload`；**Codex / Claude Code / OpenCode：** 新开一个会话），再开始真正的项目工作。
 
 ---
 
@@ -144,14 +190,15 @@ orbit daemon start --background --root /path/to/your-repo
 完整的全局升级、安全卸载、`--purge`、`--repo` 与文件保留清单，请参阅独立的 **[更新与卸载](update-uninstall.md)** 页面。常用快捷命令：
 
 ```bash
-# 全局升级（自动校验 SHA256SUMS 并刷新技能）：
+# 先预览，再全局升级（默认正式版；校验 SHA256SUMS 并刷新技能与 Hook）：
+orbit update --dry-run
 orbit update
-# 或：curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+# 预发布通道：orbit update --pre
+# 指定标签：  orbit update --version v0.3.7-rc.3
 
-# 安全全局卸载（默认保留 ~/.config/orbit/ 与所有项目的 .orbit/ 任务板）：
+# 安全全局卸载（先打印路径；默认保留 ~/.config/orbit/ 与所有项目的 .orbit/ 任务板）：
 orbit uninstall --dry-run
 orbit uninstall
-# 或：curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 ```
 
 如需纯文件拷贝 / Agent 审阅式手动安装，请参阅 GitHub 仓库根目录 [INSTALL.md](https://github.com/orbit-harness/orbit/blob/main/INSTALL.md)。

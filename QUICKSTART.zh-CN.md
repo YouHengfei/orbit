@@ -13,7 +13,7 @@
 ```bash
 # 1. 安装单二进制 orbit CLI（校验 SHA256SUMS）并一键确认推荐配置向导：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-# 或：brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
+# 或：cargo binstall orbit-cli
 ```
 
 **Windows（PowerShell）：**
