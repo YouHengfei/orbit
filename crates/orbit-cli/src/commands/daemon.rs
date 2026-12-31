@@ -43,10 +43,13 @@ fn stop_for_restart(root: &std::path::Path, pid: u32) -> Result<(), OrbitError> 
             .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
             .output()?;
         let args = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success()
-            || !args.contains("daemon start")
-            || !args.contains(root.to_string_lossy().as_ref())
-        {
+        let root_ok = !args.contains("--root")
+            || args.contains(root.to_string_lossy().as_ref())
+            || root
+                .canonicalize()
+                .ok()
+                .is_some_and(|c| args.contains(c.to_string_lossy().as_ref()));
+        if !output.status.success() || !args.contains("daemon start") || !root_ok {
             return Err(OrbitError::invalid(format!(
                 "Cannot verify orbitd PID {pid} for {}. Check orbit daemon status before restarting.",
                 root.display()

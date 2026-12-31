@@ -389,8 +389,16 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                     let current_ver = load_global_settings()
                         .map(|s| s.orbit_version)
                         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+                    let binary_ver = env!("CARGO_PKG_VERSION");
+                    let guard_ver = if compare_semver(binary_ver, &current_ver)
+                        == Some(std::cmp::Ordering::Greater)
+                    {
+                        binary_ver
+                    } else {
+                        current_ver.as_str()
+                    };
                     check_update_downgrade(
-                        &current_ver,
+                        guard_ver,
                         resolved_tag.as_str(),
                         version_was_explicit,
                         force,

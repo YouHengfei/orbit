@@ -2784,11 +2784,12 @@ fn applied_update_restarts_only_running_registered_daemons() {
     let area = TempArea::new("update-restart");
     let version = env!("CARGO_PKG_VERSION");
     let staging = write_update_staging(&area, version);
+    let bin_name = if cfg!(windows) { "orbit.exe" } else { "orbit" };
     let binary = fs::read(orbit_bin()).unwrap();
-    fs::write(staging.join("orbit"), &binary).unwrap();
+    fs::write(staging.join(bin_name), &binary).unwrap();
     fs::write(
         staging.join("SHA256SUMS"),
-        format!("{}  orbit\n", sha256_hex_bytes(&binary)),
+        format!("{}  {bin_name}\n", sha256_hex_bytes(&binary)),
     )
     .unwrap();
     let active = area.base.join("active");

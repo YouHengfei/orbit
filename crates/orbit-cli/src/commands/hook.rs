@@ -80,26 +80,51 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
     Some((state, args.last_event.as_deref().unwrap_or(name)))
 }
 
-fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
-    if let Some(h) = explicit {
-        if h.starts_with("block:") {
-            return vec![format!("rex://{h}"), h.to_owned()];
+fn push_handle_variants(result: &mut Vec<String>, raw: &str) {
+    let mut push = |val: String| {
+        if !val.is_empty() && !result.contains(&val) {
+            result.push(val);
         }
-        return vec![h.to_owned()];
+    };
+    if let Some(rest) = raw.strip_prefix("rex://") {
+        push(raw.to_owned());
+        push(rest.to_owned());
+    } else if raw.starts_with("block:") {
+        push(format!("rex://{raw}"));
+        push(raw.to_owned());
+    } else if let Some(rest) = raw.strip_prefix("herdr://") {
+        push(raw.to_owned());
+        if let Some((_, pane)) = rest.split_once('/')
+            && !pane.is_empty()
+        {
+            push(format!("herdr://{pane}"));
+        }
+    } else {
+        push(raw.to_owned());
     }
+}
+
+fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let mut result = Vec::new();
+    if let Some(h) = explicit {
+        push_handle_variants(&mut result, h);
+    }
     if let Some(p) = get("TMUX_PANE") {
-        result.push(p)
+        push_handle_variants(&mut result, &p);
     }
     if let Some(p) = get("REX_BLOCK") {
-        result.push(format!("rex://{p}"));
-        result.push(p);
+        let prefixed = if p.starts_with("rex://") {
+            p
+        } else {
+            format!("rex://{p}")
+        };
+        push_handle_variants(&mut result, &prefixed);
     }
     if let Some(p) = get("HERDR_PANE_ID") {
         if let Some(s) = get("HERDR_SESSION") {
-            result.push(format!("herdr://{s}/{p}"))
+            push_handle_variants(&mut result, &format!("herdr://{s}/{p}"));
         }
-        result.push(format!("herdr://{p}"));
+        push_handle_variants(&mut result, &format!("herdr://{p}"));
     }
     result
 }
@@ -692,6 +717,22 @@ mod tests {
         let before = read();
         route(json!({"event":"Notification","type":"auth_success","session_id":"unique"}));
         assert_eq!(read(), before);
+        assert_eq!(
+            handles(Some("herdr://sess1/pane2"), |_| None),
+            vec!["herdr://sess1/pane2", "herdr://pane2"]
+        );
+        assert_eq!(
+            handles(Some("rex://block:abc"), |_| None),
+            vec!["rex://block:abc", "block:abc"]
+        );
+        assert_eq!(
+            handles(Some("%9"), |k| match k {
+                "TMUX_PANE" => Some("%9".into()),
+                "REX_BLOCK" => Some("block:live".into()),
+                _ => None,
+            }),
+            vec!["%9", "rex://block:live", "block:live"]
+        );
         assert_eq!(db.get_task("hooks").unwrap().board_revision, revision);
         std::fs::remove_dir_all(root).unwrap();
     }
