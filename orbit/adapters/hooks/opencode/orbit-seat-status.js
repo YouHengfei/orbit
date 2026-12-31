@@ -76,6 +76,15 @@ function recordChildSession(properties) {
   }
 }
 
+function maybeHeartbeat(sessionID) {
+  const now = Date.now();
+  if (!rootActive || (sessionID && childSessions.has(sessionID)) || now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) {
+    return;
+  }
+  lastHeartbeatAt = now;
+  orbitReport(withSession({ hook_event_name: "PreToolUse" }, sessionID));
+}
+
 function handleEvent(type, properties) {
   try {
     recordChildSession(properties);
@@ -116,7 +125,11 @@ function handleEvent(type, properties) {
         orbitReport(withSession({ hook_event_name: "Stop" }, sessionID));
         break;
       case "session.compacted":
+        if (rootActive) lastHeartbeatAt = Date.now();
         orbitReport(withSession({ hook_event_name: "session.compacted", state: rootActive ? "working" : undefined }, sessionID));
+        break;
+      case "tool.execute.before":
+        maybeHeartbeat(sessionID);
         break;
       case "permission.asked":
       case "question.asked":
@@ -140,11 +153,12 @@ function handleEvent(type, properties) {
 
 export const OrbitSeatStatusPlugin = async () => ({
   "tool.execute.before": async (input) => {
-    const sessionID = input?.sessionID ?? input?.sessionId;
-    const now = Date.now();
-    if (!rootActive || childSessions.has(sessionID) || now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return;
-    lastHeartbeatAt = now;
-    orbitReport(withSession({ hook_event_name: "PreToolUse" }, sessionID));
+    try {
+      const sessionID = input?.sessionID ?? input?.sessionId;
+      maybeHeartbeat(sessionID);
+    } catch {
+      // Never fail OpenCode.
+    }
   },
   "chat.message": async (input) => {
     try {

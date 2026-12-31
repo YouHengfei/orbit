@@ -167,6 +167,7 @@ export default function orbitSeatStatusExtension(pi: any): void {
     const compactResult = (failed: boolean, ctx: any) => {
       if (!rootSession && ctx?.hasUI !== true) return;
       refreshSessionId(ctx);
+      if (agentActive) lastHeartbeatAt = Date.now();
       orbitReport(withSession({
         hook_event_name: failed ? "session_compact_failed" : "session_compact",
         state: agentActive ? "working" : "idle",

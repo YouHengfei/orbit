@@ -158,7 +158,9 @@ pub(crate) fn delivered(ctx: &WakeContext, started: u64, event: Option<String>) 
             && s.state_since_ms < started;
         if !s.ack_wait_for_idle
             && (ctx.session.transport == TransportKind::Acp
-                || (authoritative(s) && s.state_since_ms >= started && s.state == State::Working))
+                || (authoritative(s)
+                    && s.state_since_ms >= started
+                    && matches!(s.state, State::Working | State::Blocked)))
         {
             acknowledge(s)
         }
