@@ -153,10 +153,11 @@ fn acknowledge(s: &mut Status) {
 
 pub(crate) fn delivered(ctx: &WakeContext, started: u64, event: Option<String>) {
     let now = now_epoch_ms();
-    if let Err(e) = update_wake_status(&ctx.root, &ctx.session, now, |s, _| {
+    let receipt_ts = started.min(now);
+    if let Err(e) = update_wake_status(&ctx.root, &ctx.session, receipt_ts, |s, _| {
         s.deferred = None;
         s.pending_ack_ticket_id = Some(ctx.ticket.id.clone());
-        s.delivered_at_ms = Some(now);
+        s.delivered_at_ms = Some(receipt_ts);
         s.delivered_event_id = event;
         s.unacked = false;
         if s.detail.starts_with("unacked wake (") {
@@ -551,11 +552,13 @@ async fn inspect(
         }
         return Ok(());
     }
+    let seat_tag = format!("seat:{}", seat.seat_key());
     if seat.liveness == LivenessState::Live
         && !clean_exit
         && task.cards.iter().any(|c| {
             c.status == CardStatus::Pending
                 && c.context_refs.iter().any(|r| r == "daemon:seat_crashed")
+                && c.context_refs.iter().any(|r| r == &seat_tag)
         })
     {
         resolve_crash_cards(root, seat)?;
@@ -1131,6 +1134,7 @@ mod tests {
         assert_eq!(f4.status().state, State::Idle);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn shell_probe_respects_fresh_work_and_recovers_only_matching_cards() {
         use std::os::unix::fs::PermissionsExt;
@@ -1237,6 +1241,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn watchdog_recovers_exited_rex_seat_when_agent_reopens_in_same_block() {
         use std::os::unix::fs::PermissionsExt;
@@ -1365,5 +1370,35 @@ mod tests {
             .unwrap();
         assert_ne!(f.status().state, State::Crashed);
         assert!(f.task().cards.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fast_working_hook_before_delivery_lock_still_acks() {
+        let mut f = Fixture::new("executor");
+        f.enqueue();
+        let ctx = WakeContext {
+            root: f.cfg.root.clone(),
+            task_id: "demo".into(),
+            target_role: "executor".into(),
+            session: f.seat.clone(),
+            ticket: f.db.read_inbox("executor").unwrap().remove(0),
+            prompt_text: "wake".into(),
+            acp_permission_policy: orbit_core::v5::schema::AcpPermissionPolicy::Supervised,
+            restart_limit: 0,
+            prior_cold_resumes: 0,
+            timeout_secs: 2.0,
+        };
+        let now = now_epoch_ms();
+        let started = now.saturating_sub(2_000);
+        // Simulate delivery finishing at `now`, while a fast Working hook ran at `started + 50`
+        // and acquired the seat-status lock after `delivered()`.
+        delivered(&ctx, started, None);
+        assert_eq!(f.status().delivered_at_ms, Some(started));
+        let fast = Status::new(&f.seat, State::Working, Source::Hook, started + 50);
+        assert!(upsert_seat_status(&f.cfg.root, fast).unwrap());
+        let saved = f.status();
+        assert!(saved.pending_ack_ticket_id.is_none());
+        assert!(!saved.unacked);
+        assert!(saved.acked_ticket_id.is_some());
     }
 }

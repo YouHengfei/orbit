@@ -587,16 +587,18 @@ pub fn refresh_seat_pid(
     )
 }
 
-fn process_name(pid: u32) -> Option<String> {
+fn process_cmdline(pid: u32) -> Option<String> {
     #[cfg(unix)]
     {
         let output = std::process::Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
             .output()
             .ok()?;
-        let name = String::from_utf8(output.stdout).ok()?;
-        let base = name.trim().rsplit('/').next()?.trim_start_matches('-');
-        (!base.is_empty()).then(|| base.to_ascii_lowercase())
+        if !output.status.success() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!line.is_empty()).then_some(line)
     }
     #[cfg(not(unix))]
     {
@@ -605,26 +607,63 @@ fn process_name(pid: u32) -> Option<String> {
     }
 }
 
-fn shared_daemon(name: &str) -> bool {
-    // Linux comm may truncate the daemon name to 15 bytes.
-    matches!(name, "app-server-daemon" | "app-server-daem")
+fn cmd_basename(cmdline: &str) -> &str {
+    let token = cmdline.split_whitespace().next().unwrap_or("");
+    let base = token
+        .trim_start_matches('-')
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base)
 }
 
-fn preserve_pane_pid(old: &str, new: &str) -> bool {
-    shared_daemon(new)
-        && !matches!(
-            old,
-            "sh" | "bash"
-                | "zsh"
-                | "fish"
-                | "dash"
-                | "ksh"
-                | "csh"
-                | "tcsh"
-                | "nu"
-                | "pwsh"
-                | "powershell"
-        )
+fn is_bare_shell_cmdline(cmdline: &str) -> bool {
+    matches!(
+        cmd_basename(cmdline).to_ascii_lowercase().as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "nu"
+            | "pwsh"
+            | "powershell"
+    )
+}
+
+fn is_shared_daemon_cmdline(cmdline: &str) -> bool {
+    let lower = cmdline.to_ascii_lowercase();
+    lower.contains("app-server-daemon")
+        || lower.contains("app-server-daem")
+        || (cmd_basename(cmdline).eq_ignore_ascii_case("codex")
+            && (lower.contains(" app-server") || lower.contains("--managed-daemon")))
+}
+
+fn preserve_pane_pid(old_cmdline: &str, new_cmdline: &str) -> bool {
+    is_shared_daemon_cmdline(new_cmdline) && !is_bare_shell_cmdline(old_cmdline)
+}
+
+/// Returns true when `new_pid` belongs to a shared background harness daemon (such as
+/// Codex's `app-server-daemon`) while `old_pid` is still a live non-shell pane process.
+pub fn should_preserve_pane_pid(
+    old_pid: Option<u32>,
+    new_pid: Option<u32>,
+    host: Option<&str>,
+) -> bool {
+    let (Some(old), Some(new)) = (old_pid, new_pid) else {
+        return false;
+    };
+    if old == new || evaluate_pid_liveness(Some(old), host) != LivenessState::Live {
+        return false;
+    }
+    process_cmdline(new).is_some_and(|new_cmd| {
+        is_shared_daemon_cmdline(&new_cmd)
+            && process_cmdline(old).is_some_and(|old_cmd| preserve_pane_pid(&old_cmd, &new_cmd))
+    })
 }
 
 /// Refresh volatile binding metadata without writing the task board.
@@ -659,17 +698,10 @@ pub fn refresh_seat_runtime(
     if let Some(pid) = new_pid
         .filter(|p| evaluate_pid_liveness(Some(*p), rec.host.as_deref()) == LivenessState::Live)
     {
-        if rec.pid != Some(pid) {
-            let keep = rec.pid.is_some_and(|old| {
-                evaluate_pid_liveness(Some(old), rec.host.as_deref()) == LivenessState::Live
-                    && process_name(pid).is_some_and(|new| {
-                        shared_daemon(&new)
-                            && process_name(old).is_some_and(|name| preserve_pane_pid(&name, &new))
-                    })
-            });
-            if !keep {
-                rec.pid = Some(pid);
-            }
+        if rec.pid != Some(pid)
+            && !should_preserve_pane_pid(rec.pid, Some(pid), rec.host.as_deref())
+        {
+            rec.pid = Some(pid);
         }
         rec.liveness = LivenessState::Live;
     }
@@ -1166,8 +1198,15 @@ mod workspace_tests {
 
     #[test]
     fn shared_daemon_does_not_replace_live_pane_agent() {
+        let codex_daemon = "/Users/dev/.codex/packages/app-server-daemon/releases/0.180.0-aarch64-apple-darwin/bin/codex app-server --listen unix:// --managed-daemon";
         assert!(preserve_pane_pid("codex", "app-server-daemon"));
-        assert!(!preserve_pane_pid("zsh", "app-server-daemon"));
+        assert!(preserve_pane_pid("codex", codex_daemon));
+        assert!(preserve_pane_pid(
+            "/opt/homebrew/bin/codex",
+            "codex app-server --listen unix://"
+        ));
+        assert!(!preserve_pane_pid("-zsh", codex_daemon));
+        assert!(!preserve_pane_pid("powershell.exe", codex_daemon));
         assert!(!preserve_pane_pid("node", "pi"));
     }
 

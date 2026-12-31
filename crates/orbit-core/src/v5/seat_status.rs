@@ -106,6 +106,14 @@ pub fn is_seat_status_fresh(status: &SeatRuntimeStatus, now_ms: u64) -> bool {
         || now_ms.saturating_sub(status.updated_at_ms) <= seat_status_stale_ms()
 }
 
+pub fn is_unacked_fresh(status: &SeatRuntimeStatus, now_ms: u64) -> bool {
+    status.unacked
+        && (is_seat_status_fresh(status, now_ms)
+            || status.delivered_at_ms.is_some_and(|delivered| {
+                now_ms.saturating_sub(delivered) <= seat_status_stale_ms()
+            }))
+}
+
 impl SeatRuntimeStatus {
     pub fn new(
         seat: &SessionRecord,
@@ -649,6 +657,21 @@ mod tests {
             saved.pid, None,
             "in-place recovery without --pid must not re-inherit dead PID from Crashed"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unacked_freshness_uses_delivered_timestamp_on_long_idle_seat() {
+        let (root, _db, seat) = fixture();
+        let mut s = SeatRuntimeStatus::new(&seat, Idle, Hook, 1_000);
+        s.unacked = true;
+        s.delivered_at_ms = Some(970_000);
+        let now = 1_000_000;
+        assert!(!is_seat_status_fresh(&s, now));
+        assert!(is_unacked_fresh(&s, now));
+        assert!(!is_unacked_fresh(&s, now + 700_000));
+        s.unacked = false;
+        assert!(!is_unacked_fresh(&s, now));
         fs::remove_dir_all(root).unwrap();
     }
 }

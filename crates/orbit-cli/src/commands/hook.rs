@@ -9,7 +9,7 @@ use orbit_core::{
         evaluate_pid_liveness,
         schema::LivenessState,
         seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, upsert_seat_status},
-        sessions::{SessionRecord, list_sessions, refresh_seat_runtime},
+        sessions::{SessionRecord, list_sessions, refresh_seat_runtime, should_preserve_pane_pid},
     },
 };
 use serde_json::Value;
@@ -225,10 +225,15 @@ fn report(
     };
     let canonical_harness = canonical(&args.harness);
     let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());
-    let pid_changed = pid.is_some()
-        && pid != seat.pid
-        && evaluate_pid_liveness(pid, seat.host.as_deref()) == LivenessState::Live;
-    if allow_exited
+    let effective_pid = if should_preserve_pane_pid(seat.pid, pid, seat.host.as_deref()) {
+        seat.pid
+    } else {
+        pid
+    };
+    let pid_changed = effective_pid.is_some()
+        && effective_pid != seat.pid
+        && evaluate_pid_liveness(effective_pid, seat.host.as_deref()) == LivenessState::Live;
+    let runtime_updated = if allow_exited
         && (pid_changed
             || cwd_str.is_some_and(|s| Some(s) != seat.cwd.as_deref())
             || seat.liveness == LivenessState::Exited
@@ -239,17 +244,20 @@ fn report(
             &seat.task_id,
             &seat.seat_key(),
             &seat.session_id,
-            pid,
+            effective_pid,
             cwd_str,
             Some(&canonical_harness),
             2.0,
-        )?;
-    }
+        )
+        .unwrap_or(false)
+    } else {
+        false
+    };
     if matches!(
         event,
         "PreToolUse" | "PostToolUse" | "turn_start" | "tool_execution_start"
     ) && state == SeatRuntimeState::Working
-        && !pid_changed
+        && !runtime_updated
     {
         let interval = std::env::var("ORBIT_HOOK_HEARTBEAT_SECS")
             .ok()
@@ -282,7 +290,7 @@ fn report(
     status.agent_session_id = agent.map(str::to_owned).or(status.agent_session_id);
     // Keep only hook-reported agent PIDs here so upsert preserves an earlier agent PID
     // instead of overwriting it with the multiplexer shell PID from `sessions.json`.
-    status.pid = pid;
+    status.pid = effective_pid;
     upsert_seat_status(&root, status)?;
     Ok(())
 }

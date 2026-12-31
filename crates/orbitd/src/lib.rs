@@ -173,9 +173,7 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
             else {
                 continue;
             };
-            unacked += usize::from(
-                s.unacked && orbit_core::v5::seat_status::is_seat_status_fresh(&s, now),
-            );
+            unacked += usize::from(orbit_core::v5::seat_status::is_unacked_fresh(&s, now));
             crashed += usize::from(s.state == SeatRuntimeState::Crashed);
             stalled += usize::from(s.state == SeatRuntimeState::Stalled);
             if let Some(d) = s.deferred
@@ -539,7 +537,13 @@ mod tests {
         write_seat_status(&root, &s).unwrap();
         assert_eq!(daemon_status(&root).unwrap().crashed_seats, Some(1));
         s.source = SeatStatusSource::Hook;
+        s.state = SeatRuntimeState::Idle;
+        s.updated_at_ms = 10;
+        s.delivered_at_ms = Some(orbit_core::v5::acp_events::now_epoch_ms().saturating_sub(30_000));
+        write_seat_status(&root, &s).unwrap();
+        assert_eq!(daemon_status(&root).unwrap().unacked_wakes, Some(1));
         s.state = SeatRuntimeState::Working;
+        s.delivered_at_ms = None;
         write_seat_status(&root, &s).unwrap();
         assert_eq!(daemon_status(&root).unwrap().unacked_wakes, None);
         s.source = SeatStatusSource::Daemon;

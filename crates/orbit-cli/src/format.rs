@@ -235,7 +235,10 @@ impl<'a> SeatRow<'a> {
     }
     fn new_at(seat: &'a SessionRecord, status: Option<SeatRuntimeStatus>, now: u64) -> Self {
         let runtime = status
-            .filter(|s| orbit_core::v5::seat_status::is_seat_status_fresh(s, now))
+            .filter(|s| {
+                orbit_core::v5::seat_status::is_seat_status_fresh(s, now)
+                    || orbit_core::v5::seat_status::is_unacked_fresh(s, now)
+            })
             .filter(|s| {
                 s.session_id == seat.session_id
                     && s.task_id == seat.task_id
@@ -479,6 +482,17 @@ mod runtime_tests {
             SeatRow::new_at(&seat, Some(expired), u64::MAX)
                 .runtime
                 .is_none()
+        );
+        let mut long_idle_unacked = s.clone();
+        long_idle_unacked.source = SeatStatusSource::Hook;
+        long_idle_unacked.state = SeatRuntimeState::Idle;
+        long_idle_unacked.updated_at_ms = 0;
+        long_idle_unacked.delivered_at_ms = Some(970_000);
+        long_idle_unacked.unacked = true;
+        assert!(
+            SeatRow::new_at(&seat, Some(long_idle_unacked), 1_000_000)
+                .text()
+                .contains("[unacked]")
         );
         s.session_id = "executor/old".into();
         for report in [None, Some(s)] {

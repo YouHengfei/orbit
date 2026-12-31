@@ -127,12 +127,28 @@ pub struct RexProcessInfo {
     pub home: Option<String>,
 }
 
+fn matching_ancestor_pid(info: &RexProcessInfo, harness: Option<&str>) -> Option<u32> {
+    info.ancestors.iter().find_map(|entry| {
+        crate::transport::terminal_common::foreground_matches_harness(
+            &[
+                entry.name.as_deref().unwrap_or_default(),
+                entry.argv0.as_deref().unwrap_or_default(),
+                entry.script.as_deref().unwrap_or_default(),
+            ],
+            harness,
+        )
+        .then(|| entry.pid.filter(|&p| p > 0))
+        .flatten()
+    })
+}
+
 fn has_matching_ancestor(info: &RexProcessInfo, harness: Option<&str>) -> bool {
     info.ancestors.iter().any(|entry| {
         crate::transport::terminal_common::foreground_matches_harness(
             &[
                 entry.name.as_deref().unwrap_or_default(),
                 entry.argv0.as_deref().unwrap_or_default(),
+                entry.script.as_deref().unwrap_or_default(),
             ],
             harness,
         )
@@ -422,7 +438,13 @@ pub(crate) async fn live_agent_pid(
     if let Some(n) = fg.name.as_deref() {
         cmds.push(n);
     }
-    crate::transport::terminal_common::foreground_matches_harness(&cmds, harness).then_some(pid)
+    if let Some(s) = fg.script.as_deref() {
+        cmds.push(s);
+    }
+    if crate::transport::terminal_common::foreground_matches_harness(&cmds, harness) {
+        return Some(pid);
+    }
+    matching_ancestor_pid(&info, harness)
 }
 fn resolve_rex_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_REX_BIN")

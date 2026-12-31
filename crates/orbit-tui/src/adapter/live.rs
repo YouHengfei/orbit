@@ -477,10 +477,10 @@ fn merge_seat_status(rt: &mut LiveRuntimeState, s: SeatRuntimeStatus) {
             }
         }
     }
-    if orbit_core::v5::seat_status::is_seat_status_fresh(
-        &s,
-        orbit_core::v5::acp_events::now_epoch_ms(),
-    ) {
+    let now = orbit_core::v5::acp_events::now_epoch_ms();
+    if orbit_core::v5::seat_status::is_seat_status_fresh(&s, now)
+        || orbit_core::v5::seat_status::is_unacked_fresh(&s, now)
+    {
         rt.seat_status_detail.insert(s.seat_key.clone(), s);
     }
 }
@@ -1059,6 +1059,16 @@ mod runtime_tests {
         );
         b.updated_at_ms = 0;
         b.unacked = true;
+        b.delivered_at_ms = Some(now.saturating_sub(30_000));
+        write_seat_status(&root, &b).unwrap();
+        assert!(
+            snapshot(&task)
+                .seat_status_detail
+                .get("executor:b")
+                .is_some_and(|st| st.unacked),
+            "recently delivered unacked wake on long-idle seat must remain visible"
+        );
+        b.delivered_at_ms = None;
         write_seat_status(&root, &b).unwrap();
         assert!(
             !snapshot(&task)
