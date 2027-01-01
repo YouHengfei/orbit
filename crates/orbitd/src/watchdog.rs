@@ -6,7 +6,7 @@ use crate::{
 };
 use orbit_core::{
     OrbitError,
-    storage::{EventQuery, JsonlDirStorage, OpenCardRequest, OpenMode, Storage},
+    storage::{AnswerCardRequest, EventQuery, JsonlDirStorage, OpenCardRequest, OpenMode, Storage},
     v5::{
         acp_catalog::is_local_host,
         acp_events::now_epoch_ms,
@@ -17,7 +17,8 @@ use orbit_core::{
         },
         seat_status::{
             SeatRuntimeState as State, SeatRuntimeStatus as Status, SeatStatusSource as Source,
-            read_seat_status, recover_seat_status, update_wake_status, upsert_seat_status,
+            is_seat_status_fresh, read_seat_status, recover_seat_status, update_wake_status,
+            upsert_seat_status,
         },
         sessions::{SessionRecord, TransportKind, refresh_seat_pid},
     },
@@ -60,10 +61,7 @@ pub(crate) fn readiness(ctx: &WakeContext) -> Option<ReadinessReport> {
             payload: None,
         });
     }
-    if !authoritative(&s)
-        || now_epoch_ms().saturating_sub(s.updated_at_ms)
-            > seconds("ORBIT_SEAT_STATUS_STALE_SECS", 600)
-    {
+    if !authoritative(&s) || !is_seat_status_fresh(&s, now_epoch_ms()) {
         return None;
     }
     let (detail, payload) = match s.state {
@@ -84,14 +82,21 @@ pub(crate) fn readiness(ctx: &WakeContext) -> Option<ReadinessReport> {
     })
 }
 
+fn fresh_working(s: &Status) -> bool {
+    authoritative(s) && s.state == State::Working && is_seat_status_fresh(s, now_epoch_ms())
+}
+
+pub(crate) fn has_fresh_authoritative_working(ctx: &WakeContext) -> bool {
+    current(&ctx.root, &ctx.session)
+        .as_ref()
+        .is_some_and(fresh_working)
+}
+
 pub(crate) fn has_fresh_authoritative_idle(ctx: &WakeContext) -> bool {
     let Some(s) = current(&ctx.root, &ctx.session) else {
         return false;
     };
-    authoritative(&s)
-        && s.state == State::Idle
-        && now_epoch_ms().saturating_sub(s.updated_at_ms)
-            <= seconds("ORBIT_SEAT_STATUS_STALE_SECS", 600)
+    authoritative(&s) && s.state == State::Idle && is_seat_status_fresh(&s, now_epoch_ms())
 }
 
 pub(crate) fn became_idle(
@@ -138,6 +143,7 @@ pub(crate) fn clear_deferred(root: &Path, seats: &[SessionRecord], task: &str, t
 fn acknowledge(s: &mut Status) {
     if let Some(id) = s.pending_ack_ticket_id.take() {
         s.acked_ticket_id = Some(id);
+        s.ack_wait_for_idle = false;
         s.unacked = false;
         if s.detail.starts_with("unacked wake (") {
             s.detail.clear()
@@ -147,18 +153,25 @@ fn acknowledge(s: &mut Status) {
 
 pub(crate) fn delivered(ctx: &WakeContext, started: u64, event: Option<String>) {
     let now = now_epoch_ms();
-    if let Err(e) = update_wake_status(&ctx.root, &ctx.session, now, |s, _| {
+    let receipt_ts = started.min(now);
+    if let Err(e) = update_wake_status(&ctx.root, &ctx.session, receipt_ts, |s, _| {
         s.deferred = None;
         s.pending_ack_ticket_id = Some(ctx.ticket.id.clone());
-        s.delivered_at_ms = Some(now);
+        s.delivered_at_ms = Some(receipt_ts);
         s.delivered_event_id = event;
         s.unacked = false;
         if s.detail.starts_with("unacked wake (") {
             s.detail.clear()
         }
         // A fast hook can arrive between the send and the verified receipt.
-        if ctx.session.transport == TransportKind::Acp
-            || (authoritative(s) && s.updated_at_ms >= started && s.state == State::Working)
+        s.ack_wait_for_idle = authoritative(s)
+            && matches!(s.state, State::Working | State::Blocked)
+            && s.state_since_ms < started;
+        if !s.ack_wait_for_idle
+            && (ctx.session.transport == TransportKind::Acp
+                || (authoritative(s)
+                    && s.state_since_ms >= started
+                    && matches!(s.state, State::Working | State::Blocked)))
         {
             acknowledge(s)
         }
@@ -267,20 +280,34 @@ async fn crash_reason(
     }
     if seat.liveness == LivenessState::Exited
         || evaluate_pid_liveness(seat.pid, seat.host.as_deref()) == LivenessState::Exited
-        || status.and_then(|s| s.pid).is_some_and(|pid| {
-            evaluate_pid_liveness(Some(pid), seat.host.as_deref()) == LivenessState::Exited
-        })
     {
         return Some("agent process exited".into());
+    }
+    if status.and_then(|s| s.pid).is_some_and(|pid| {
+        evaluate_pid_liveness(Some(pid), seat.host.as_deref()) == LivenessState::Exited
+    }) {
+        // The pane can restart between the tick's initial probe and this decision.
+        return recover_reopened_pid(seat, config)
+            .await
+            .is_none()
+            .then(|| "agent process exited".into());
     }
     if !transport::is_known_agent_harness(seat.harness.as_deref()) {
         return None;
     }
     let handle = seat.handle.as_deref()?;
+    let harness = seat.harness.as_deref();
+    let working = status.is_some_and(fresh_working);
     match seat.transport {
-        TransportKind::TmuxPane => transport::tmux::watchdog_probe(handle, config).await,
-        TransportKind::RexBlock => transport::rex::watchdog_probe(handle, config).await,
-        TransportKind::HerdrPane => transport::herdr::watchdog_probe(handle, config).await,
+        TransportKind::TmuxPane => {
+            transport::tmux::watchdog_probe(handle, harness, working, config).await
+        }
+        TransportKind::RexBlock => {
+            transport::rex::watchdog_probe(handle, harness, working, config).await
+        }
+        TransportKind::HerdrPane => {
+            transport::herdr::watchdog_probe(handle, harness, working, config).await
+        }
         _ => None,
     }
 }
@@ -297,13 +324,50 @@ fn owns(task: &TaskStateV5, seat: &SessionRecord) -> bool {
         || task.seats.values().filter(|s| s.role == seat.role).count() == 1)
 }
 
-fn acted(db: &JsonlDirStorage, seat: &SessionRecord, event: Option<&str>) -> bool {
+fn events_modified_ms(root: &Path, seat: &SessionRecord) -> Result<u64, OrbitError> {
+    let path = orbit_core::root::safe_relative_path(
+        root,
+        &format!(".orbit/tasks/{}/{V5_EVENTS_FILE}", seat.task_id),
+        false,
+    )?;
+    Ok(path
+        .metadata()?
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64)
+}
+
+fn acted(
+    root: &Path,
+    db: &JsonlDirStorage,
+    seat: &SessionRecord,
+    event: Option<&str>,
+    delivered: u64,
+) -> bool {
     let Some(id) = event else { return false };
     let Ok(events) = db.get_events(&seat.task_id, &EventQuery::default()) else {
         return false;
     };
-    events.iter().skip_while(|e| e.id != id).skip(1).any(|e| {
-        e.kind == EventKind::Handoff && (e.actor == seat.session_id || e.actor == seat.seat_key())
+    let key = seat.seat_key();
+    let handoff = |e: &orbit_core::v5::schema::OrbitEvent| {
+        e.kind == EventKind::Handoff && (e.actor == seat.session_id || e.actor == key)
+    };
+    if let Some(i) = events.iter().position(|e| e.id == id) {
+        return events[i + 1..].iter().any(handoff);
+    }
+    // Compaction can archive the fence. Board times have only local minute precision.
+    if !events_modified_ms(root, seat).is_ok_and(|mtime| mtime >= delivered) {
+        return false;
+    }
+    let floor = delivered / 60_000;
+    events.iter().any(|e| {
+        handoff(e)
+            && chrono::NaiveDateTime::parse_from_str(&e.ts, "%Y-%m-%d %H:%M")
+                .ok()
+                .and_then(|ts| ts.and_local_timezone(chrono::Local).single())
+                .and_then(|ts| u64::try_from(ts.timestamp_millis()).ok())
+                .is_some_and(|ms| ms / 60_000 >= floor)
     })
 }
 
@@ -327,6 +391,37 @@ fn owner_handed_off(db: &JsonlDirStorage, seat: &SessionRecord) -> Result<bool, 
         }
     }
     Ok(false)
+}
+
+fn resolve_crash_cards(root: &Path, seat: &SessionRecord) -> Result<(), OrbitError> {
+    let mut db = JsonlDirStorage::open(root, OpenMode::ReadWrite)?;
+    let task = db.get_task(&seat.task_id)?;
+    let key = seat.seat_key();
+    if task.state.is_terminal()
+        || task
+            .seats
+            .get(&key)
+            .is_none_or(|s| s.session_id != seat.session_id)
+    {
+        return Ok(());
+    }
+    let tag = format!("seat:{key}");
+    for card in task.cards.into_iter().filter(|c| {
+        c.status == CardStatus::Pending
+            && c.context_refs.contains(&tag)
+            && c.context_refs.iter().any(|r| r == "daemon:seat_crashed")
+    }) {
+        db.answer_card(AnswerCardRequest {
+            task_id: seat.task_id.clone(),
+            card_id: card.id,
+            actor: "solo/orbitd".into(),
+            status: CardStatus::Dismissed,
+            value: json!(null),
+            note: Some("seat recovered in place".into()),
+            op_id: None,
+        })?;
+    }
+    Ok(())
 }
 
 fn crash_card(root: &Path, seat: &SessionRecord, s: &Status) -> Result<(), OrbitError> {
@@ -397,7 +492,7 @@ async fn inspect(
     if (seat_dead || status_needs_recovery)
         && let Some(new_pid) = recover_reopened_pid(seat, config).await
     {
-        let _ = refresh_seat_pid(
+        refresh_seat_pid(
             root,
             &seat.task_id,
             &seat.seat_key(),
@@ -405,7 +500,7 @@ async fn inspect(
             new_pid,
             None,
             2.0,
-        );
+        )?;
         // Only reset seat-status when no status exists yet or the existing status is
         // Crashed / carries a dead PID. Never downgrade a live authoritative Hook:Working
         // report that raced ahead of a stale tick-start sessions snapshot.
@@ -415,7 +510,10 @@ async fn inspect(
                 && !status_needs_recovery
         });
         if !old_is_live_authoritative {
-            let _ = recover_seat_status(root, seat, new_pid, now, old.as_ref().map(|s| s.seq));
+            recover_seat_status(root, seat, new_pid, now, old.as_ref().map(|s| s.seq))?;
+        }
+        if task.cards.iter().any(|c| c.status == CardStatus::Pending) {
+            resolve_crash_cards(root, seat)?;
         }
         return Ok(());
     }
@@ -454,16 +552,32 @@ async fn inspect(
         }
         return Ok(());
     }
+    let seat_tag = format!("seat:{}", seat.seat_key());
+    if seat.liveness == LivenessState::Live
+        && !clean_exit
+        && task.cards.iter().any(|c| {
+            c.status == CardStatus::Pending
+                && c.context_refs.iter().any(|r| r == "daemon:seat_crashed")
+                && c.context_refs.iter().any(|r| r == &seat_tag)
+        })
+    {
+        resolve_crash_cards(root, seat)?;
+    }
     let Some(s) = old else { return Ok(()) };
     let mut next = s.clone();
     if s.pending_ack_ticket_id.is_some()
         && let Some(delivered) = s.delivered_at_ms
     {
-        if (authoritative(&s)
+        if acted(root, &db, seat, s.delivered_event_id.as_deref(), delivered) {
+            acknowledge(&mut next)
+        } else if s.ack_wait_for_idle {
+            if s.state == State::Idle {
+                next.ack_wait_for_idle = false;
+                next.delivered_at_ms = Some(s.state_since_ms.max(delivered));
+            }
+        } else if authoritative(&s)
             && matches!(s.state, State::Working | State::Blocked)
-            && s.updated_at_ms >= delivered)
-            || (task.head_event_id != s.delivered_event_id
-                && acted(&db, seat, s.delivered_event_id.as_deref()))
+            && s.state_since_ms >= delivered
         {
             acknowledge(&mut next)
         } else if !s.unacked
@@ -482,7 +596,7 @@ async fn inspect(
     } else if owner
         && task.execution_mode == ExecutionMode::AlwaysOn
         && authoritative(&s)
-        && next.pending_ack_ticket_id.is_none()
+        && (next.pending_ack_ticket_id.is_none() || next.unacked)
         && s.deferred.is_none()
         && s.state == State::Idle
         && s.last_event != "session_start"
@@ -494,17 +608,7 @@ async fn inspect(
         && !task.cards.iter().any(|c| c.status == CardStatus::Pending)
     {
         // Events are minute-granularity on the board. Use the append time to avoid early stalls.
-        let path = orbit_core::root::safe_relative_path(
-            root,
-            &format!(".orbit/tasks/{}/{V5_EVENTS_FILE}", seat.task_id),
-            false,
-        )?;
-        let modified = path
-            .metadata()?
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let modified = events_modified_ms(root, seat)?;
         let since = modified
             .max(s.state_since_ms)
             .max(s.delivered_at_ms.unwrap_or(0));
@@ -569,6 +673,7 @@ mod tests {
     struct Mock {
         delivered: AtomicUsize,
         checked: AtomicUsize,
+        handoff_on_send: std::sync::atomic::AtomicBool,
     }
     impl WakeTransport for Mock {
         fn kind(&self) -> TransportKind {
@@ -584,7 +689,11 @@ mod tests {
                 }
             })
         }
-        fn deliver<'a>(&'a self, _: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
+        fn deliver<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
+            if self.handoff_on_send.load(Ordering::SeqCst) {
+                let mut db = JsonlDirStorage::open(&ctx.root, OpenMode::ReadWrite).unwrap();
+                handoff(&mut db, &ctx.session, "executor");
+            }
             self.delivered.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 DeliveryReceipt {
@@ -653,6 +762,9 @@ mod tests {
             }
         }
         fn enqueue(&mut self) {
+            self.enqueue_with_force(false);
+        }
+        fn enqueue_with_force(&mut self, force: bool) {
             self.db
                 .append_inbox(
                     "executor",
@@ -669,7 +781,7 @@ mod tests {
                         board_revision: self.task().board_revision,
                         origin_event_id: None,
                         op_id: None,
-                        force: false,
+                        force,
                     },
                 )
                 .unwrap();
@@ -699,22 +811,41 @@ mod tests {
             .unwrap();
         }
         fn handoff(&mut self, next: &str) {
-            self.db
-                .apply_handoff(HandoffV5Request {
-                    task_id: "demo".into(),
-                    actor: self.seat.session_id.clone(),
-                    msg: "progress".into(),
-                    expected_revision: None,
-                    state: None,
-                    stage: None,
-                    next: Some(next.into()),
-                    blocked_by: None,
-                    evidence: vec![],
-                    op_id: None,
-                    inbox_target_role: None,
-                })
-                .unwrap();
+            handoff(&mut self.db, &self.seat, next);
         }
+    }
+
+    fn handoff(db: &mut JsonlDirStorage, seat: &SessionRecord, next: &str) {
+        db.apply_handoff(HandoffV5Request {
+            task_id: "demo".into(),
+            actor: seat.session_id.clone(),
+            msg: "progress".into(),
+            expected_revision: None,
+            state: None,
+            stage: None,
+            next: Some(next.into()),
+            blocked_by: None,
+            evidence: vec![],
+            op_id: None,
+            inbox_target_role: None,
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn delivery_fences_handoff_during_send() {
+        let mut f = Fixture::new("executor");
+        f.enqueue();
+        let before = f.task().head_event_id;
+        f.mock.handoff_on_send.store(true, Ordering::SeqCst);
+        crate::run_tick(&f.cfg).await.unwrap();
+        assert_ne!(before, f.task().head_event_id);
+        assert_eq!(f.status().delivered_event_id, f.task().head_event_id);
+        f.inspect().await;
+        assert!(f.status().unacked);
+        f.handoff("planner");
+        f.inspect().await;
+        assert_eq!(f.status().acked_ticket_id.as_deref(), Some("wake_demo"));
     }
 
     #[tokio::test]
@@ -766,13 +897,87 @@ mod tests {
         );
         f.inspect().await;
         assert!(f.status().unacked);
-        assert_eq!(f.status().detail, "unacked wake (wake_demo)");
+        assert_eq!(f.status().state, State::Stalled);
+        assert_eq!(f.status().detail, "stalled (idle while owning Next)");
+        assert_eq!(
+            f.status().pending_ack_ticket_id.as_deref(),
+            Some("wake_demo")
+        );
         runtime.run_tick_nonblocking(&f.cfg).await.unwrap();
         runtime.drain_active_lanes().await;
         assert_eq!(f.mock.delivered.load(Ordering::SeqCst), 1);
         f.hook(State::Working, "start");
         assert_eq!(f.status().acked_ticket_id.as_deref(), Some("wake_demo"));
         assert!(!f.status().unacked);
+    }
+
+    #[tokio::test]
+    async fn forced_wake_waits_for_new_turn() {
+        for resume in [true, false] {
+            let mut f = Fixture::new("executor");
+            f.hook(State::Working, "start");
+            f.enqueue_with_force(true);
+            tokio::time::sleep(Duration::from_millis(3)).await;
+            crate::run_tick(&f.cfg).await.unwrap();
+            assert!(f.status().ack_wait_for_idle);
+            let before = f.status().updated_at_ms;
+            f.hook(State::Working, "PreToolUse");
+            assert!(f.status().updated_at_ms > before);
+            f.inspect().await;
+            assert!(f.status().ack_wait_for_idle && !f.status().unacked);
+            f.hook(State::Idle, "post_compact");
+            f.inspect().await;
+            assert_eq!(f.status().state, State::Working);
+            assert_eq!(f.status().last_event, "compact");
+            f.hook(State::Idle, "stop");
+            let idle = f.status();
+            assert!(!idle.ack_wait_for_idle);
+            assert_eq!(idle.delivered_at_ms, Some(idle.updated_at_ms));
+            if resume {
+                f.hook(State::Working, "agent_start");
+                assert_eq!(f.status().acked_ticket_id.as_deref(), Some("wake_demo"));
+            } else {
+                f.inspect().await;
+                assert!(f.status().unacked);
+                assert_eq!(f.status().state, State::Stalled);
+                assert_eq!(f.status().detail, "stalled after compact");
+            }
+        }
+    }
+
+    #[test]
+    fn archived_fence_requires_recent_handoff_and_file() {
+        let mut f = Fixture::new("executor");
+        let delivery = now_epoch_ms().saturating_sub(100);
+        assert!(!acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            Some("archived"),
+            delivery
+        ));
+        f.handoff("planner");
+        assert!(acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            Some("archived"),
+            delivery
+        ));
+        assert!(!acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            f.task().head_event_id.as_deref(),
+            delivery
+        ));
+        assert!(!acted(
+            &f.cfg.root,
+            &f.db,
+            &f.seat,
+            Some("archived"),
+            now_epoch_ms() + 10000
+        ));
     }
 
     #[tokio::test]
@@ -818,7 +1023,7 @@ mod tests {
     #[tokio::test]
     async fn crash_card_is_owner_only_and_deduplicated() {
         for next in ["executor", "planner"] {
-            let f = Fixture::new(next);
+            let mut f = Fixture::new(next);
             let mut s = Status::new(&f.seat, State::Working, Source::Hook, now_epoch_ms());
             s.pid = Some(0);
             upsert_seat_status(&f.cfg.root, s).unwrap();
@@ -829,9 +1034,32 @@ mod tests {
             assert_eq!(f.task().cards.len(), usize::from(next == "executor"));
             assert_eq!(f.task().board_revision, rev);
             if next == "executor" {
+                f.db.open_card(OpenCardRequest {
+                    task_id: "demo".into(),
+                    actor: "solo/orbitd".into(),
+                    slice_id: None,
+                    title: "Other seat".into(),
+                    prompt: "Review".into(),
+                    context_refs: vec!["seat:planner".into(), "daemon:seat_crashed".into()],
+                    kind: DecisionCardKind::Confirm {
+                        default: Some(false),
+                        confirm_label: None,
+                        cancel_label: None,
+                    },
+                    timeout_at: None,
+                    op_id: None,
+                })
+                .unwrap();
                 f.hook(State::Idle, "stop");
                 f.inspect().await;
                 assert_eq!(f.status().state, State::Idle);
+                let cards = f.task().cards;
+                assert_eq!(cards[0].status, CardStatus::Dismissed);
+                assert_eq!(
+                    cards[0].response.as_ref().unwrap().note.as_deref(),
+                    Some("seat recovered in place")
+                );
+                assert_eq!(cards[1].status, CardStatus::Pending);
             }
         }
     }
@@ -906,6 +1134,114 @@ mod tests {
         assert_eq!(f4.status().state, State::Idle);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_probe_respects_fresh_work_and_recovers_only_matching_cards() {
+        use std::os::unix::fs::PermissionsExt;
+        // Repository settings intentionally cannot select binaries. Isolate the
+        // test process so parallel tests never inherit our mock CLI overrides.
+        let Some(path) = std::env::var_os("ORBIT_TEST_SHELL_PROBE_DIR") else {
+            let owner = Fixture::new("executor");
+            let bin = owner.cfg.root.join("probe.sh");
+            let output=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","watchdog::tests::shell_probe_respects_fresh_work_and_recovers_only_matching_cards","--nocapture"])
+                .env("ORBIT_TEST_SHELL_PROBE_DIR",&owner.cfg.root)
+                .env("ORBIT_TMUX_BIN",&bin)
+                .env("ORBIT_HERDR_BIN",&bin)
+                .env("ORBIT_REX_BIN",&bin)
+                .output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        };
+        let mock = std::path::PathBuf::from(path).join("probe.sh");
+        for (kind, handle, output) in [
+            (TransportKind::TmuxPane, "%55", "0|0|bash|0|/tmp|s|0|80|25"),
+            (
+                TransportKind::HerdrPane,
+                "herdr://w1:p1",
+                r#"{"result":{"pane":{"pane_id":"w1:p1"},"process_info":{"foreground_processes":[{"name":"bash"}]}}}"#,
+            ),
+            (
+                TransportKind::RexBlock,
+                "rex://block:test",
+                r#"{"foreground":{"name":"bash"}}"#,
+            ),
+        ] {
+            let mut f = Fixture::new("executor");
+            f.seat.transport = kind;
+            f.seat.handle = Some(handle.into());
+            f.seat.harness = Some("pi".into());
+            fs::write(&mock, format!("#!/bin/sh\necho '{output}'\n")).unwrap();
+            fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
+            let bin = Some(mock.display().to_string());
+            let cfg = TransportConfig {
+                tmux_bin: bin.clone(),
+                rex_bin: bin.clone(),
+                herdr_bin: bin,
+                ..Default::default()
+            };
+            f.enqueue();
+            let ctx = WakeContext {
+                root: f.cfg.root.clone(),
+                task_id: "demo".into(),
+                target_role: "executor".into(),
+                session: f.seat.clone(),
+                ticket: f.db.read_inbox("executor").unwrap().remove(0),
+                prompt_text: "wake".into(),
+                acp_permission_policy: orbit_core::v5::schema::AcpPermissionPolicy::Supervised,
+                restart_limit: 0,
+                prior_cold_resumes: 0,
+                timeout_secs: 2.0,
+            };
+            let backend = transport::default_transport_for(kind);
+            f.hook(State::Working, "agent_start");
+            let busy = backend.check_readiness(&ctx).await;
+            assert_eq!(busy.state, ReadinessState::Deferred, "{kind:?}: {busy:?}");
+            inspect(&f.cfg, &cfg, &f.seat, now_epoch_ms())
+                .await
+                .unwrap();
+            assert_eq!(f.status().state, State::Working);
+            if kind == TransportKind::RexBlock {
+                fs::write(&mock,"#!/bin/sh\necho '{\"foreground\":{\"name\":\"sh\"},\"ancestors\":[{\"name\":\"pi\"}]}'\n").unwrap();
+                assert!(crash_reason(&f.seat, None, &cfg).await.is_none());
+                fs::write(&mock, format!("#!/bin/sh\necho '{output}'\n")).unwrap();
+            }
+            f.hook(State::Idle, "stop");
+            let exited = backend.check_readiness(&ctx).await;
+            assert_eq!(
+                exited.state,
+                ReadinessState::FailedClosed {
+                    reason: "seat_agent_exited".into()
+                },
+                "{kind:?}: {exited:?}"
+            );
+            inspect(&f.cfg, &cfg, &f.seat, now_epoch_ms() + 10)
+                .await
+                .unwrap();
+            assert_eq!(f.status().state, State::Crashed, "{kind:?}");
+            assert_eq!(f.task().cards[0].status, CardStatus::Pending);
+            if kind == TransportKind::TmuxPane {
+                fs::write(
+                    &mock,
+                    format!(
+                        "#!/bin/sh\necho '0|0|pi|{}|/tmp|s|0|80|25'\n",
+                        std::process::id()
+                    ),
+                )
+                .unwrap();
+                inspect(&f.cfg, &cfg, &f.seat, now_epoch_ms() + 20)
+                    .await
+                    .unwrap();
+                assert_eq!(f.task().cards[0].status, CardStatus::Dismissed);
+            }
+        }
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn watchdog_recovers_exited_rex_seat_when_agent_reopens_in_same_block() {
         use std::os::unix::fs::PermissionsExt;
@@ -1022,5 +1358,47 @@ mod tests {
             preserved.agent_session_id.as_deref(),
             Some("live-agent-sid")
         );
+        let mut stale = preserved;
+        stale.pid = Some(dead_pid);
+        let mut healthy = stale_seat;
+        healthy.pid = Some(live_pid);
+        healthy.liveness = LivenessState::Live;
+        assert_eq!(crash_reason(&healthy, Some(&stale), &tcfg).await, None);
+        orbit_core::v5::seat_status::write_seat_status(&f.cfg.root, &stale).unwrap();
+        inspect(&f.cfg, &tcfg, &healthy, now_epoch_ms() + 120_000)
+            .await
+            .unwrap();
+        assert_ne!(f.status().state, State::Crashed);
+        assert!(f.task().cards.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fast_working_hook_before_delivery_lock_still_acks() {
+        let mut f = Fixture::new("executor");
+        f.enqueue();
+        let ctx = WakeContext {
+            root: f.cfg.root.clone(),
+            task_id: "demo".into(),
+            target_role: "executor".into(),
+            session: f.seat.clone(),
+            ticket: f.db.read_inbox("executor").unwrap().remove(0),
+            prompt_text: "wake".into(),
+            acp_permission_policy: orbit_core::v5::schema::AcpPermissionPolicy::Supervised,
+            restart_limit: 0,
+            prior_cold_resumes: 0,
+            timeout_secs: 2.0,
+        };
+        let now = now_epoch_ms();
+        let started = now.saturating_sub(2_000);
+        // Simulate delivery finishing at `now`, while a fast Working hook ran at `started + 50`
+        // and acquired the seat-status lock after `delivered()`.
+        delivered(&ctx, started, None);
+        assert_eq!(f.status().delivered_at_ms, Some(started));
+        let fast = Status::new(&f.seat, State::Working, Source::Hook, started + 50);
+        assert!(upsert_seat_status(&f.cfg.root, fast).unwrap());
+        let saved = f.status();
+        assert!(saved.pending_ack_ticket_id.is_none());
+        assert!(!saved.unacked);
+        assert!(saved.acked_ticket_id.is_some());
     }
 }

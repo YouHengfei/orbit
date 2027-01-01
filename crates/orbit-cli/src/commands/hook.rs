@@ -9,12 +9,13 @@ use orbit_core::{
         evaluate_pid_liveness,
         schema::LivenessState,
         seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, upsert_seat_status},
-        sessions::{SessionRecord, list_sessions, refresh_seat_pid},
+        sessions::{SessionRecord, list_sessions, refresh_seat_runtime, should_preserve_pane_pid},
     },
 };
 use serde_json::Value;
 use std::{
-    io::{self, IsTerminal, Read},
+    collections::HashMap,
+    io::{self, IsTerminal, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -48,12 +49,21 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
         "SessionStart" if field(data, "source") == Some("compact") => (Idle, "compact"),
         "SessionStart" => (Idle, "session_start"),
         "PreCompact" | "session_before_compact" | "compact" => (Working, "compact"),
-        "PostCompact" | "session.compacted" => (Idle, "compact"),
+        "PostCompact" | "session.compacted" => (Idle, "post_compact"),
+        "session_compact" if state == Some("working") => (Working, event),
+        "session_compact" => (Idle, "compact"),
+        "session_compact_failed" => (Working, "compact_failed"),
+        "turn_start" | "tool_execution_start" => (Working, event),
         "SessionEnd" | "session_shutdown" | "exited" => (Idle, "session_end"),
         "Stop" | "StopFailure" | "Interrupt" | "agent_end" => (Idle, "stop"),
         "PreInvocation" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "agent_start"
         | "working" => (Working, event),
-        "PermissionRequest" | "Notification" | "Elicitation" | "blocked" => (Blocked, event),
+        "Notification" => match field(data, "notification_type").or_else(|| field(data, "type")) {
+            Some("permission_prompt" | "elicitation_dialog") | None => (Blocked, event),
+            Some("idle_prompt") => (Idle, event),
+            Some(_) => return None,
+        },
+        "PermissionRequest" | "Elicitation" | "blocked" => (Blocked, event),
         "idle" => (Idle, event),
         _ if matches!(state, Some("idle" | "blocked" | "working" | "exited")) => {
             (Idle, if event.is_empty() { state? } else { event })
@@ -70,39 +80,138 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
     Some((state, args.last_event.as_deref().unwrap_or(name)))
 }
 
-fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
-    if let Some(h) = explicit {
-        if h.starts_with("block:") {
-            return vec![format!("rex://{h}"), h.to_owned()];
+fn push_handle_variants(result: &mut Vec<String>, raw: &str) {
+    let mut push = |val: String| {
+        if !val.is_empty() && !result.contains(&val) {
+            result.push(val);
         }
-        return vec![h.to_owned()];
+    };
+    if let Some(rest) = raw.strip_prefix("rex://") {
+        push(raw.to_owned());
+        push(rest.to_owned());
+    } else if raw.starts_with("block:") {
+        push(format!("rex://{raw}"));
+        push(raw.to_owned());
+    } else if let Some(rest) = raw.strip_prefix("herdr://") {
+        push(raw.to_owned());
+        if let Some((_, pane)) = rest.split_once('/')
+            && !pane.is_empty()
+        {
+            push(format!("herdr://{pane}"));
+        }
+    } else {
+        push(raw.to_owned());
     }
+}
+
+fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let mut result = Vec::new();
+    if let Some(h) = explicit {
+        push_handle_variants(&mut result, h);
+    }
     if let Some(p) = get("TMUX_PANE") {
-        result.push(p)
+        push_handle_variants(&mut result, &p);
     }
     if let Some(p) = get("REX_BLOCK") {
-        result.push(format!("rex://{p}"));
-        result.push(p);
+        let prefixed = if p.starts_with("rex://") {
+            p
+        } else {
+            format!("rex://{p}")
+        };
+        push_handle_variants(&mut result, &prefixed);
     }
     if let Some(p) = get("HERDR_PANE_ID") {
         if let Some(s) = get("HERDR_SESSION") {
-            result.push(format!("herdr://{s}/{p}"))
+            push_handle_variants(&mut result, &format!("herdr://{s}/{p}"));
         }
-        result.push(format!("herdr://{p}"));
+        push_handle_variants(&mut result, &format!("herdr://{p}"));
     }
     result
 }
 
+type AgentSessions = HashMap<(String, String, String), String>;
+
+enum SelectOutcome<'a> {
+    Matched(&'a SessionRecord),
+    NoMatch,
+    Ambiguous,
+}
+
+const DROP_LOG: &str = ".orbit/daemon/hook-drops.log";
+
+fn append_drop(path: &Path, line: &str) -> io::Result<()> {
+    use std::fs::OpenOptions;
+    const LIMIT: u64 = 64 * 1024;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() || file.try_lock().is_err() {
+        return Ok(());
+    }
+    if file
+        .seek(io::SeekFrom::End(0))?
+        .saturating_add(line.len() as u64)
+        > LIMIT
+    {
+        file.set_len(0)?;
+        file.rewind()?;
+    }
+    file.write_all(line.as_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_drop(
+    root: Option<&Path>,
+    reason: &str,
+    harness: &str,
+    event: &str,
+    handles: &[String],
+    agent: Option<&str>,
+    pid: Option<u32>,
+    cwd: &Path,
+) {
+    let line = format!(
+        "{} reason={} harness={} event={} handles={} agent_session_id={} pid={} cwd={}\n",
+        now_epoch_ms(),
+        reason,
+        sanitize_line(harness, 64),
+        sanitize_line(event, 96),
+        sanitize_line(&handles.join(","), 256),
+        sanitize_line(agent.unwrap_or("-"), 128),
+        pid.map_or_else(|| "-".into(), |p| p.to_string()),
+        sanitize_line(&cwd.to_string_lossy(), 384)
+    );
+    if let Some(root) = root
+        && let Ok(path) = orbit_core::root::safe_relative_path(root, DROP_LOG, true)
+    {
+        let _ = append_drop(&path, &line);
+    }
+    if let Some(path) = std::env::var_os("ORBIT_HOOK_DEBUG_LOG").filter(|p| !p.is_empty()) {
+        let _ = append_drop(Path::new(&path), &line);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn select<'a>(
     sessions: &'a [SessionRecord],
+    known: &AgentSessions,
     harness: &str,
     handles: &[String],
     agent: Option<&str>,
     pid: Option<u32>,
     cwd: &Path,
     allow_exited: bool,
-) -> Option<&'a SessionRecord> {
+) -> SelectOutcome<'a> {
     let cwd = cwd.canonicalize().ok();
     let target_harness = canonical(harness);
     // Keep ties ambiguous until a strictly stronger identifier resolves them.
@@ -126,7 +235,13 @@ fn select<'a>(
         }
         let rank: u8 = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
             4
-        } else if agent.is_some() && s.acp_session_id.as_deref() == agent {
+        } else if agent.is_some()
+            && (s.acp_session_id.as_deref() == agent
+                || known
+                    .get(&(s.task_id.clone(), s.seat_key(), s.session_id.clone()))
+                    .map(String::as_str)
+                    == agent)
+        {
             3
         } else if !exited && pid.is_some() && s.pid == pid {
             2
@@ -151,7 +266,11 @@ fn select<'a>(
             found = None
         }
     }
-    found
+    match found {
+        Some(seat) => SelectOutcome::Matched(seat),
+        None if best.0 > 0 => SelectOutcome::Ambiguous,
+        None => SelectOutcome::NoMatch,
+    }
 }
 
 fn report(
@@ -180,7 +299,25 @@ fn report(
     else {
         return Ok(());
     };
+    let agent = args
+        .agent_session_id
+        .as_deref()
+        .or_else(|| field(data, "conversationId"))
+        .or_else(|| field(data, "session_id"));
+    let pid = args
+        .pid
+        .or_else(|| data["pid"].as_u64().and_then(|p| p.try_into().ok()));
     let Ok(root) = resolve_root(root, Some(&cwd)) else {
+        log_drop(
+            None,
+            "no_root",
+            &args.harness,
+            event,
+            handles,
+            agent,
+            pid,
+            &cwd,
+        );
         return Ok(());
     };
     let active_tasks: std::collections::HashSet<String> =
@@ -199,45 +336,100 @@ fn report(
         .into_iter()
         .filter(|s| active_tasks.is_empty() || active_tasks.contains(&s.task_id))
         .collect();
-    let agent = args
-        .agent_session_id
-        .as_deref()
-        .or_else(|| field(data, "conversationId"))
-        .or_else(|| field(data, "session_id"));
-    let pid = args
-        .pid
-        .or_else(|| data["pid"].as_u64().and_then(|p| p.try_into().ok()));
     let allow_exited = event != "session_end";
-    let Some(seat) = select(
+    let mut known = AgentSessions::new();
+    if agent.is_some() {
+        for s in &sessions {
+            if let Ok(Some(status)) =
+                orbit_core::v5::seat_status::read_seat_status(&root, &s.task_id, &s.seat_key())
+                && status.session_id == s.session_id
+                && let Some(id) = status.agent_session_id
+            {
+                known.insert((s.task_id.clone(), s.seat_key(), s.session_id.clone()), id);
+            }
+        }
+    }
+    let seat = match select(
         &sessions,
+        &known,
         &args.harness,
         handles,
         agent,
         pid,
         &cwd,
         allow_exited,
-    ) else {
-        return Ok(());
+    ) {
+        SelectOutcome::Matched(seat) => seat,
+        outcome => {
+            let reason = if matches!(outcome, SelectOutcome::Ambiguous) {
+                "ambiguous_seat"
+            } else {
+                "no_matching_seat"
+            };
+            log_drop(
+                Some(&root),
+                reason,
+                &args.harness,
+                event,
+                handles,
+                agent,
+                pid,
+                &cwd,
+            );
+            return Ok(());
+        }
     };
     let canonical_harness = canonical(&args.harness);
-    if allow_exited
-        && let Some(live_pid) = pid
-        && (seat.liveness == LivenessState::Exited
-            || seat.pid.is_some_and(|old_pid| {
-                old_pid != live_pid
-                    && evaluate_pid_liveness(Some(old_pid), seat.host.as_deref())
-                        == LivenessState::Exited
-            }))
+    let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());
+    let effective_pid = if should_preserve_pane_pid(seat.pid, pid, seat.host.as_deref()) {
+        seat.pid
+    } else {
+        pid
+    };
+    let pid_changed = effective_pid.is_some()
+        && effective_pid != seat.pid
+        && evaluate_pid_liveness(effective_pid, seat.host.as_deref()) == LivenessState::Live;
+    let runtime_updated = if allow_exited
+        && (pid_changed
+            || cwd_str.is_some_and(|s| Some(s) != seat.cwd.as_deref())
+            || seat.liveness == LivenessState::Exited
+            || seat.harness.is_none())
     {
-        let _ = refresh_seat_pid(
+        refresh_seat_runtime(
             &root,
             &seat.task_id,
             &seat.seat_key(),
             &seat.session_id,
-            live_pid,
+            effective_pid,
+            cwd_str,
             Some(&canonical_harness),
             2.0,
-        );
+        )
+        .unwrap_or(false)
+    } else {
+        false
+    };
+    if matches!(
+        event,
+        "PreToolUse" | "PostToolUse" | "turn_start" | "tool_execution_start"
+    ) && state == SeatRuntimeState::Working
+        && !runtime_updated
+    {
+        let interval = std::env::var("ORBIT_HOOK_HEARTBEAT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(12)
+            .saturating_mul(1000);
+        if let Ok(Some(old)) =
+            orbit_core::v5::seat_status::read_seat_status(&root, &seat.task_id, &seat.seat_key())
+            && old.session_id == seat.session_id
+            && old.source == SeatStatusSource::Hook
+            && old.state == SeatRuntimeState::Working
+            && old.last_event != "compact"
+            && now_epoch_ms().saturating_sub(old.updated_at_ms) < interval
+        {
+            return Ok(());
+        }
     }
     let mut status = SeatRuntimeStatus::new(seat, state, SeatStatusSource::Hook, now_epoch_ms());
     if status.harness.is_empty() {
@@ -254,7 +446,7 @@ fn report(
     status.agent_session_id = agent.map(str::to_owned).or(status.agent_session_id);
     // Keep only hook-reported agent PIDs here so upsert preserves an earlier agent PID
     // instead of overwriting it with the multiplexer shell PID from `sessions.json`.
-    status.pid = pid;
+    status.pid = effective_pid;
     upsert_seat_status(&root, status)?;
     Ok(())
 }
@@ -357,7 +549,22 @@ mod tests {
             (
                 "opencode",
                 json!({"event":"session.compacted"}),
+                (Idle, "post_compact"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_compact","state":"working"}),
+                (Working, "session_compact"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_compact","state":"idle"}),
                 (Idle, "compact"),
+            ),
+            (
+                "pi",
+                json!({"event":"session_compact_failed","state":"idle"}),
+                (Idle, "compact_failed"),
             ),
         ] {
             assert_eq!(normalize(&args(h), &data), Some(expected));
@@ -470,6 +677,62 @@ mod tests {
             assert_eq!(updated.delivered_at_ms, status.delivered_at_ms);
             assert_eq!(updated.deferred, status.deferred);
         }
+        // A different harness has no eligible seats even when cwd matches.
+        let mut unmatched = self::args("codex");
+        unmatched.cwd = Some(root.clone());
+        report(Some(&root), &unmatched, &start, &[]).unwrap();
+        let log = root.join(DROP_LOG);
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("reason=no_matching_seat")
+        );
+        std::fs::write(&log, vec![b'x'; 64 * 1024]).unwrap();
+        send(start.clone(), &[]);
+        let diagnostic = std::fs::read_to_string(&log).unwrap();
+        assert!(diagnostic.len() < 4096 && diagnostic.contains("reason=ambiguous_seat"));
+        assert_eq!(diagnostic.lines().count(), 1);
+        send(
+            json!({"event":"PermissionRequest","session_id":"unique"}),
+            &["%1".into()],
+        );
+        let read = || {
+            read_seat_status(&root, "hooks", "executor:s0")
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(read().state, SeatRuntimeState::Blocked);
+        args.cwd = Some(root.join("elsewhere"));
+        let route = |data: Value| report(Some(&root), &args, &data, &[]).unwrap();
+        route(json!({"event":"PostToolUse","session_id":"unique"}));
+        assert_eq!(read().state, SeatRuntimeState::Working);
+        for (kind, expected) in [
+            ("permission_prompt", SeatRuntimeState::Blocked),
+            ("idle_prompt", SeatRuntimeState::Idle),
+            ("elicitation_dialog", SeatRuntimeState::Blocked),
+        ] {
+            route(json!({"event":"Notification","notification_type":kind,"session_id":"unique"}));
+            assert_eq!(read().state, expected);
+        }
+        let before = read();
+        route(json!({"event":"Notification","type":"auth_success","session_id":"unique"}));
+        assert_eq!(read(), before);
+        assert_eq!(
+            handles(Some("herdr://sess1/pane2"), |_| None),
+            vec!["herdr://sess1/pane2", "herdr://pane2"]
+        );
+        assert_eq!(
+            handles(Some("rex://block:abc"), |_| None),
+            vec!["rex://block:abc", "block:abc"]
+        );
+        assert_eq!(
+            handles(Some("%9"), |k| match k {
+                "TMUX_PANE" => Some("%9".into()),
+                "REX_BLOCK" => Some("block:live".into()),
+                _ => None,
+            }),
+            vec!["%9", "rex://block:live", "block:live"]
+        );
         assert_eq!(db.get_task("hooks").unwrap().board_revision, revision);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -523,6 +786,36 @@ mod tests {
             .unwrap();
         assert_eq!(first.harness, "codex");
         assert_eq!(first.pid, Some(4242));
+        let snapshot = || {
+            read_seat_status(&root, "hooks2", "executor")
+                .unwrap()
+                .unwrap()
+        };
+        for name in [
+            "PreToolUse",
+            "PostToolUse",
+            "turn_start",
+            "tool_execution_start",
+        ] {
+            report(Some(&root), &a, &json!({"event":name}), &h).unwrap();
+            assert_eq!(snapshot(), first);
+        }
+        let mut old = first.clone();
+        old.updated_at_ms -= 30_000;
+        old.state_since_ms = old.updated_at_ms;
+        write_seat_status(&root, &old).unwrap();
+        let send = |name: &str| report(Some(&root), &a, &json!({"event":name}), &h).unwrap();
+        send("PreToolUse");
+        assert!(snapshot().updated_at_ms > old.updated_at_ms);
+        send("PermissionRequest");
+        assert_eq!(snapshot().state, SeatRuntimeState::Blocked);
+        send("PostToolUse");
+        assert_eq!(snapshot().state, SeatRuntimeState::Working);
+        send("PostCompact");
+        assert_eq!(snapshot().state, SeatRuntimeState::Working);
+        assert_eq!(snapshot().last_event, "compact");
+        send("turn_start");
+        assert_eq!(snapshot().last_event, "turn_start");
 
         // Follow-up hook without --pid must NOT overwrite agent PID 4242 with shell PID 1000.
         a.pid = None;
@@ -667,6 +960,61 @@ mod tests {
         assert_eq!(saved.state, SeatRuntimeState::Idle);
         assert_eq!(saved.last_event, "session_start");
         assert_eq!(saved.pid, Some(std::process::id()));
+        #[cfg(unix)]
+        {
+            use std::process::{Command, Stdio};
+            let mut shell = Command::new("/bin/sh")
+                .args(["-c", "read input"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let new_dir = root.join("worktree");
+            std::fs::create_dir(&new_dir).unwrap();
+            report(
+                Some(&root),
+                &reopen_args,
+                &json!({"event":"agent_start"}),
+                &h,
+            )
+            .unwrap();
+            refresh_seat_runtime(
+                &root,
+                "reopen",
+                "executor",
+                "executor/pi1",
+                Some(shell.id()),
+                None,
+                None,
+                2.0,
+            )
+            .unwrap();
+            assert_eq!(
+                list_sessions(&root, Some("reopen")).unwrap()[0].pid,
+                Some(shell.id())
+            );
+            reopen_args.cwd = Some(new_dir.clone());
+            report(
+                Some(&root),
+                &reopen_args,
+                &json!({"event":"PreToolUse"}),
+                &h,
+            )
+            .unwrap();
+            let updated = list_sessions(&root, Some("reopen")).unwrap().remove(0);
+            assert_eq!(updated.pid, Some(std::process::id()));
+            assert_eq!(updated.cwd.as_deref(), new_dir.to_str());
+            exit_args.pid = Some(shell.id());
+            report(
+                Some(&root),
+                &exit_args,
+                &json!({"event":"session_shutdown"}),
+                &h,
+            )
+            .unwrap();
+            assert_eq!(list_sessions(&root, Some("reopen")).unwrap()[0], updated);
+            drop(shell.stdin.take());
+            shell.wait().unwrap();
+        }
         assert_eq!(
             db.get_task("reopen").unwrap().board_revision,
             rev_before,

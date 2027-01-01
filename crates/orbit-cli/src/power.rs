@@ -805,14 +805,31 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
 
     // Read-only harness hook adapter health for configured harnesses (never mutates configs).
     let global_paths = orbit_core::install::OrbitGlobalPaths::resolve(None);
-    let configured_harnesses = orbit_core::install::load_global_settings()
-        .map(|g| g.harnesses)
-        .unwrap_or_default();
+    let global_settings = orbit_core::install::load_global_settings();
+    let hooks_enabled = global_settings
+        .as_ref()
+        .and_then(|g| g.enable_agent_hooks)
+        .unwrap_or(true);
+    let configured_harnesses = global_settings.map(|g| g.harnesses).unwrap_or_default();
     if !configured_harnesses.is_empty() {
         let (harness_hooks, hook_warnings) =
             crate::setup::hooks::diagnose_hooks(&global_paths, &configured_harnesses);
         report.harness_hooks = harness_hooks;
         report.hook_warnings = hook_warnings;
+        if hooks_enabled {
+            for entry in &report.harness_hooks {
+                if entry.status != "installed" {
+                    report.issues.push(format!("harness '{}' hook adapter is {} ({}). Check the file and run `orbit install --global --refresh` or opt out with `--no-hooks`.",entry.harness,entry.status,entry.path));
+                }
+            }
+            report.issues.extend(
+                report
+                    .hook_warnings
+                    .iter()
+                    .filter(|w| w.contains("hooks = false"))
+                    .cloned(),
+            );
+        }
     }
 
     // Warn if an index.sqlite was mistakenly placed inside .orbit/

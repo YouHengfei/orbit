@@ -350,9 +350,30 @@ printf '{"type":"ack","accepted":true}\n'
     assert_eq!(bg_status["running"], true);
     assert_eq!(bg_status["liveness"], "live");
 
+    assert_eq!(bg_dup["version"], env!("CARGO_PKG_VERSION"));
+    // Only change the version of the daemon started by this fixture.
+    let path = root.join(".orbit/daemon/pid.json");
+    let mut info: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(info["pid"], bg_pid);
+    info["version"] = "0.0.1".into();
+    fs::write(&path, serde_json::to_vec(&info).unwrap()).unwrap();
+    let status = orbit_root(&area, &["daemon", "status", "--format", "text"]);
+    assert_exit(&status, 0);
+    assert!(
+        String::from_utf8_lossy(&status.stdout).contains("running orbitd v0.0.1 differs from CLI")
+    );
+    let restart = success_json(&orbit_root(
+        &area,
+        &["daemon", "start", "--background", "--format", "json"],
+    ));
+    assert_eq!(restart["restarted"], true);
+    assert_eq!(restart["previous_version"], "0.0.1");
+    assert_eq!(restart["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(restart["live"], true);
+    assert_ne!(restart["pid"], bg_pid);
     let bg_stop = success_json(&orbit_root(&area, &["daemon", "stop"]));
     assert_eq!(bg_stop["stopped"], true);
-    assert_eq!(bg_stop["pid"], bg_pid);
+    assert_eq!(bg_stop["pid"], restart["pid"]);
 }
 
 #[test]
@@ -395,4 +416,88 @@ fn scenario_oversized_inbox_is_visible_in_daemon_status_json_and_text() {
         healthy.get("inbox_errors").is_none(),
         "healthy daemon status must omit inbox_errors: {healthy}"
     );
+}
+
+#[test]
+fn daemon_reports_deferred_slots_and_runtime_counts() {
+    use orbit_core::v5::{
+        seat_status::{
+            LiveDeferralState, SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource,
+            write_seat_status,
+        },
+        sessions::SessionRecord,
+    };
+    let area = TempArea::new("multi-seat");
+    success_json(&orbit_root(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "slots",
+            "--goal",
+            "deferred wakes",
+            "--by",
+            "planner/p",
+        ],
+    ));
+    for (slot, state) in [
+        ("w5", SeatRuntimeState::Crashed),
+        ("w4", SeatRuntimeState::Stalled),
+    ] {
+        let session = format!("executor/{slot}");
+        let seat: SessionRecord = serde_json::from_value(success_json(&orbit_root(
+            &area,
+            &[
+                "bind",
+                "--task",
+                "slots",
+                "--role",
+                "executor",
+                "--slot",
+                slot,
+                "--session",
+                &session,
+                "--transport",
+                "external_card",
+            ],
+        )))
+        .unwrap();
+        let mut report = SeatRuntimeStatus::new(&seat, state, SeatStatusSource::Daemon, 1);
+        report.unacked = true;
+        if slot == "w4" {
+            report.deferred = Some(LiveDeferralState {
+                ticket_id: "z".into(),
+                reason: "busy".into(),
+                detail: String::new(),
+                deferred_since_ms: 1,
+                next_retry_at_ms: 2,
+                consecutive_defers: 1,
+            });
+        } else {
+            // Old journals predate seat_key. Resolve the current seat via session_id.
+            let dir = area.root().join(".orbit/daemon");
+            fs::create_dir_all(&dir).unwrap();
+            let row = serde_json::json!({"effect_id":"eff_a","ticket_id":"a","task_id":"slots","target_role":"executor","session_id":session,"transport":"external_card","status":"deferred","attempt":1,"detail":"busy","ts":"2026-12-31 23:58"});
+            fs::write(dir.join("effects.jsonl"), format!("{row}\n")).unwrap();
+        }
+        write_seat_status(area.root(), &report).unwrap();
+    }
+    let status = success_json(&orbit_root(
+        &area,
+        &["daemon", "status", "--format", "json"],
+    ));
+    assert_eq!(status["deferred_wakes"][0]["seat_key"], "executor:w4");
+    assert_eq!(status["deferred_wakes"][1]["seat_key"], "executor:w5");
+    let output = orbit_root(&area, &["daemon", "status", "--format", "text"]);
+    assert_exit(&output, 0);
+    let text = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "slots/executor:w4",
+        "slots/executor:w5",
+        "unacked: 2",
+        "crashed: 1",
+        "stalled: 1",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
 }

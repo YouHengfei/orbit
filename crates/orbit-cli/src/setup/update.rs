@@ -14,6 +14,118 @@ use serde_json::{Map, Value, json};
 
 use crate::setup::install::*;
 
+fn numeric(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_semver(raw: &str) -> Option<([u64; 3], Option<&str>)> {
+    let valid =
+        |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let raw = raw.strip_prefix('v').unwrap_or(raw);
+    let version = if let Some((v, build)) = raw.split_once('+') {
+        if !build.split('.').all(valid) {
+            return None;
+        }
+        v
+    } else {
+        raw
+    };
+    let (core, pre) = if let Some((v, pre)) = version.split_once('-') {
+        if !pre
+            .split('.')
+            .all(|id| valid(id) && !(numeric(id) && id.len() > 1 && id.starts_with('0')))
+        {
+            return None;
+        }
+        (v, Some(pre))
+    } else {
+        (version, None)
+    };
+    let mut components = core.split('.');
+    let mut numbers = [0; 3];
+    for n in &mut numbers {
+        let s = components.next()?;
+        if !numeric(s) || (s.len() > 1 && s.starts_with('0')) {
+            return None;
+        }
+        *n = s.parse().ok()?;
+    }
+    components.next().is_none().then_some((numbers, pre))
+}
+
+pub(crate) fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering::*;
+    let (left, pre_a) = parse_semver(a)?;
+    let (right, pre_b) = parse_semver(b)?;
+    Some(left.cmp(&right).then_with(|| match (pre_a, pre_b) {
+        (None, None) => Equal,
+        (None, Some(_)) => Greater,
+        (Some(_), None) => Less,
+        (Some(a), Some(b)) => {
+            // Valid numeric identifiers have no leading zeros and may exceed u64.
+            let key = |id: &str| (!numeric(id), if numeric(id) { id.len() } else { 0 });
+            let mut lhs = a.split('.');
+            let mut rhs = b.split('.');
+            loop {
+                match (lhs.next(), rhs.next()) {
+                    (None, None) => break Equal,
+                    (None, Some(_)) => break Less,
+                    (Some(_), None) => break Greater,
+                    (Some(x), Some(y)) if x != y => {
+                        break key(x).cmp(&key(y)).then_with(|| x.cmp(y));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }))
+}
+
+pub(crate) fn check_update_downgrade(
+    current: &str,
+    target: &str,
+    explicit_version: bool,
+    force: bool,
+) -> Result<(), OrbitError> {
+    if !explicit_version
+        && !force
+        && compare_semver(target, current) == Some(std::cmp::Ordering::Less)
+    {
+        let current = current.trim_start_matches('v');
+        let target = target.trim_start_matches('v');
+        return Err(OrbitError::invalid(format!(
+            "Installed Orbit v{current} is newer than target v{target}. Use --pre to include pre-releases, --version v{target} to pin this release, or --force to downgrade."
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn hook_reload_hints_for(harnesses: &[String], enabled: bool) -> Vec<String> {
+    if !enabled {
+        return vec![];
+    }
+    harnesses
+        .iter()
+        .filter_map(|h| {
+            Some(
+                match h.as_str() {
+                    "pi" => "Pi: run /reload or restart Pi to load orbit-seat-status.ts",
+                    "antigravity" => {
+                        "Antigravity: restart the session or run /skills reload to load hooks.json"
+                    }
+                    "codex" => "Codex CLI: restart the session and run /hooks if trust is pending",
+                    "claude-code" => {
+                        "Claude Code: restart the session to load ~/.claude/settings.json hooks"
+                    }
+                    "opencode" => "OpenCode: restart the session to load orbit-seat-status.js",
+                    _ => return None,
+                }
+                .to_string(),
+            )
+        })
+        .collect()
+}
+
 pub fn verify_sha256sums(
     checksums_text: &str,
     filename: &str,
@@ -106,6 +218,10 @@ pub struct UpdateGlobalReport {
     pub binary_path: String,
     pub refreshed_skills: Vec<String>,
     pub changelog_delta: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restarted_daemons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_reload_hints: Vec<String>,
 }
 
 pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, OrbitError> {
@@ -186,6 +302,11 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
         binary_path: install_report.binary_path,
         refreshed_skills: skills,
         changelog_delta,
+        restarted_daemons: Vec::new(),
+        hook_reload_hints: hook_reload_hints_for(
+            &install_report.harnesses,
+            req.apply && install_report.enable_agent_hooks.unwrap_or(true),
+        ),
     })
 }
 
@@ -516,6 +637,42 @@ pub(crate) fn fetch_online_update_staging(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_precedence_and_downgrade_guard() {
+        use std::cmp::Ordering::*;
+        for pair in [
+            "0.3.6",
+            "v0.3.7-1",
+            "0.3.7-alpha",
+            "0.3.7-alpha.1",
+            "0.3.7-alpha.beta",
+            "0.3.7-rc.3",
+            "v0.3.7-rc.4",
+            "0.3.7-rc.10",
+            "0.3.7",
+        ]
+        .windows(2)
+        {
+            assert_eq!(compare_semver(pair[0], pair[1]), Some(Less));
+            assert_eq!(compare_semver(pair[1], pair[0]), Some(Greater));
+        }
+        assert_eq!(compare_semver("v0.3.7+build", "0.3.7+2"), Some(Equal));
+        for invalid in ["0.3", "1.0.0-01", "1.00.1", "1.0.0-", "1.0.0+a..b"] {
+            assert!(compare_semver(invalid, "1.0.0").is_none());
+        }
+        let check = |target, pin, force| check_update_downgrade("0.3.7-rc.3", target, pin, force);
+        assert!(
+            check("0.3.6", false, false)
+                .unwrap_err()
+                .to_string()
+                .contains("--pre")
+        );
+        for target in ["0.3.7-rc.4", "0.3.7"] {
+            check(target, false, false).unwrap();
+        }
+        check("0.3.6", true, false).unwrap();
+        check("0.3.6", false, true).unwrap();
+    }
 
     #[test]
     fn checksum_verification_and_changelog_delta() {

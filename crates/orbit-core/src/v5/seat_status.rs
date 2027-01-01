@@ -73,11 +73,45 @@ pub struct SeatRuntimeStatus {
     pub delivered_event_id: Option<String>,
     pub delivered_at_ms: Option<u64>,
     pub acked_ticket_id: Option<String>,
+    /// The wake arrived mid-turn. Wait for Idle before starting the grace period.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ack_wait_for_idle: bool,
     pub unacked: bool,
     pub deferred: Option<LiveDeferralState>,
     pub state_since_ms: u64,
     pub updated_at_ms: u64,
     pub seq: u64,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+pub const DEFAULT_SEAT_STATUS_STALE_SECS: u64 = 600;
+
+pub fn seat_status_stale_ms() -> u64 {
+    std::env::var("ORBIT_SEAT_STATUS_STALE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_SEAT_STATUS_STALE_SECS)
+        .saturating_mul(1000)
+}
+
+pub fn is_seat_status_fresh(status: &SeatRuntimeStatus, now_ms: u64) -> bool {
+    (status.source == SeatStatusSource::Daemon
+        && matches!(
+            status.state,
+            SeatRuntimeState::Crashed | SeatRuntimeState::Stalled
+        ))
+        || now_ms.saturating_sub(status.updated_at_ms) <= seat_status_stale_ms()
+}
+
+pub fn is_unacked_fresh(status: &SeatRuntimeStatus, now_ms: u64) -> bool {
+    status.unacked
+        && (is_seat_status_fresh(status, now_ms)
+            || status.delivered_at_ms.is_some_and(|delivered| {
+                now_ms.saturating_sub(delivered) <= seat_status_stale_ms()
+            }))
 }
 
 impl SeatRuntimeStatus {
@@ -103,6 +137,7 @@ impl SeatRuntimeStatus {
             delivered_at_ms: None,
             delivered_event_id: None,
             acked_ticket_id: None,
+            ack_wait_for_idle: false,
             unacked: false,
             deferred: None,
             state_since_ms: now,
@@ -259,6 +294,19 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
     let pre_compact = report.source == SeatStatusSource::Hook
         && report.last_event == "compact"
         && report.state == SeatRuntimeState::Working;
+    let post_compact =
+        report.source == SeatStatusSource::Hook && report.last_event == "post_compact";
+    if post_compact {
+        report.last_event = "compact".into();
+        report.state = if previous
+            .as_ref()
+            .is_some_and(|s| s.state == SeatRuntimeState::Working)
+        {
+            SeatRuntimeState::Working
+        } else {
+            SeatRuntimeState::Idle
+        };
+    }
     let is_compact = report.source == SeatStatusSource::Hook && report.last_event == "compact";
     if let Some(old) = previous {
         let lower_source_blocked = !watchdog
@@ -293,10 +341,20 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
         report.delivered_event_id = old.delivered_event_id;
         report.acked_ticket_id = old.acked_ticket_id;
         report.unacked = old.unacked;
+        report.ack_wait_for_idle = old.ack_wait_for_idle;
         report.deferred = old.deferred;
     }
-    if !is_compact
-        && report.state == SeatRuntimeState::Working
+    if report.ack_wait_for_idle {
+        if report.state == SeatRuntimeState::Idle {
+            report.ack_wait_for_idle = false;
+            report.delivered_at_ms = Some(report.updated_at_ms);
+        }
+    } else if !is_compact
+        && matches!(
+            report.state,
+            SeatRuntimeState::Working | SeatRuntimeState::Blocked
+        )
+        && report.state_since_ms >= report.delivered_at_ms.unwrap_or(0)
         && let Some(ticket) = report.pending_ack_ticket_id.take()
     {
         report.acked_ticket_id = Some(ticket);
@@ -430,6 +488,33 @@ mod tests {
         .unwrap();
         assert!(!upsert_seat_status(&root, s).unwrap());
         assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn heartbeat_cannot_ack_a_turn_that_predates_delivery() {
+        let (root, _, seat) = fixture();
+        let mut working = SeatRuntimeStatus::new(&seat, Working, Hook, 10);
+        working.pending_ack_ticket_id = Some("wake".into());
+        working.delivered_at_ms = Some(20);
+        write_seat_status(&root, &working).unwrap();
+        assert!(
+            upsert_seat_status(&root, SeatRuntimeStatus::new(&seat, Working, Hook, 30)).unwrap()
+        );
+        let saved = read_seat_status(&root, TASK, KEY).unwrap().unwrap();
+        assert_eq!(saved.pending_ack_ticket_id.as_deref(), Some("wake"));
+        assert_eq!(saved.state_since_ms, 10);
+        assert!(
+            upsert_seat_status(&root, SeatRuntimeStatus::new(&seat, Blocked, Hook, 40)).unwrap()
+        );
+        assert_eq!(
+            read_seat_status(&root, TASK, KEY)
+                .unwrap()
+                .unwrap()
+                .acked_ticket_id
+                .as_deref(),
+            Some("wake")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -572,6 +657,21 @@ mod tests {
             saved.pid, None,
             "in-place recovery without --pid must not re-inherit dead PID from Crashed"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unacked_freshness_uses_delivered_timestamp_on_long_idle_seat() {
+        let (root, _db, seat) = fixture();
+        let mut s = SeatRuntimeStatus::new(&seat, Idle, Hook, 1_000);
+        s.unacked = true;
+        s.delivered_at_ms = Some(970_000);
+        let now = 1_000_000;
+        assert!(!is_seat_status_fresh(&s, now));
+        assert!(is_unacked_fresh(&s, now));
+        assert!(!is_unacked_fresh(&s, now + 700_000));
+        s.unacked = false;
+        assert!(!is_unacked_fresh(&s, now));
         fs::remove_dir_all(root).unwrap();
     }
 }

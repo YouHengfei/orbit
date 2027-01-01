@@ -90,12 +90,15 @@ If Agent B finishes and enqueues a wake while Agent A is still working, and Agen
 2. **Pre-injection daemon guard:** Before probing the terminal, `orbitd` retires the ticket as `Superseded` if the task is terminal (`done`/`cancelled`), or if `!ticket.force` and `events.jsonl` shows that the target seat already recorded a newer `Handoff` after `ticket.origin_event_id` that moved `task.next` away from the target role.
 3. **Atomic `InFlight` claim:** Immediately before writing bytes to the terminal, `orbitd` acquires `AdvisoryLock` on `effects.jsonl` via `try_transition_to_in_flight()`. If a concurrent `handoff` retired the ticket while async `check_readiness()` was running, delivery aborts with **zero bytes injected**.
 
-### 2.4 Retry Cadence & Crash Recovery
+### 2.4 Retry Cadence, Watchdog Sweep & Crash Recovery
 
 - **Deferred retry schedule:**
   - **1st retry:** `400ms` (configurable via `ORBIT_DEFER_FIRST_RETRY_MS`, clamped `25..=2000ms`, capped by `ORBIT_DEFER_BACKOFF_BASE_MS`).
   - **2nd+ retries:** Exponential backoff `1s → 2s → 4s → 5s` (`ORBIT_DEFER_BACKOFF_BASE_MS`, default `1000ms`, max `5000ms`).
-- **Live visibility:** Active deferred wakes (reason tag + next retry countdown) appear in `orbit daemon status`, `orbit tui` **Board** seat roster (`[deferred (draft) · retry in 2s]`), and `orbit tui` **Live** header (with a cross-role `⏳ Wake deferred:` notice).
+  - **Wake-on-idle backoff bypass:** If an authoritative `Hook` or `ACP` report updates the seat to `Idle` while a wake is sleeping in defer backoff, `orbitd` bypasses the remaining backoff timer and retries on the very next poll tick.
+- **Zero-bloat live deferrals:** Only the first `Deferred` transition for a ticket appends to `.orbit/daemon/effects.jsonl`. Subsequent retries update live retry metadata (`next_retry_at_ms`, `consecutive_defers`, `reason`) in `.orbit/seat-status/<task_id>/<seat_key>.json` so long deferrals never bloat the WAL.
+- **Live visibility:** Active deferred wakes (reason tag, `:slot` seat key, and next retry countdown) appear in `orbit daemon status`, `orbit tui` **Board** seat roster (`[deferred (draft) · retry in 2s]`), and `orbit tui` **Live** header (with a cross-role `⏳ Wake deferred:` notice).
+- **Periodic background watchdog:** On every daemon loop tick (throttled by `ORBIT_WATCHDOG_INTERVAL_MS`, default `2000ms`), `orbitd` sweeps active non-terminal tasks even when there is **zero inbox traffic** — advancing `unacked` wake grace timers, detecting `stalled after compact` owners, catching crashed/bare-shell agents, recovering reopened agents in place, and auto-dismissing resolved `daemon:seat_crashed` Decision Cards.
 - **Crash recovery:** If `orbitd` crashes (`SIGKILL`) while a ticket is `in_flight`, startup recovery retires it to `Unverifiable` and opens a `stranded_effect` Decision Card. `orbitd` **never** blindly re-sends an `in_flight` prompt.
 
 ---
@@ -107,15 +110,15 @@ If Agent B finishes and enqueues a wake while Agent A is still working, and Agen
 | **Seat model** | Interactive Terminal | Interactive Terminal | Interactive Terminal | Interactive Terminal | Headless ACP |
 | **Handle format** | `rex://block:<uuid>[@<server>]` | `herdr://[<session>/]<pane_id>` | `%<pane_id>` (e.g. `%42`) | `termd://<term_id>` | `acp_session_id` (+ optional `cmd:...`) |
 | **Pane / process exited** | `FailedClosed` (`seat_offline`) via `process.last_exit != null` | `FailedClosed` (`seat_offline`) when no foreground proc & no `shell_pid` | `FailedClosed` (`seat_offline`) via `pane_dead=1` | `FailedClosed` (`seat_offline`) via PTY holder exit | `FailedClosed` if adapter / session missing |
-| **Agent exited to bare shell** *(zsh/bash/fish/sh/pwsh)* | `FailedClosed` (`seat_agent_exited`) via `process.foreground` | `FailedClosed` (`seat_agent_exited`) via `pane process-info` *(runs before scroll check)* | `FailedClosed` (`seat_agent_exited`) via `pane_current_command` *(runs before copy-mode check)* | `FailedClosed` (`seat_agent_exited`) via PTY child inspection | N/A (direct adapter subprocess) |
+| **Agent exited to bare shell** *(sh/bash/zsh/fish/pwsh/powershell)* | `FailedClosed` (`seat_agent_exited`) via `process.foreground` *(skipped if agent ancestor or fresh `Hook: Working`)* | `FailedClosed` (`seat_agent_exited`) via `pane process-info` *(runs before scroll; skipped if descendant agent PID or fresh `Hook: Working`)* | `FailedClosed` (`seat_agent_exited`) via `pane_current_command` *(runs before copy-mode; skipped if descendant agent PID or fresh `Hook: Working`)* | `FailedClosed` (`seat_agent_exited`) via PTY child inspection | N/A (direct adapter subprocess) |
 | **User scrolled up / copy-mode** | **Wakes** *(Rex `1.0.1` scroll offset is client-side, not server-observable)* | **Deferred (`scroll`)** when `pane.scroll.offset_from_bottom > 0` | **Deferred (`copy_mode`)** when `pane_in_mode=1` | **Wakes non-disruptively** — `Observer` viewports never hijack scroll/focus | N/A (no terminal viewport) |
-| **User typing in input box (`draft_wait`)** | **Deferred (`draft`)** via `OSC 7577` + `HarnessInputProfile` on `capture` tail (64 lines) | **Deferred (`draft`)** via `OSC 7577` + `HarnessInputProfile` on `pane read` (64 lines) | **Deferred (`draft`)** via `OSC 7577` + `HarnessInputProfile` on `capture-pane -p -e` | **Atomic `Deferred (`draft`)`** via `termd` input/OSC 7577 state | N/A (headless turn queue) |
-| **Agent busy / working** | **Deferred (`busy`)** via native `program_status` (OSC 7501 rev 0.4) → OSC → TUI spinners | **Deferred (`busy`)** via native `pane.agent_status` (`working`/`blocked`) → OSC → TUI spinners | **Deferred (`busy`)** via `OSC 7501 rev 0.4` → TUI spinners | **Deferred (`busy`)** via native `OSC 7501 rev 0.4` | Serialized per `(task_id, role, target_seat)` lane |
+| **User typing in input box (`draft_wait`)** | **Deferred (`draft`)** via `OSC 7577` + `HarnessInputProfile` on `capture` tail (64 lines) | **Deferred (`draft`)** via `OSC 7577` + `HarnessInputProfile` on `pane read` (64 lines) | **Deferred (`draft`)** via `OSC 7577` + `HarnessInputProfile` on `capture-pane -p -e -J` | **Atomic `Deferred (`draft`)`** via `termd` input/OSC 7577 state | N/A (headless turn queue) |
+| **Agent busy / working** | **Deferred (`busy`)** via authoritative `ACP`/`Hook` status first → `program_status` (OSC 7501 rev 0.4) → OSC → TUI spinners | **Deferred (`busy`)** via authoritative `ACP`/`Hook` status first → `pane.agent_status` → OSC → TUI spinners | **Deferred (`busy`)** via authoritative `ACP`/`Hook` status first → `OSC 7501 rev 0.4` → TUI spinners | **Deferred (`busy`)** via authoritative `ACP`/`Hook` → native `OSC 7501 rev 0.4` | Serialized per `(task_id, role, target_seat)` lane |
 | **Streaming output (no settled OSC/native signal)** | **Deferred (`streaming`)** via 2-sample `capture` diff (`250ms`) | **Deferred (`streaming`)** via 2-sample `pane read` diff (`250ms`) | **Deferred (`streaming`)** via 2-sample `capture-pane` diff (`250ms`) | Native VT activity tracking | Streaming `session/update` tracked over JSON-RPC |
 | **Interactive approval / picker modal** | **Deferred (`modal`)** (bottom-anchored dialog check) | **Deferred (`modal`)** (bottom-anchored dialog check) | **Deferred (`modal`)** (bottom-anchored dialog check) | **Deferred (`modal`)** / `OSC 7501 blocked` | Bridged to live Orbit Decision Card (`supervised` / `workspace_auto` / `fail_closed`) |
 | **Password / no-echo prompt** | **`FailedClosed` (`seat_password_prompt`)** via `input_mode` (`echo=false && canonical=true`) → Decision Card | Not natively exposed (falls back to heuristics / stability) | Not natively exposed (falls back to heuristics / stability) | **`FailedClosed` (`seat_password_prompt`)** via PTY termios | N/A |
 | **Under `orbit wake --force`** | Skips `draft`/`busy`/`modal`/`streaming`; **enforces** `seat_offline`, `seat_agent_exited`, `seat_password_prompt` | Skips `scroll`/`draft`/`busy`/`modal`/`streaming`; **enforces** `seat_offline`, `seat_agent_exited` | Skips `draft`/`busy`/`modal`/`streaming`; **enforces** `copy_mode`, `seat_offline`, `seat_agent_exited` | Skips soft deferrals; **enforces** fail-closed guards | Bypasses defer backoff; enforces policy & seat liveness |
-| **Text injection & submit** | `rex send -s <B> -b <B> -- <prompt>` + `150ms` + `rex send-key ... enter` + `250ms` verify-once | `herdr pane send-text <P> <prompt>` *(no `--`)* + `250ms` + `pane send-keys <P> enter` + `250ms` verify-once | `tmux send-keys -t <P> -l <prompt>` + `150ms` + `send-keys Enter` + `250ms` verify-once | Native protocol `inject_wake` + ACK | JSON-RPC `session/prompt` |
+| **Text injection & submit** | `rex send -s <B> -b <B> -- <prompt>` + `150ms` + `rex send-key ... enter` + `250ms` verify *(up to 3 Enter retries on Codex without retyping)* | `herdr pane send-text <P> <prompt>` *(no `--`)* + `250ms` + `pane send-keys <P> enter` + `250ms` verify *(up to 3 Enter retries on Codex without retyping)* | `tmux send-keys -t <P> -l <prompt>` + `150ms` + `send-keys Enter` + `250ms` verify *(up to 3 Enter retries on Codex without retyping)* | Native protocol `inject_wake` + ACK | JSON-RPC `session/prompt` |
 
 ---
 
@@ -127,7 +130,7 @@ Every interactive transport evaluates fail-closed guards **before** soft deferra
 
 1. **Handle & server reachability:** Missing/invalid handle or unreachable server/pane → `FailedClosed` (`*_missing`, `*_unavailable`, `*_unreachable`).
 2. **Process liveness:** Dead pane / exited child → `FailedClosed` (`seat_offline`).
-3. **Bare-shell exit guard:** If the bound seat declares a known interactive agent harness (`pi`, `antigravity`/`agy`, `claude`/`claude-code`, `codex`, `gemini`, `opencode`, `cursor`, `goose`, `amp`, `cline`, `kimi-code`, `qwen-code`) and the foreground command has dropped back to a bare shell (`sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `csh`, `tcsh`, `nu`, `pwsh`) → `FailedClosed` (`seat_agent_exited`). Intentional shell seats (`harness: None`) are still allowed.
+3. **Bare-shell exit guard:** If the bound seat declares a known interactive agent harness (`pi`, `antigravity`/`agy`, `claude`/`claude-code`, `codex`, `gemini`, `opencode`, `cursor`, `goose`, `amp`, `cline`, `kimi-code`, `qwen-code`) and the foreground command has dropped back to a bare shell (`sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `csh`, `tcsh`, `nu`, `pwsh`, `powershell`, with or without `.exe`) — **and** neither process ancestry/descendants (`rex` ancestors, Unix `tmux`/`herdr` child-agent lookup) nor a fresh authoritative `Hook`/`ACP` `Working` report indicates an active shell tool call — → `FailedClosed` (`seat_agent_exited`). Intentional shell seats (`harness: None`) are still allowed.
 4. **No-echo password prompt (`rex_block`):** `echo == false && canonical == true` → immediate `FailedClosed` (`seat_password_prompt`) Decision Card so a hidden password prompt never silently defers forever.
 
 ### 4.2 Input-Box Detection (`OSC 7577` + `HarnessInputProfile`)
@@ -138,8 +141,8 @@ Draft detection follows strict precedence to minimize false positives:
    - `draft=1` / `draft=true` / `draft=dirty` → `Deferred (draft)`.
    - `draft=0` / `draft=false` / `draft=empty` (with `last_osc_code == Some(7577)`) → skips text heuristics (`has_explicit_empty_draft()`). Reset on `OSC 133;A`.
 2. **Harness-specific `HarnessInputProfile` table** (keyed by `session.harness`):
-   - `pi`: bordered `─── / │` input box (ignoring Pi's model/thinking status row) + `pi> `, `❯ `, `> `.
-   - `antigravity` / `agy`: bordered box + `> `, `❯ `, `orbit> `.
+   - `pi` checks both the bordered editor and the default divider-only box. It scans upward to the preceding divider even for tall drafts over 14 lines, recognizes overflow markers such as `↑ 6 more` and `↓ 10 more`, and ignores the model status row. An empty box is idle.
+   - `antigravity` / `agy` treats dim hints and mode labels such as `> Plan mode: read-only planning (shift+tab to cycle)` as idle placeholders. Typed text such as `> please review this diff` defers delivery.
    - `claude-code`: unbordered `❯ `, `> `, `claude> ` *(ignores `$ ` shell snippets in prose)*.
    - `codex`: unbordered `› `, `❯ `, `> `, `codex> `.
    - `shell`: unbordered `$ `, `% `, `# `, `❯ `, `> `.
@@ -280,52 +283,25 @@ Per-seat volatile runtime state is written atomically to
 
 ### 8.2 Wake Handshake State Machine
 
-```text
-Pending ──dispatch──▶ Delivered ──agent hook Working/Blocked──▶ Working (acked) ──▶ Idle
-   │                       │
-   │                       └─ no ack within ORBIT_WAKE_ACK_GRACE_SECS ─▶ unacked warning
-   └─ superseded/coalesced ─▶ Superseded (0 bytes injected)
-```
+Orbit coalesces pending wakes per task and seat. On delivery it records `pending_ack_ticket_id`, `delivered_at_ms` and the current event ID. A later handoff by that seat can acknowledge delivery.
 
-- **`Pending`:** queued in `.orbit/inbox/<role>.jsonl` / the effect WAL; coalesced per
-  `(task_id, target_role, target_seat)`.
-- **`Delivered`:** the transport injected the single-line wake prompt and recorded
-  `pending_ack_ticket_id` / `delivered_at_ms`.
-- **`Working` (acked):** the agent's next hook `Working` (or `Blocked`) report clears `unacked`
-  and records `acked_ticket_id`. `Idle` / `stop` / `SessionEnd` / `compact` reports do **not**
-  acknowledge a pending wake (the `unacked` guard stays active).
-- **`Idle`:** verified idle (from ACP, hook, or probe) is never overridden to `Working` merely
-  because `state.md` says `State: running`; a queued wake dispatches immediately on `idle`.
-- **`unacked` warning:** if a delivered wake is not acked within `ORBIT_WAKE_ACK_GRACE_SECS`
-  (default `20`s), the seat is surfaced as `[unacked wake]` in TUI / CLI and **no duplicate
-  prompt is injected** (idempotent delivery).
+When a wake arrives during an active turn (`queued_turn`), `ack_wait_for_idle` stays true. The current turn’s heartbeats cannot acknowledge it. The first `idle` starts the grace period. A new `working` or `blocked` transition acknowledges the wake. Idle, stop and compact reports alone never acknowledge it.
+
+After `ORBIT_WAKE_ACK_GRACE_SECS` (default 20 seconds), an outstanding wake shows `[unacked wake]`. Orbit does not send another copy. An idle owner can still become `stalled`.
 
 ### 8.3 Crash Detection & Bare-Shell Guard
 
-- The watchdog tracks the agent PID reported by hooks plus transport foreground process info.
-- If the agent process dies (`kill -9`, crash exit) or a known harness seat drops back to a bare
-  shell (`zsh` / `bash` / `fish` / `sh`), the seat transitions to `crashed` /
-  `seat_agent_exited` and the wake lane fails closed into a Decision Card — never auto-retried.
-- A clean interactive `SessionEnd` / `quit`, a fresh process start, or a rebind (`--replace`) is
-  **not** a crash; binding `--replace` with the same session resets stale `crashed` state and
-  dead PIDs.
-- **In-place reopened-agent recovery:** if an interactive agent (`rex_block` / `herdr_pane` /
-  `tmux_pane`) is quit (`exited`) and later reopened inside the exact same bound pane, both
-  strong-handle hook reports (`orbit hook report`) and the `orbitd` watchdog automatically
-  refresh the seat's live PID in `.orbit/sessions.json` (zero `board_revision` churn) and
-  recover `.orbit/seat-status/` back to `idle` without requiring `/bind-task --replace`. Bare
-  shells (`zsh` / `bash`) and unrelated commands (`vim`, etc.) never trigger false recovery.
+A shell tool can temporarily put `bash`, `sh` or PowerShell in the foreground. Rex checks process ancestors. On Unix, tmux and Herdr check for a matching agent below the pane shell. A fresh ACP or hook `working` observation also protects an active turn. A genuine return to a bare shell fails closed with `seat_agent_exited`.
+
+After an in-place restart, hooks refresh the live PID and working directory in `.orbit/sessions.json` without changing the task revision. The watchdog checks for a reopened agent before declaring a crash. Recovery dismisses pending `daemon:seat_crashed` cards for that seat only. Clean exits do not open crash cards.
 
 ### 8.4 Post-Compaction & Stalled-Owner Detection
 
-- `PreCompact` / `session_before_compact` keeps the seat in `working` with the `compact` marker;
-  `PostCompact` / `session.compacted` / post-compact `SessionStart` returns it to `idle` while
-  preserving the `compact` marker.
-- If the post-compact owner stays idle without resuming `working` for
-  `ORBIT_STALL_DEBOUNCE_SECS` (default `20`s), the watchdog marks it `stalled` with
-  `stalled after compact` (human-gated resume, **no auto-retry loop**). A fresh `working` turn
-  clears the marker.
-- Deferred wakes and manually bound `Idle` seats are never misclassified as stalled.
+Tool and turn heartbeats refresh active seats at a default interval of 12 seconds. ACP, hook and probe observations expire after 600 seconds across the CLI, TUI and daemon. Daemon crash and stall states persist until recovery. Check `.orbit/daemon/hook-drops.log` for ambiguous or unmatched reports.
+
+`PostCompact` and `session.compacted` preserve a running turn. Pi reports `session_compact` with its current activity and uses `session_compact_failed` on failure. A later heartbeat clears the compact marker. If the owner stops after compaction and stays idle past `ORBIT_STALL_DEBOUNCE_SECS` (20 seconds by default), the watchdog can report `stalled after compact` without retrying. Manual seats and deferred wakes are excluded.
+
+Pi reports UI and headless roots and filters child agents. Codex `SessionEnd` signals clean exit. Codex and Claude Code `PostToolUse` immediately clear permission blocks. Claude `Notification` distinguishes permission and elicitation prompts from idle and informational messages.
 
 ### 8.5 `pane_too_small` & Defer Reason Priority
 

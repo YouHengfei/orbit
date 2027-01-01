@@ -647,8 +647,8 @@ pub(crate) enum Commands {
         /// Release tag to fetch online (e.g. v0.3.6; defaults to latest when --source-dir is omitted)
         #[arg(long)]
         version: Option<String>,
-        /// Include pre-release builds (developer opt-in; ignored when --version is explicit)
-        #[arg(long, hide = true)]
+        /// Include pre-release builds (e.g. v0.3.7-rc.4). Ignored for an explicit version tag.
+        #[arg(long)]
         pre: bool,
         /// GitHub repository for online release downloads (defaults to ORBIT_RELEASE_REPO or orbit-harness/orbit)
         #[arg(long)]

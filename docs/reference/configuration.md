@@ -80,6 +80,17 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
 - **`enable_agent_hooks`**: Default `true` (`false` via `orbit install --global --no-hooks`, preserved across `orbit update` and `--refresh`). Installs non-destructive seat-status hook/extension adapters for the selected `harnesses` (`antigravity`, `pi`, `codex`, `claude-code`, `opencode`) without touching existing user/Herdr/Orca hooks or `~/.codex/config.toml`; removed cleanly by `orbit uninstall` and inspected read-only by `orbit doctor`.
 - **Legacy `enable_local_index`**: Removed together with the SQLite query cache. Older `settings.json` files that still contain it load cleanly (the key is ignored) and the next save omits it.
 
+### Runtime telemetry
+
+| Setting | Default | Effect |
+|---|---|---|
+| `ORBIT_SEAT_STATUS_STALE_SECS` | 600 | Maximum age in seconds of ACP, hook and probe observations. Daemon crash and stall states persist until recovery. |
+| `ORBIT_HOOK_HEARTBEAT_SECS` | 12 | Minimum interval in seconds between redundant working heartbeats in `orbit hook report`. State changes bypass the throttle. |
+| `ORBIT_HOOK_DEBUG_LOG` | unset | Optional file for a copy of dropped hook diagnostics, including failures to resolve the workspace. |
+| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi base directory for install, doctor and uninstall. Orbit expands a leading `~/` and uses `extensions/orbit-seat-status.ts`. |
+
+Orbit records unmatched and ambiguous reports in `.orbit/daemon/hook-drops.log`. The file resets before a write would exceed 64 KiB. Check the reason, pane handles, agent session ID, PID and working directory when diagnosing routing. These fields may identify local sessions.
+
 ---
 
 ## Per-repository configuration & state (`<repo>/.orbit/`)

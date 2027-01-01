@@ -395,6 +395,32 @@ pub(crate) fn print_update_text_report(report: &UpdateGlobalReport, is_zh: bool)
         report.target_version,
         sha_short
     );
+    for root in &report.restarted_daemons {
+        if is_zh {
+            println!("  已重启 orbitd：{root}");
+        } else {
+            println!("  Restarted orbitd for {root}");
+        }
+    }
+    for hint in &report.hook_reload_hints {
+        let text = if is_zh {
+            match hint.split_once(':').map(|(name, _)| name) {
+                Some("Pi") => "Pi：运行 /reload 或重启 Pi 以加载 orbit-seat-status.ts",
+                Some("Antigravity") => {
+                    "Antigravity：重启会话或运行 /skills reload 以加载 hooks.json"
+                }
+                Some("Codex CLI") => "Codex CLI：重启会话。如需确认信任，请运行 /hooks",
+                Some("Claude Code") => {
+                    "Claude Code：重启会话以加载 ~/.claude/settings.json 中的钩子"
+                }
+                Some("OpenCode") => "OpenCode：重启会话以加载 orbit-seat-status.js",
+                _ => hint.as_str(),
+            }
+        } else {
+            hint.as_str()
+        };
+        println!("  {text}");
+    }
     if is_zh {
         println!("  二进制：  {}", report.binary_path);
         println!("  已刷新技能：{}", report.refreshed_skills.join(", "));

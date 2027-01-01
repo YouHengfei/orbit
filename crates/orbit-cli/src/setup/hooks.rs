@@ -32,20 +32,30 @@ pub(crate) const OPENCODE_PLUGIN_TEMPLATE: &str =
 pub(crate) const HOOK_HARNESSES: &[&str] =
     &["antigravity", "pi", "codex", "claude-code", "opencode"];
 
-const ANTIGRAVITY_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "Stop"];
+const ANTIGRAVITY_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "PreToolUse", "Stop"];
 const CODEX_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
     "PermissionRequest",
     "Interrupt",
     "PreCompact",
     "PostCompact",
     "Stop",
+    "SessionEnd",
 ];
-const CLAUDE_CODE_MATCHER_EVENTS: &[&str] = &["PermissionRequest", "Notification"];
+const CLAUDE_CODE_MATCHER_EVENTS: &[&str] = &[
+    "PermissionRequest",
+    "Notification",
+    "PreToolUse",
+    "PostToolUse",
+];
 const CLAUDE_CODE_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
     "PermissionRequest",
     "Notification",
     "PreCompact",
@@ -106,6 +116,25 @@ fn shell_quote(raw: &str) -> String {
 
 /// Command string installed into shared JSON hook arrays (codex / claude-code / antigravity).
 pub(crate) fn hook_command(harness: &str, orbit_bin: &Path) -> String {
+    hook_command_for_platform(harness, orbit_bin, cfg!(windows))
+}
+
+pub(crate) fn hook_command_for_platform(
+    harness: &str,
+    orbit_bin: &Path,
+    is_windows: bool,
+) -> String {
+    if is_windows {
+        let fallback = if harness == "antigravity" {
+            "echo {}"
+        } else {
+            "ver >NUL"
+        };
+        return format!(
+            "\"{}\" hook report --harness {harness} 2>NUL || {fallback}",
+            orbit_bin.display()
+        );
+    }
     let bin = shell_quote(&orbit_bin.display().to_string());
     match harness {
         "antigravity" => format!(
@@ -130,16 +159,33 @@ fn shared_json_path(paths: &OrbitGlobalPaths, harness: &str) -> Option<PathBuf> 
     }
 }
 
-fn managed_file_path(paths: &OrbitGlobalPaths, harness: &str) -> Option<PathBuf> {
+fn pi_agent_dir() -> Option<String> {
+    // Unit tests pass explicit overrides so they cannot modify a user's Pi install.
+    if cfg!(test) {
+        None
+    } else {
+        std::env::var("PI_CODING_AGENT_DIR").ok()
+    }
+}
+
+fn managed_file_path_with_pi_dir(
+    paths: &OrbitGlobalPaths,
+    harness: &str,
+    pi_dir: Option<&str>,
+) -> Option<PathBuf> {
     match harness {
-        "pi" => Some(
-            paths
-                .home_dir
-                .join(".pi")
-                .join("agent")
-                .join("extensions")
-                .join("orbit-seat-status.ts"),
-        ),
+        "pi" => {
+            let dir = match pi_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+                Some("~") => paths.home_dir.clone(),
+                Some(dir) => dir
+                    .strip_prefix("~/")
+                    .or_else(|| dir.strip_prefix("~\\"))
+                    .map(|rel| paths.home_dir.join(rel))
+                    .unwrap_or_else(|| PathBuf::from(dir)),
+                None => paths.home_dir.join(".pi/agent"),
+            };
+            Some(dir.join("extensions/orbit-seat-status.ts"))
+        }
         "opencode" => Some(
             paths
                 .home_dir
@@ -353,9 +399,14 @@ fn upsert_antigravity_hooks_json(
     let before = Value::Object(root.clone());
     let mut entry = Map::new();
     for event in ANTIGRAVITY_EVENTS {
+        let hooks = json!([{"type":"command","command":command,"timeout":10}]);
         entry.insert(
             (*event).to_string(),
-            json!([{"type": "command", "command": command, "timeout": 10}]),
+            if *event == "PreToolUse" {
+                json!([{"matcher":"*","hooks":hooks}])
+            } else {
+                hooks
+            },
         );
     }
     root.insert("orbit-seat-status".to_string(), Value::Object(entry));
@@ -474,6 +525,15 @@ pub(crate) fn install_hooks(
     harnesses: &[String],
     dry_run: bool,
 ) -> HookInstallOutcome {
+    install_hooks_with_pi_dir(paths, harnesses, dry_run, pi_agent_dir().as_deref())
+}
+
+fn install_hooks_with_pi_dir(
+    paths: &OrbitGlobalPaths,
+    harnesses: &[String],
+    dry_run: bool,
+    pi_dir: Option<&str>,
+) -> HookInstallOutcome {
     let mut outcome = HookInstallOutcome::default();
     let orbit_bin = paths.installed_binary_path();
     let mut seen = BTreeSet::new();
@@ -507,7 +567,7 @@ pub(crate) fn install_hooks(
                 }
             }
             "pi" | "opencode" => {
-                let Some(path) = managed_file_path(paths, &harness) else {
+                let Some(path) = managed_file_path_with_pi_dir(paths, &harness, pi_dir) else {
                     continue;
                 };
                 let template = if harness == "pi" {
@@ -662,6 +722,14 @@ fn remove_managed_file(path: &Path, dry_run: bool, warnings: &mut Vec<String>) -
 
 /// Remove ONLY Orbit-owned hook entries / managed files across all five harnesses.
 pub(crate) fn uninstall_hooks(paths: &OrbitGlobalPaths, dry_run: bool) -> HookUninstallOutcome {
+    uninstall_hooks_with_pi_dir(paths, dry_run, pi_agent_dir().as_deref())
+}
+
+fn uninstall_hooks_with_pi_dir(
+    paths: &OrbitGlobalPaths,
+    dry_run: bool,
+    pi_dir: Option<&str>,
+) -> HookUninstallOutcome {
     let mut outcome = HookUninstallOutcome::default();
     for harness in HOOK_HARNESSES {
         if let Some(path) = shared_json_path(paths, harness) {
@@ -677,7 +745,7 @@ pub(crate) fn uninstall_hooks(paths: &OrbitGlobalPaths, dry_run: bool) -> HookUn
                     outcome.updated_paths.push(path.display().to_string());
                 }
             }
-        } else if let Some(path) = managed_file_path(paths, harness)
+        } else if let Some(path) = managed_file_path_with_pi_dir(paths, harness, pi_dir)
             && remove_managed_file(&path, dry_run, &mut outcome.warnings)
         {
             outcome.removed_paths.push(path.display().to_string());
@@ -799,6 +867,14 @@ pub(crate) fn diagnose_hooks(
     paths: &OrbitGlobalPaths,
     configured: &[String],
 ) -> (Vec<HarnessHookHealth>, Vec<String>) {
+    diagnose_hooks_with_pi_dir(paths, configured, pi_agent_dir().as_deref())
+}
+
+fn diagnose_hooks_with_pi_dir(
+    paths: &OrbitGlobalPaths,
+    configured: &[String],
+    pi_dir: Option<&str>,
+) -> (Vec<HarnessHookHealth>, Vec<String>) {
     let mut health = Vec::new();
     let mut warnings = Vec::new();
     let mut seen = BTreeSet::new();
@@ -816,7 +892,7 @@ pub(crate) fn diagnose_hooks(
                 harness == "antigravity",
                 &mut warnings,
             )
-        } else if let Some(path) = managed_file_path(paths, &harness) {
+        } else if let Some(path) = managed_file_path_with_pi_dir(paths, &harness, pi_dir) {
             inspect_managed_file(&path, &harness)
         } else {
             continue;
@@ -1051,11 +1127,18 @@ mod tests {
         let installed: Value = serde_json::from_str(&fs::read_to_string(&agy).unwrap()).unwrap();
         assert_eq!(installed["herdr-hooks"], json!({"Stop": ["h"]}));
         assert_eq!(installed["orca"], json!(true));
+        let group = &installed["orbit-seat-status"]["PreToolUse"][0];
+        assert_eq!(group["matcher"], "*");
+        assert_eq!(group["hooks"], installed["orbit-seat-status"]["Stop"]);
         let cmd = installed["orbit-seat-status"]["Stop"][0]["command"]
             .as_str()
             .unwrap();
         assert!(cmd.contains("orbit hook report --harness antigravity"));
-        assert!(cmd.contains("printf '{}'"));
+        assert!(cmd.contains(if cfg!(windows) {
+            "echo {}"
+        } else {
+            "printf '{}'"
+        }));
         let _ = uninstall_hooks(&paths, false);
         let restored: Value = serde_json::from_str(&fs::read_to_string(&agy).unwrap()).unwrap();
         assert_eq!(
@@ -1075,6 +1158,77 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&pi).unwrap(), "// user file\n");
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn pi_custom_directory_round_trip() {
+        let home = temp_home("custom-pi");
+        let paths = paths_for(&home);
+        let pi = ["pi".to_owned()];
+        let custom = home.join("custom-pi");
+        let file = custom.join("extensions/orbit-seat-status.ts");
+        assert_eq!(
+            managed_file_path_with_pi_dir(&paths, "pi", custom.to_str()),
+            Some(file.clone())
+        );
+        assert_eq!(
+            managed_file_path_with_pi_dir(&paths, "pi", Some(" ")),
+            Some(home.join(".pi/agent/extensions/orbit-seat-status.ts"))
+        );
+        let dir = Some("~/custom-pi");
+        assert!(
+            install_hooks_with_pi_dir(&paths, &pi, false, dir)
+                .warnings
+                .is_empty()
+        );
+        assert!(file.is_file());
+        assert_eq!(
+            diagnose_hooks_with_pi_dir(&paths, &pi, dir).0[0].status,
+            "installed"
+        );
+        assert!(
+            uninstall_hooks_with_pi_dir(&paths, false, dir)
+                .warnings
+                .is_empty()
+        );
+        assert!(!file.exists());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn platform_commands_and_event_catalog() {
+        let catalog: Value =
+            serde_json::from_str(include_str!("../../../../orbit/adapters/harnesses.json"))
+                .unwrap();
+        for h in ["codex", "claude-code", "antigravity"] {
+            assert_eq!(
+                catalog["harnesses"][h]["hook_adapter"]["events"],
+                json!(shared_events(h))
+            );
+            let path = Path::new(r"C:\Program Files\Orbit\orbit.exe");
+            for windows in [true, false] {
+                let cmd = hook_command_for_platform(h, path, windows);
+                if windows {
+                    assert!(cmd.starts_with(r#""C:\Program Files\Orbit\orbit.exe" hook report"#));
+                    assert!(
+                        !cmd.contains('\'') && !cmd.contains("$PPID") && !cmd.contains("/dev/null")
+                    );
+                    assert!(cmd.ends_with(if h == "antigravity" {
+                        "2>NUL || echo {}"
+                    } else {
+                        "2>NUL || ver >NUL"
+                    }));
+                } else {
+                    assert!(cmd.contains("$PPID"));
+                }
+                assert!(value_contains_marker(&json!(cmd), &marker_for(h)));
+            }
+        }
+        assert!(CODEX_EVENTS.contains(&"PostToolUse") && CODEX_EVENTS.contains(&"SessionEnd"));
+        assert!(
+            CLAUDE_CODE_EVENTS.contains(&"PostToolUse")
+                && CLAUDE_CODE_MATCHER_EVENTS.contains(&"PostToolUse")
+        );
     }
 
     #[test]

@@ -575,6 +575,109 @@ pub fn refresh_seat_pid(
     harness: Option<&str>,
     timeout_secs: f64,
 ) -> Result<bool, OrbitError> {
+    refresh_seat_runtime(
+        root,
+        task_id,
+        seat_key,
+        session_id,
+        Some(new_pid),
+        None,
+        harness,
+        timeout_secs,
+    )
+}
+
+fn process_cmdline(pid: u32) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!line.is_empty()).then_some(line)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+fn cmd_basename(cmdline: &str) -> &str {
+    let token = cmdline.split_whitespace().next().unwrap_or("");
+    let base = token
+        .trim_start_matches('-')
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base)
+}
+
+fn is_bare_shell_cmdline(cmdline: &str) -> bool {
+    matches!(
+        cmd_basename(cmdline).to_ascii_lowercase().as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "nu"
+            | "pwsh"
+            | "powershell"
+    )
+}
+
+fn is_shared_daemon_cmdline(cmdline: &str) -> bool {
+    let lower = cmdline.to_ascii_lowercase();
+    lower.contains("app-server-daemon")
+        || lower.contains("app-server-daem")
+        || (cmd_basename(cmdline).eq_ignore_ascii_case("codex")
+            && (lower.contains(" app-server") || lower.contains("--managed-daemon")))
+}
+
+fn preserve_pane_pid(old_cmdline: &str, new_cmdline: &str) -> bool {
+    is_shared_daemon_cmdline(new_cmdline) && !is_bare_shell_cmdline(old_cmdline)
+}
+
+/// Returns true when `new_pid` belongs to a shared background harness daemon (such as
+/// Codex's `app-server-daemon`) while `old_pid` is still a live non-shell pane process.
+pub fn should_preserve_pane_pid(
+    old_pid: Option<u32>,
+    new_pid: Option<u32>,
+    host: Option<&str>,
+) -> bool {
+    let (Some(old), Some(new)) = (old_pid, new_pid) else {
+        return false;
+    };
+    if old == new || evaluate_pid_liveness(Some(old), host) != LivenessState::Live {
+        return false;
+    }
+    process_cmdline(new).is_some_and(|new_cmd| {
+        is_shared_daemon_cmdline(&new_cmd)
+            && process_cmdline(old).is_some_and(|old_cmd| preserve_pane_pid(&old_cmd, &new_cmd))
+    })
+}
+
+/// Refresh volatile binding metadata without writing the task board.
+#[allow(clippy::too_many_arguments)]
+pub fn refresh_seat_runtime(
+    root: &Path,
+    task_id: &str,
+    seat_key: &str,
+    session_id: &str,
+    new_pid: Option<u32>,
+    new_cwd: Option<&str>,
+    harness: Option<&str>,
+    timeout_secs: f64,
+) -> Result<bool, OrbitError> {
     let canonical = validate_canonical_root(root)?;
     check_task(task_id)?;
     let parsed_key = SeatKey::parse(seat_key)?;
@@ -588,21 +691,28 @@ pub fn refresh_seat_pid(
     }) else {
         return Ok(false);
     };
-    if evaluate_pid_liveness(Some(new_pid), rec.host.as_deref()) != LivenessState::Live {
-        return Ok(false);
+    let before = rec.clone();
+    if let Some(cwd) = new_cwd.filter(|cwd| !cwd.trim().is_empty()) {
+        rec.cwd = Some(cwd.to_owned());
     }
-    let clean_harness = harness
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let harness_will_fill = rec.harness.is_none() && clean_harness.is_some();
-    if rec.pid == Some(new_pid) && rec.liveness == LivenessState::Live && !harness_will_fill {
-        return Ok(false);
+    if let Some(pid) = new_pid
+        .filter(|p| evaluate_pid_liveness(Some(*p), rec.host.as_deref()) == LivenessState::Live)
+    {
+        if rec.pid != Some(pid)
+            && !should_preserve_pane_pid(rec.pid, Some(pid), rec.host.as_deref())
+        {
+            rec.pid = Some(pid);
+        }
+        rec.liveness = LivenessState::Live;
     }
-    rec.pid = Some(new_pid);
-    rec.liveness = LivenessState::Live;
     if rec.harness.is_none() {
-        rec.harness = clean_harness;
+        rec.harness = harness
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned);
+    }
+    if *rec == before {
+        return Ok(false);
     }
     rec.updated_at = now_board_timestamp();
     sessions_file.recompute_revision()?;
@@ -1085,6 +1195,20 @@ pub fn write_scopes_overlap(scope_a: &str, scope_b: &str) -> Vec<(String, String
 mod workspace_tests {
     use super::*;
     use crate::storage::CreateTaskRequest;
+
+    #[test]
+    fn shared_daemon_does_not_replace_live_pane_agent() {
+        let codex_daemon = "/Users/dev/.codex/packages/app-server-daemon/releases/0.180.0-aarch64-apple-darwin/bin/codex app-server --listen unix:// --managed-daemon";
+        assert!(preserve_pane_pid("codex", "app-server-daemon"));
+        assert!(preserve_pane_pid("codex", codex_daemon));
+        assert!(preserve_pane_pid(
+            "/opt/homebrew/bin/codex",
+            "codex app-server --listen unix://"
+        ));
+        assert!(!preserve_pane_pid("-zsh", codex_daemon));
+        assert!(!preserve_pane_pid("powershell.exe", codex_daemon));
+        assert!(!preserve_pane_pid("node", "pi"));
+    }
 
     #[test]
     fn write_scopes_overlap_detects_nested_globs_and_allows_disjoint_crates() {
