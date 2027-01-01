@@ -4,6 +4,31 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.7-rc.4] - 2027-01-01
+
+Pre-release candidate resolving all 8 dogfooding audit bugs reported in Issue #48 (PR #49), plus Pi long-draft protection and Antigravity 1.6.6 placeholder detection:
+
+### Fixed
+- **Mid-Turn Heartbeats, Compaction Preservation & Unified 600s TTL (`orbit-core`, `orbit-cli`, `orbit-tui`, `orbitd`):**
+  - Added 12s throttled mid-turn heartbeats across all 5 harnesses (`turn_start`/`tool_execution_start` on Pi, `tool.execute.before` on OpenCode, `PreToolUse` on Antigravity/Codex/Claude Code) with pre-lock heartbeat throttling (`ORBIT_HOOK_HEARTBEAT_SECS`).
+  - Added Pi `session_compact` / `session_compact_failed`, preserved active `Working` turns across mid-turn `PostCompact` / `session.compacted`, and unified `DEFAULT_SEAT_STATUS_STALE_SECS` (`600`s) across `orbit-tui`, `orbit seats`, and `orbit daemon status` (keeping recently delivered `[unacked wake]` badges visible on long-idle seats via `is_unacked_fresh`).
+- **`queued_turn` Wake Handshake, Delivery Fence & Stall Detection (`orbit-core`, `orbitd`):**
+  - Added `ack_wait_for_idle` so wakes delivered mid-turn wait for the next `Idle` before starting grace/ack matching, anchored `delivered_at_ms = started.min(now)`, fenced delivery against fresh `head_event_id` with compaction-safe `acted()` fallback, and unblocked `Stalled` detection on unacked idle owners.
+- **Live `sessions.json` `pid`/`cwd` Sync & `tmux` Child Agent PID Resolution (`orbit-core`, `orbit-cli`, `orbitd`):**
+  - Added `refresh_seat_runtime` (zero `board_revision` churn) with untruncated `ps -ww` Codex `app-server-daemon` preservation, and Unix `ps -ww` descendant harness PID lookup so `tmux` panes resolve the real agent PID instead of `#{pane_pid}`.
+- **Bare-Shell Tool-Call Guards, `powershell`, Crash-Card Auto-Dismiss & Anti-Flash (`orbitd`):**
+  - Protected active shell tool calls (`bash`/`sh`/`powershell`/`.exe`) from false `seat_agent_exited` / `crashed` via Rex process ancestors, Unix descendant agent lookup (`tmux`/`herdr`), and fresh authoritative `Working` hooks.
+  - Auto-dismissed seat-scoped `daemon:seat_crashed` Decision Cards on in-place recovery and eliminated 1-tick stale-PID crash flashes during fast restarts.
+- **Hook Routing, Adapter Coverage & Windows Compatibility (`orbit-cli`, `orbit/adapters/`):**
+  - Added Rank-3 `agent_session_id` seat-status lookup, bounded 64 KiB `.orbit/daemon/hook-drops.log` (+ `ORBIT_HOOK_DEBUG_LOG`), Claude `Notification` type filtering, `PostToolUse` immediate unblock on Codex & Claude Code, Codex `SessionEnd`, Pi/OpenCode `--handle` forwarding + `handles()` variant/env expansion, module-scoped Pi headless-vs-subagent guard, `PI_CODING_AGENT_DIR` support, and Windows-safe hook commands (`2>NUL`, no POSIX `$PPID`).
+- **Pi Long/Overflow/Divider-Only Drafts & Antigravity 1.6.6 Mode Placeholders (`orbitd`):**
+  - Recognized Pi's default divider-only input box, overflow dividers (`↑ N more` / `↓ N more`), and tall (>14-line) drafts in `osc.rs`, plus Antigravity 1.6.6 empty-prompt mode placeholders (`> Auto mode: ... (shift+tab to cycle)`).
+- **`orbit doctor`, `orbit update`, and `orbitd` Lifecycle (`orbit-cli`, `orbitd`):**
+  - Made `orbit doctor` exit `1` (`ok: false`) when enabled hooks are `missing`/`invalid`/`unmanaged` or Codex has `hooks = false` (respecting `--no-hooks`).
+  - Added SemVer 2.0.0 downgrade protection to `orbit update` (refuses silent `0.3.7-rc.4 -> 0.3.6` downgrades unless `--version`/`--force`), unhid `--pre`, added `orbit daemon start`/`status` version-mismatch warnings & `ps`-verified auto-restart, and added post-update restart of running registered daemons + EN/ZH hook reload hints.
+  - Preserved `:slot` `seat_key` in deferred wakes (`EffectRecord`, `DeferredWakeSummary`) and surfaced nonzero `unacked`/`crashed`/`stalled` text counts in `orbit daemon status`.
+- **Docs (`docs/`):** Updated EN + ZH `wake-up` (including `orbitd` scheduler/watchdog behavior), `harnesses`, `cli`, `configuration`, and `update-uninstall` guides.
+
 ## [0.3.7-rc.3] - 2026-12-30
 
 Pre-release candidate completing the unified role runtime state, closed-loop wake handshake, crash/stall watchdog, and non-destructive agent hook adapters across 5 harnesses (Issue #45, PR #46):
