@@ -90,12 +90,15 @@ orbit handoff / orbit wake
 2. **注入前守卫：** `orbitd` 在探测终端前会检查任务是否已终态，以及当 `!ticket.force` 时，通过精确的 `origin_event_id` 检查 `events.jsonl` 中目标席位是否已在原事件之后提交了新的 `Handoff` 并将 `task.next` 移交给他人；命中则直接标为 `Superseded`。
 3. **原子 `InFlight` 锁检查：** 在异步 `check_readiness()` 完成后、真正写入终端前，通过 `try_transition_to_in_flight()` 在 `AdvisoryLock` 下二次确认未被并发 `handoff` 标为 `Superseded`，确保零误注入。
 
-### 2.4 重试退避与崩溃恢复
+### 2.4 重试退避、后台看门狗与崩溃恢复
 
 - **Deferred 重试节奏：**
   - **首次重试：** `400ms`（可通过 `ORBIT_DEFER_FIRST_RETRY_MS` 调整，范围 `25..=2000ms`），短任务体感更快。
   - **第 2 次及以后：** 指数退避 `1s → 2s → 4s → 5s`（`ORBIT_DEFER_BACKOFF_BASE_MS`，默认 `1000ms`，封顶 `5000ms`）。
-- **实时可见性：** 延后状态（原因标签 + 距下次重试倒计时）会实时展示在 `orbit daemon status`、`orbit tui` **Board** 席位行（`[deferred (draft) · retry in 2s]`）以及 **Live** 顶栏的跨角色提示（`⏳ Wake deferred:`）。
+  - **空闲即刻唤醒（Wake-on-Idle）：** 若唤醒工单正在退避等待期间，权威 `Hook` 或 `ACP` 上报该席位转为 `Idle`，`orbitd` 会直接跳过剩余退避时间，在下一轮轮询立即投递。
+- **零膨胀实时延后：** 同一工单仅首次 `Deferred` 追加写入 `.orbit/daemon/effects.jsonl`，后续重试仅原地更新 `.orbit/seat-status/<task_id>/<seat_key>.json` 中的 `next_retry_at_ms`、`consecutive_defers` 与 `reason`，避免 WAL 无限膨胀。
+- **实时可见性：** 延后状态（原因标签、`:slot` 席位键与距下次重试倒计时）会实时展示在 `orbit daemon status`、`orbit tui` **Board** 席位行（`[deferred (draft) · retry in 2s]`）以及 **Live** 顶栏的跨角色提示（`⏳ Wake deferred:`）。
+- **周期性后台看门狗：** 即使**没有任何收件箱流量**，`orbitd` 也会按 `ORBIT_WATCHDOG_INTERVAL_MS`（默认 `2000ms`）定期巡检所有活跃非终态任务——推进 `unacked` 确认超时、检测 `stalled after compact`、识别崩溃或退回裸 Shell 的 Agent、在同窗格重开后自动恢复，并自动关闭已恢复席位的 `daemon:seat_crashed` 决策卡。
 - **崩溃恢复：** 若 `orbitd` 在 `in_flight` 期间异常崩溃（如 `SIGKILL`），下次启动会自动将其收口为 `Unverifiable` 并生成 `stranded_effect` 决策卡，**绝不盲目重发**。
 
 ---
@@ -107,15 +110,15 @@ orbit handoff / orbit wake
 | **席位模型** | 交互式终端 | 交互式终端 | 交互式终端 | 交互式终端 | 无头 ACP |
 | **Handle 格式** | `rex://block:<uuid>[@<server>]` | `herdr://[<session>/]<pane_id>` | `%<pane_id>`（如 `%42`） | `termd://<term_id>` | `acp_session_id`（+ 可选 `cmd:...`） |
 | **窗格 / 进程已退出** | `FailedClosed`（`seat_offline`，`process.last_exit != null`） | `FailedClosed`（`seat_offline`，无前台进程且无 `shell_pid`） | `FailedClosed`（`seat_offline`，`pane_dead=1`） | `FailedClosed`（`seat_offline`，PTY holder 退出） | 适配器或会话不可达时 `FailedClosed` |
-| **Agent 退回裸 Shell** *（zsh/bash/fish/sh/pwsh）* | `FailedClosed`（`seat_agent_exited`，基于 `process.foreground`） | `FailedClosed`（`seat_agent_exited`，`pane process-info` 优先于滚屏检测） | `FailedClosed`（`seat_agent_exited`，`pane_current_command` 优先于 copy-mode） | `FailedClosed`（`seat_agent_exited`） | 不适用（直连适配器子进程） |
+| **Agent 退回裸 Shell** *（sh/bash/zsh/fish/pwsh/powershell）* | `FailedClosed`（`seat_agent_exited`，基于 `process.foreground`；*存在 Agent 祖先或新鲜 `Hook: Working` 时豁免*） | `FailedClosed`（`seat_agent_exited`，优先于滚屏检测；*存在子 Agent PID 或新鲜 `Hook: Working` 时豁免*） | `FailedClosed`（`seat_agent_exited`，优先于 copy-mode；*存在子 Agent PID 或新鲜 `Hook: Working` 时豁免*） | `FailedClosed`（`seat_agent_exited`） | 不适用（直连适配器子进程） |
 | **用户向上滚屏 / 进入 copy-mode** | **照常唤醒** *（Rex `1.0.1` 滚屏位置仅存于客户端，服务端不可观测）* | **延后（`scroll`）**（`pane.scroll.offset_from_bottom > 0`） | **延后（`copy_mode`）**（`pane_in_mode=1`） | **无打扰唤醒** — `Observer` 视口互不抢占滚屏与焦点 | 不适用（无终端视口） |
-| **用户在输入框正在打字（`draft_wait`）** | **延后（`draft`）**（`OSC 7577` + `HarnessInputProfile` 检测 `capture` 尾部 64 行） | **延后（`draft`）**（`OSC 7577` + `HarnessInputProfile` 检测 `pane read` 64 行） | **延后（`draft`）**（`OSC 7577` + `HarnessInputProfile` 检测 `capture-pane -p -e`） | **原子 `Deferred (draft)`**（基于 `termd` 输入/OSC 7577 状态） | 不适用（无头回合队列） |
-| **Agent 正在思考 / 执行工具** | **延后（`busy`）**（原生 `program_status` OSC 7501 → OSC → TUI 旋转指示器） | **延后（`busy`）**（原生 `pane.agent_status` `working`/`blocked` → OSC → TUI 指示器） | **延后（`busy`）**（`OSC 7501 rev 0.4` → TUI 指示器） | **延后（`busy`）**（原生 `OSC 7501 rev 0.4`） | 按 `(task_id, role, target_seat)` 通道串行调度 |
+| **用户在输入框正在打字（`draft_wait`）** | **延后（`draft`）**（`OSC 7577` + `HarnessInputProfile` 检测 `capture` 尾部 64 行） | **延后（`draft`）**（`OSC 7577` + `HarnessInputProfile` 检测 `pane read` 64 行） | **延后（`draft`）**（`OSC 7577` + `HarnessInputProfile` 检测 `capture-pane -p -e -J`） | **原子 `Deferred (draft)`**（基于 `termd` 输入/OSC 7577 状态） | 不适用（无头回合队列） |
+| **Agent 正在思考 / 执行工具** | **延后（`busy`）**（优先采信权威 `ACP`/`Hook` 状态 → 原生 `program_status` OSC 7501 → OSC → TUI 旋转指示器） | **延后（`busy`）**（优先采信权威 `ACP`/`Hook` 状态 → 原生 `pane.agent_status` → OSC → TUI 指示器） | **延后（`busy`）**（优先采信权威 `ACP`/`Hook` 状态 → `OSC 7501 rev 0.4` → TUI 指示器） | **延后（`busy`）**（权威 `ACP`/`Hook` → 原生 `OSC 7501 rev 0.4`） | 按 `(task_id, role, target_seat)` 通道串行调度 |
 | **屏幕仍在持续流式输出** *（无明确空闲信号时）* | **延后（`streaming`）**（间隔 `250ms` 两次 `capture` 差异比对） | **延后（`streaming`）**（间隔 `250ms` 两次 `pane read` 差异比对） | **延后（`streaming`）**（间隔 `250ms` 两次 `capture-pane` 差异比对） | 原生 VT 活跃度追踪 | 通过 JSON-RPC `session/update` 流追踪 |
 | **弹出交互式审批 / 选择弹窗** | **延后（`modal`）**（底部锚定弹窗检测） | **延后（`modal`）**（底部锚定弹窗检测） | **延后（`modal`）**（底部锚定弹窗检测） | **延后（`modal`）** / `OSC 7501 blocked` | 桥接为实时 Decision Card（`supervised` / `workspace_auto` / `fail_closed`） |
 | **密码 / 无回显输入（no-echo）** | **直接 `FailedClosed`（`seat_password_prompt`）**（`input_mode`: `echo=false && canonical=true` → 决策卡） | 暂无原生信号（退化为启发式与稳定性检测） | 暂无原生信号（退化为启发式与稳定性检测） | **直接 `FailedClosed`（`seat_password_prompt`）**（PTY termios） | 不适用 |
 | **执行 `orbit wake --force` 时** | 跳过 `draft`/`busy`/`modal`/`streaming`；**保留** `seat_offline`、`seat_agent_exited`、`seat_password_prompt` | 跳过 `scroll`/`draft`/`busy`/`modal`/`streaming`；**保留** `seat_offline`、`seat_agent_exited` | 跳过 `draft`/`busy`/`modal`/`streaming`；**保留** `copy_mode`、`seat_offline`、`seat_agent_exited` | 跳过软延后；保留硬安全守卫 | 跳过退避等待；保留策略与席位存活校验 |
-| **文本注入与回车校验** | `rex send -s <B> -b <B> -- <prompt>` + `150ms` + `rex send-key enter` + `250ms` 复查 | `herdr pane send-text <P> <prompt>` *（不加 `--`）* + `250ms` + `pane send-keys enter` + `250ms` 复查 | `tmux send-keys -t <P> -l <prompt>` + `150ms` + `send-keys Enter` + `250ms` 复查 | 原生协议 `inject_wake` + ACK | JSON-RPC `session/prompt` |
+| **文本注入与回车校验** | `rex send -s <B> -b <B> -- <prompt>` + `150ms` + `rex send-key enter` + `250ms` 复查 *（Codex 最多补发 3 次 Enter、绝不重复输入文本）* | `herdr pane send-text <P> <prompt>` *（不加 `--`）* + `250ms` + `pane send-keys enter` + `250ms` 复查 *（Codex 最多补发 3 次 Enter、绝不重复输入文本）* | `tmux send-keys -t <P> -l <prompt>` + `150ms` + `send-keys Enter` + `250ms` 复查 *（Codex 最多补发 3 次 Enter、绝不重复输入文本）* | 原生协议 `inject_wake` + ACK | JSON-RPC `session/prompt` |
 
 ---
 
@@ -127,7 +130,7 @@ orbit handoff / orbit wake
 
 1. **Handle 与服务可达性：** 句柄缺失/非法，或终端服务/窗格不可达 → `FailedClosed`。
 2. **进程存活检查：** 窗格已死 / 子进程已退出 → `FailedClosed`（`seat_offline`）。
-3. **裸 Shell 退出守卫：** 当绑定席位声明了已知 Agent harness（`pi`、`antigravity`/`agy`、`claude`/`claude-code`、`codex`、`gemini`、`opencode`、`cursor`、`goose`、`amp`、`cline`、`kimi-code`、`qwen-code`）且当前前台进程退回裸 Shell（`sh`、`bash`、`zsh`、`fish`、`dash`、`ksh`、`csh`、`tcsh`、`nu`、`pwsh`）→ `FailedClosed`（`seat_agent_exited`）。显式绑定为裸 Shell 的席位（`harness: None`）不受限制。
+3. **裸 Shell 退出守卫：** 当绑定席位声明了已知 Agent harness（`pi`、`antigravity`/`agy`、`claude`/`claude-code`、`codex`、`gemini`、`opencode`、`cursor`、`goose`、`amp`、`cline`、`kimi-code`、`qwen-code`）且当前前台进程退回裸 Shell（`sh`、`bash`、`zsh`、`fish`、`dash`、`ksh`、`csh`、`tcsh`、`nu`、`pwsh`、`powershell`，兼容 `.exe` 后缀），**且**进程血缘/子进程查找（Rex 祖先链、Unix 下 tmux/Herdr 窗格后代进程）与新鲜的权威 `Hook`/`ACP` `Working` 状态均未表明 Agent 正在执行 Shell 工具调用时 → `FailedClosed`（`seat_agent_exited`）。显式绑定为裸 Shell 的席位（`harness: None`）不受限制。
 4. **无回显密码提示（`rex_block`）：** 检测到 `echo == false && canonical == true` → 立即 `FailedClosed`（`seat_password_prompt`）并弹出决策卡，避免无限期 `Deferred`。
 
 ### 4.2 输入框草稿检测（`OSC 7577` + `HarnessInputProfile`）
